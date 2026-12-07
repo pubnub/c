@@ -95,6 +95,7 @@ static const char* pn_http_method_str_(pubnub_http_method_t method)
     case PUBNUB_HTTP_POST: return "POST";
     case PUBNUB_HTTP_PATCH: return "PATCH";
     case PUBNUB_HTTP_DELETE: return "DELETE";
+    case PUBNUB_HTTP_PUT: return "PUT";
     default: return "??";
     }
 }

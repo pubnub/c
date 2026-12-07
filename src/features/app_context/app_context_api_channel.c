@@ -189,7 +189,7 @@ pubnub_future_t pubnub_set_channel_metadata(pubnub_context_t* ctx,
         goto cleanup;
     }
 
-    rc = pn_app_context_add_if_match(&prep.entry->http_request, opts->if_match);
+    rc = pn_request_add_if_match(&prep.entry->http_request, opts->if_match);
     if (PUBNUB_OK != rc) {
         goto cleanup;
     }

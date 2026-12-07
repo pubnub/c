@@ -153,7 +153,7 @@ set(PUBNUB_CFG_RESPONSE_BUFFER_SIZE "32768" CACHE STRING "Response buffer size i
 set(PUBNUB_CFG_OBJECT_BUFFER_SIZE
     "30000"
     CACHE STRING
-    "POST/PATCH request body buffer size in bytes"
+    "POST/PATCH/PUT request body buffer size in bytes"
 )
 set(PUBNUB_CFG_MAX_OBJ_BUFFER_SIZE
     "8388608"

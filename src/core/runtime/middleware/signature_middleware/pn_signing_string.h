@@ -13,8 +13,8 @@
  *
  *     METHOD LF PUBLISH_KEY LF PATH LF QUERY LF BODY
  *
- * where LF is U+000A (`\n`). BODY is the raw request body for POST
- * and PATCH, empty bytes for GET and DELETE. Either way, the final
+ * where LF is U+000A (`\n`). BODY is the raw request body for POST,
+ * PATCH and PUT, empty bytes for GET and DELETE. Either way, the final
  * LF between QUERY and BODY is always present (so no-body requests
  * end with a trailing LF).
  *

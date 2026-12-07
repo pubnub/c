@@ -93,6 +93,44 @@ static void test_build_post_with_body(void** state)
     assert_true(NULL != strstr((const char*)buf, expected));
 }
 
+/* Test: PUT with body (PUT request line + Content-Length header). */
+static void test_build_put_with_body(void** state)
+{
+    (void)state;
+
+    pubnub_http_request_t req;
+    init_request(&req, PUBNUB_HTTP_PUT, "ps.pndsn.com");
+
+    req.path_segments[0].ptr = "v1";
+    req.path_segments[0].len = 2;
+    req.path_segments[1].ptr = "datasync";
+    req.path_segments[1].len = 8;
+    req.path_segment_count   = 2;
+
+    const uint8_t body_data[] = "{\"data\":{\"status\":\"active\"}}";
+    req.body                  = body_data;
+    req.body_len              = sizeof(body_data) - 1;
+
+    /* Zero-filled so strstr() stops inside the buffer: the builder
+     * does not NUL-terminate its output. */
+    uint8_t buf[512] = {0};
+    size_t  len      = 0;
+    int     rc       = pn_http_build_headers(&req, buf, sizeof(buf), &len);
+    assert_int_equal(rc, 0);
+
+    /* The request line must open the header block. */
+    const char* expected_line = "PUT /v1/datasync HTTP/1.1\r\n";
+    assert_true(len > strlen(expected_line));
+    assert_memory_equal(buf, expected_line, strlen(expected_line));
+
+    char expected[64];
+    snprintf(expected,
+             sizeof(expected),
+             "Content-Length: %u\r\n",
+             (unsigned int)req.body_len);
+    assert_true(NULL != strstr((const char*)buf, expected));
+}
+
 /* Test: multiple query parameters. */
 static void test_build_multiple_query_params(void** state)
 {
@@ -258,6 +296,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_build_get_simple),
         cmocka_unit_test(test_build_post_with_body),
+        cmocka_unit_test(test_build_put_with_body),
         cmocka_unit_test(test_build_multiple_query_params),
         cmocka_unit_test(test_build_with_custom_headers),
         cmocka_unit_test(test_build_ipv6_host),

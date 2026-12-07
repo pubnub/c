@@ -37,7 +37,13 @@ typedef struct pubnub_kv {
     pubnub_string_view_t value;
 } pubnub_kv_t;
 
-/** HTTP request method. */
+/**
+ * @brief HTTP request method.
+ *
+ * Values are append-only so existing numeric values stay stable. Custom
+ * transport providers must handle every value: POST, PATCH and PUT carry
+ * the request body (`body` / `body_len`); GET and DELETE are sent bodyless.
+ */
 typedef enum pubnub_http_method {
     /** HTTP GET. */
     PUBNUB_HTTP_GET = 0,
@@ -46,7 +52,9 @@ typedef enum pubnub_http_method {
     /** HTTP PATCH. */
     PUBNUB_HTTP_PATCH = 2,
     /** HTTP DELETE. */
-    PUBNUB_HTTP_DELETE = 3
+    PUBNUB_HTTP_DELETE = 3,
+    /** HTTP PUT (full replacement of the target resource). */
+    PUBNUB_HTTP_PUT = 4
 } pubnub_http_method_t;
 
 /**

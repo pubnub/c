@@ -18,7 +18,7 @@ extern "C" {
 /**
  * @brief Create a compression middleware layer.
  *
- * Compresses POST/PATCH request bodies with gzip before passing to
+ * Compresses POST/PATCH/PUT request bodies with gzip before passing to
  * the next transport layer. Adds Content-Encoding: gzip header.
  * Mutates the request body in-place during transit; original state is
  * restored automatically on completion, cancellation, or middleware

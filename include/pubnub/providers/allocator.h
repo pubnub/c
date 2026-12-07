@@ -45,7 +45,7 @@ extern "C" {
 typedef enum pubnub_buf_purpose {
     /** Incoming HTTP response body. */
     PUBNUB_BUF_RX = 0,
-    /** POST/PATCH request body (JSON payload). */
+    /** POST/PATCH/PUT request body (JSON payload). */
     PUBNUB_BUF_OBJ,
     /** Temporary working memory. */
     PUBNUB_BUF_SCRATCH

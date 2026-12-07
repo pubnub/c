@@ -717,6 +717,38 @@ static void send_should_succeed_with_post_body(void** state)
 }
 
 /* ======================================================================== */
+/* Tests: PUT with body                                                      */
+/* ======================================================================== */
+
+static void send_should_succeed_with_put_body(void** state)
+{
+    transport_fixture_t*         fix = (transport_fixture_t*)*state;
+    pubnub_transport_provider_t* sut = fix->sut;
+
+    static const uint8_t body[] = "{\"data\":{\"status\":\"active\"}}";
+
+    pubnub_http_request_t request = {0};
+    request.method                = PUBNUB_HTTP_PUT;
+    request.host                  = "127.0.0.1:1";
+    request.secure                = 0;
+    request.path_segments[0].ptr  = "v1";
+    request.path_segments[0].len  = 2;
+    request.path_segments[1].ptr  = "datasync";
+    request.path_segments[1].len  = 8;
+    request.path_segment_count    = 2;
+    request.body                  = body;
+    request.body_len              = sizeof(body) - 1;
+
+    pubnub_http_response_t response = {0};
+
+    pubnub_transport_handle_t* handle = sut->send(sut, &request, &response);
+
+    assert_non_null(handle);
+    assert_int_equal(response.completion, PUBNUB_HTTP_PENDING);
+    sut->cancel(sut, handle);
+}
+
+/* ======================================================================== */
 /* Tests: cancel immediately after send (before poll)                        */
 /* ======================================================================== */
 
@@ -909,6 +941,9 @@ int main(void)
         cmocka_unit_test_setup_teardown(send_should_succeed_with_post_body,
                                         setup_transport,
                                         teardown_transport),
+        /* PUT with body */
+        cmocka_unit_test_setup_teardown(
+            send_should_succeed_with_put_body, setup_transport, teardown_transport),
         /* Cancel immediately after send (before poll) */
         cmocka_unit_test_setup_teardown(cancel_immediately_after_send_should_not_crash,
                                         setup_transport,

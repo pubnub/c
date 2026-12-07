@@ -180,24 +180,6 @@ pubnub_res_t pn_app_context_add_include_param(pubnub_http_request_t* request,
                                               uint32_t include_mask);
 
 /**
- * @brief Add an `If-Match` header for optimistic concurrency control.
- *
- * When @p if_match is non-NULL, its value is validated to contain no
- * CR or LF (guarding against header injection) and copied into the
- * request scratch buffer. Copying makes the request self-contained: the
- * header value survives a pending-queue round-trip even though the
- * caller's @p if_match pointer is only borrowed for the call.
- *
- * @param request  Request to modify (borrowed).
- * @param if_match ETag value (NUL-terminated, borrowed, NULL to skip).
- * @return PUBNUB_OK on success (including when @p if_match is NULL),
- *         PUBNUB_ERR_INVALID_ARGUMENT when @p request is NULL or the
- *         value contains CR/LF, or an allocation/capacity error code.
- */
-pubnub_res_t pn_app_context_add_if_match(pubnub_http_request_t* request,
-                                         const char*            if_match);
-
-/**
  * @brief Add pagination query parameters when non-default.
  *
  * @param request Request to modify (borrowed).

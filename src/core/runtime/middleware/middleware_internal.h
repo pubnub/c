@@ -32,6 +32,8 @@
 #include "pubnub/providers/transport.h"
 #include "pubnub/providers/transport_types.h"
 
+#include <string.h>
+
 #ifndef PN_ENCODE_NONE
 /** @brief Do not percent-encode the value; copy verbatim. */
 #define PN_ENCODE_NONE 0
@@ -572,6 +574,59 @@ pubnub_res_t pn_request_add_query_param_view(pubnub_http_request_t* request,
                                              pubnub_string_view_t   value);
 
 /**
+ * @brief Append an `If-Match` header for optimistic concurrency control.
+ *
+ * The value is copied into the request scratch buffer, so the header
+ * survives a pending-queue round-trip even though @p if_match is only
+ * borrowed for the call. A value containing CR or LF is rejected so a
+ * crafted ETag cannot inject extra headers. The value is sent as given:
+ * an empty string produces an empty header, so callers that treat ""
+ * as "unset" must pass NULL instead.
+ *
+ * All-or-nothing: on failure the request is unchanged.
+ *
+ * @param request  Request to modify (borrowed).
+ * @param if_match ETag value (NUL-terminated, borrowed), or NULL to skip.
+ * @return PUBNUB_OK on success (including when @p if_match is NULL),
+ *         PUBNUB_ERR_INVALID_ARGUMENT when @p request is NULL or the
+ *         value contains CR/LF, or PUBNUB_ERR_BUFFER_TOO_SMALL when the
+ *         header array or the scratch buffer is full.
+ */
+pubnub_res_t pn_request_add_if_match(pubnub_http_request_t* request,
+                                     const char*            if_match);
+
+/**
+ * @brief Append a header whose name and value have static storage.
+ *
+ * Stores borrowed views without copying, so both strings must outlive
+ * the request (string literals or other static storage). The value is
+ * not checked for CR/LF: use this only for SDK-defined constants and
+ * route caller-supplied values through a validating helper such as
+ * pn_request_add_if_match().
+ *
+ * @param req   Request to modify (borrowed, must not be NULL).
+ * @param key   Header name (NUL-terminated, static storage).
+ * @param value Header value (NUL-terminated, static storage).
+ * @return PUBNUB_OK on success, PUBNUB_ERR_BUFFER_TOO_SMALL when the
+ *         header array is full.
+ */
+static inline pubnub_res_t pn_request_add_header_static(pubnub_http_request_t* req,
+                                                        const char* key,
+                                                        const char* value)
+{
+    pubnub_kv_t* h;
+    if (req->header_count >= PUBNUB_CFG_HTTP_MAX_HEADERS) {
+        return PUBNUB_ERR_BUFFER_TOO_SMALL;
+    }
+    h            = &req->headers[req->header_count++];
+    h->key.ptr   = key;
+    h->key.len   = strlen(key);
+    h->value.ptr = value;
+    h->value.len = strlen(value);
+    return PUBNUB_OK;
+}
+
+/**
  * @brief Append a Content-Type: application/json header to a request.
  *
  * @param req Request to modify (borrowed, must not be NULL).
@@ -580,16 +635,7 @@ pubnub_res_t pn_request_add_query_param_view(pubnub_http_request_t* request,
  */
 static inline pubnub_res_t pn_request_add_content_type_json(pubnub_http_request_t* req)
 {
-    pubnub_kv_t* h;
-    if (req->header_count >= PUBNUB_CFG_HTTP_MAX_HEADERS) {
-        return PUBNUB_ERR_BUFFER_TOO_SMALL;
-    }
-    h            = &req->headers[req->header_count++];
-    h->key.ptr   = "Content-Type";
-    h->key.len   = 12;
-    h->value.ptr = "application/json";
-    h->value.len = 16;
-    return PUBNUB_OK;
+    return pn_request_add_header_static(req, "Content-Type", "application/json");
 }
 
 #ifdef __cplusplus

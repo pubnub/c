@@ -100,48 +100,6 @@ pubnub_res_t pn_app_context_add_include_param(pubnub_http_request_t* request,
     return pn_request_add_query_param_view(request, "include", value);
 }
 
-pubnub_res_t pn_app_context_add_if_match(pubnub_http_request_t* request,
-                                         const char*            if_match)
-{
-    pubnub_string_view_t value;
-    pubnub_kv_t*         h;
-    pubnub_res_t         rc;
-    size_t               i;
-
-    if (NULL == request) {
-        return PUBNUB_ERR_INVALID_ARGUMENT;
-    }
-    if (NULL == if_match) {
-        return PUBNUB_OK;
-    }
-
-    /* Reject CR/LF so a crafted ETag cannot inject extra headers. A
-     * NUL terminates the C string, so no embedded NUL can survive this
-     * scan into the header value. */
-    for (i = 0; '\0' != if_match[i]; ++i) {
-        if ('\r' == if_match[i] || '\n' == if_match[i]) {
-            return PUBNUB_ERR_INVALID_ARGUMENT;
-        }
-    }
-
-    if (request->header_count >= PUBNUB_CFG_HTTP_MAX_HEADERS) {
-        return PUBNUB_ERR_BUFFER_TOO_SMALL;
-    }
-
-    rc = pn_request_scratch_encode(request, if_match, &value, PN_ENCODE_NONE);
-    if (PUBNUB_OK != rc) {
-        return rc;
-    }
-
-    h            = &request->headers[request->header_count++];
-    h->key.ptr   = "If-Match";
-    h->key.len   = 8;
-    h->value.ptr = value.ptr;
-    h->value.len = value.len;
-
-    return PUBNUB_OK;
-}
-
 pubnub_res_t pn_app_context_add_pagination_params(pubnub_http_request_t* request,
                                                   uint32_t    limit,
                                                   const char* start,

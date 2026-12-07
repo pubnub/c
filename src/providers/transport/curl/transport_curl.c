@@ -1042,40 +1042,48 @@ static int pn_curl_request_apply_proxy(pn_curl_request_t* req)
 }
 
 /**
+ * @brief Point the easy handle at the request body, if any.
+ *
+ * libcurl keeps a reference to the caller's body pointer instead of
+ * copying it; the caller-valid-until-completion contract in
+ * `providers/transport.h` permits this. A NULL body is a valid
+ * empty-payload request and leaves the handle untouched.
+ */
+static void pn_curl_request_apply_body(pn_curl_request_t* req)
+{
+    pubnub_http_request_t* request = req->request;
+    if (NULL != request->body) {
+        curl_easy_setopt(req->easy, CURLOPT_POSTFIELDS, request->body);
+        curl_easy_setopt(req->easy, CURLOPT_POSTFIELDSIZE, (long)request->body_len);
+    }
+}
+
+/**
  * @brief Apply the HTTP-method-specific easy-handle options.
  *
- * GET flips CURLOPT_HTTPGET; POST/PATCH configure the body via
- * CURLOPT_POSTFIELDS + CURLOPT_POSTFIELDSIZE (libcurl keeps a
- * reference to the caller's body pointer - the caller-valid-
- * until-completion contract in `providers/transport.h` permits
- * this); DELETE uses CURLOPT_CUSTOMREQUEST.
- *
- * Body bytes are only configured when the request descriptor
- * carries a non-NULL body pointer; a NULL body for POST/PATCH is
- * a valid empty-payload request.
+ * GET flips CURLOPT_HTTPGET; POST sets CURLOPT_POST. PATCH and PUT
+ * send the body the same way as POST and override the verb with
+ * CURLOPT_CUSTOMREQUEST. PUT deliberately avoids CURLOPT_UPLOAD,
+ * which would require a read callback for an in-memory body. DELETE
+ * uses CURLOPT_CUSTOMREQUEST with no body.
  */
 static void pn_curl_request_apply_method(pn_curl_request_t* req)
 {
-    pubnub_http_request_t* request = req->request;
-    switch (request->method) {
+    switch (req->request->method) {
     case PUBNUB_HTTP_GET:
         curl_easy_setopt(req->easy, CURLOPT_HTTPGET, 1L);
         break;
     case PUBNUB_HTTP_POST:
         curl_easy_setopt(req->easy, CURLOPT_POST, 1L);
-        if (NULL != request->body) {
-            curl_easy_setopt(req->easy, CURLOPT_POSTFIELDS, request->body);
-            curl_easy_setopt(
-                req->easy, CURLOPT_POSTFIELDSIZE, (long)request->body_len);
-        }
+        pn_curl_request_apply_body(req);
         break;
     case PUBNUB_HTTP_PATCH:
         curl_easy_setopt(req->easy, CURLOPT_CUSTOMREQUEST, "PATCH");
-        if (NULL != request->body) {
-            curl_easy_setopt(req->easy, CURLOPT_POSTFIELDS, request->body);
-            curl_easy_setopt(
-                req->easy, CURLOPT_POSTFIELDSIZE, (long)request->body_len);
-        }
+        pn_curl_request_apply_body(req);
+        break;
+    case PUBNUB_HTTP_PUT:
+        curl_easy_setopt(req->easy, CURLOPT_CUSTOMREQUEST, "PUT");
+        pn_curl_request_apply_body(req);
         break;
     case PUBNUB_HTTP_DELETE:
         curl_easy_setopt(req->easy, CURLOPT_CUSTOMREQUEST, "DELETE");

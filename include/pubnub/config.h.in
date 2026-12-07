@@ -260,7 +260,7 @@
 #endif
 
 /**
- * @brief Maximum OBJ buffer (POST/PATCH body) size in bytes.
+ * @brief Maximum OBJ buffer (POST/PATCH/PUT body) size in bytes.
  *
  * Caps dynamic growth of the OBJ buffer during serialization.
  * Set to @c 0 to disable the SDK-level cap (the allocator's own

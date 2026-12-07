@@ -57,6 +57,7 @@ const char* pn_signing_method_verb(pubnub_http_method_t method)
     case PUBNUB_HTTP_POST: return "POST";
     case PUBNUB_HTTP_PATCH: return "PATCH";
     case PUBNUB_HTTP_DELETE: return "DELETE";
+    case PUBNUB_HTTP_PUT: return "PUT";
     }
 
     return "UNKNOWN";
@@ -110,13 +111,14 @@ static size_t query_bytes_len(const pubnub_http_request_t* request)
 /** @brief Whether @p method contributes a body to the signing string. */
 static int method_has_body(pubnub_http_method_t method)
 {
-    return method == PUBNUB_HTTP_POST || method == PUBNUB_HTTP_PATCH;
+    return method == PUBNUB_HTTP_POST || method == PUBNUB_HTTP_PATCH
+        || method == PUBNUB_HTTP_PUT;
 }
 
 /**
  * @brief Compute bytes contributed by the BODY section.
  *
- * Only POST/PATCH include body bytes. The signing_method()
+ * Only POST/PATCH/PUT include body bytes. The signing_method()
  * normalization ensures /publish (forced to GET) never reaches here
  * with a body-bearing method.
  */

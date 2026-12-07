@@ -142,6 +142,25 @@ static void net_terminal_should_emit_cancelled_mapping(void** state)
 #endif
 }
 
+static void net_terminal_should_name_put_method(void** state)
+{
+    (void)state;
+    pubnub_logger_provider_t logger = {.log = capture_log, .set_level = NULL};
+    pn_request_t             req    = make_logged_request(2);
+    req.http_request.method         = PUBNUB_HTTP_PUT;
+
+    reset_log_capture();
+    pn_request_log_net_terminal(
+        &req, &logger, 1, 0, PUBNUB_ERR_CANCELLED, PUBNUB_LOG_LEVEL_DEBUG, __FILE__, __LINE__);
+#if PUBNUB_LOG_ENABLED(DEBUG) || PUBNUB_LOG_ENABLED(WARNING) \
+    || PUBNUB_LOG_ENABLED(ERROR)
+    assert_int_equal(s_log_cap.count, 1);
+    assert_string_equal(s_log_cap.method, "PUT");
+#else
+    assert_int_equal(s_log_cap.count, 0);
+#endif
+}
+
 static void net_terminal_should_emit_timeout_mapping(void** state)
 {
     (void)state;
@@ -867,6 +886,7 @@ int main(void)
 
         /* pn_request_log_net_terminal */
         cmocka_unit_test(net_terminal_should_emit_cancelled_mapping),
+        cmocka_unit_test(net_terminal_should_name_put_method),
         cmocka_unit_test(net_terminal_should_emit_timeout_mapping),
         cmocka_unit_test(net_terminal_should_emit_generic_failure_mapping),
         cmocka_unit_test(net_terminal_null_logger_should_not_emit),

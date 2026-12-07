@@ -76,6 +76,13 @@ static void verb_should_map_delete(void** state)
     assert_string_equal(pn_signing_method_verb(PUBNUB_HTTP_DELETE), "DELETE");
 }
 
+static void verb_should_map_put(void** state)
+{
+    (void)state;
+
+    assert_string_equal(pn_signing_method_verb(PUBNUB_HTTP_PUT), "PUT");
+}
+
 static void verb_should_return_unknown_for_out_of_range(void** state)
 {
     (void)state;
@@ -127,6 +134,21 @@ static void needed_bytes_should_include_body_for_post(void** state)
     /* POST, no path, no query, body "hi" (2 bytes):
      *   "POST\n" + "pk\n" + "/\n" + "\n" + "hi" = 5 + 3 + 2 + 1 + 2 = 13 */
     assert_int_equal(pn_signing_string_len(&req, "pk"), 13);
+}
+
+static void needed_bytes_should_include_body_for_put(void** state)
+{
+    (void)state;
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.method           = PUBNUB_HTTP_PUT;
+    const uint8_t body[] = {'h', 'i'};
+    req.body             = body;
+    req.body_len         = sizeof(body);
+
+    /* PUT, no path, no query, body "hi" (2 bytes):
+     *   "PUT\n" + "pk\n" + "/\n" + "\n" + "hi" = 4 + 3 + 2 + 1 + 2 = 12 */
+    assert_int_equal(pn_signing_string_len(&req, "pk"), 12);
 }
 
 static void needed_bytes_should_ignore_body_for_get(void** state)
@@ -373,6 +395,44 @@ static void build_should_include_body_for_patch(void** state)
     assert_memory_equal(out, expected, out_len);
 }
 
+static void build_should_include_body_for_put(void** state)
+{
+    (void)state;
+    /* PUT to /v1/datasync/subkeys/sub-key/users/alice with JSON body:
+     * signed like PATCH, with the body after the trailing query LF. */
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.method = PUBNUB_HTTP_PUT;
+    set_segment(&req, 0, "v1");
+    set_segment(&req, 1, "datasync");
+    set_segment(&req, 2, "subkeys");
+    set_segment(&req, 3, "sub-key");
+    set_segment(&req, 4, "users");
+    set_segment(&req, 5, "alice");
+    req.path_segment_count = 6;
+    set_query_param(&req, 0, "uuid", "u1");
+    req.query_param_count = 1;
+    const uint8_t body[]  = "{\"data\":{\"status\":\"active\"}}";
+    req.body              = body;
+    req.body_len          = sizeof(body) - 1; /* exclude NUL */
+
+    uint8_t      out[160];
+    size_t       out_len = 0;
+    pubnub_res_t rc =
+        pn_signing_string_build(&req, "pk", out, sizeof(out), &out_len);
+
+    assert_int_equal(rc, PUBNUB_OK);
+    const char* expected = "PUT\n"
+                           "pk\n"
+                           "/v1/datasync/subkeys/sub-key/users/alice\n"
+                           "uuid=u1\n"
+                           "{\"data\":{\"status\":\"active\"}}";
+    assert_int_equal(out_len, strlen(expected));
+    assert_memory_equal(out, expected, out_len);
+    /* Sizing must agree with the builder or callers would mis-size. */
+    assert_int_equal(pn_signing_string_len(&req, "pk"), out_len);
+}
+
 static void build_should_not_url_encode_query_values(void** state)
 {
     (void)state;
@@ -405,11 +465,13 @@ int main(void)
         cmocka_unit_test(verb_should_map_post),
         cmocka_unit_test(verb_should_map_patch),
         cmocka_unit_test(verb_should_map_delete),
+        cmocka_unit_test(verb_should_map_put),
         cmocka_unit_test(verb_should_return_unknown_for_out_of_range),
         cmocka_unit_test(needed_bytes_should_return_zero_for_null_publish_key),
         cmocka_unit_test(needed_bytes_should_return_zero_for_null_request),
         cmocka_unit_test(needed_bytes_should_account_for_trailing_lf_on_bodyless),
         cmocka_unit_test(needed_bytes_should_include_body_for_post),
+        cmocka_unit_test(needed_bytes_should_include_body_for_put),
         cmocka_unit_test(needed_bytes_should_ignore_body_for_get),
         cmocka_unit_test(build_should_reject_too_small_output),
         cmocka_unit_test(build_should_reject_null_args),
@@ -420,6 +482,7 @@ int main(void)
         cmocka_unit_test(build_should_keep_trailing_lf_on_empty_query_and_no_body),
         cmocka_unit_test(build_should_emit_single_slash_for_empty_path),
         cmocka_unit_test(build_should_include_body_for_patch),
+        cmocka_unit_test(build_should_include_body_for_put),
         cmocka_unit_test(build_should_not_url_encode_query_values),
     };
 

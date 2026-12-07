@@ -149,3 +149,47 @@ pubnub_res_t pn_request_add_query_param_view(pubnub_http_request_t* request,
 
     return PUBNUB_OK;
 }
+
+pubnub_res_t pn_request_add_if_match(pubnub_http_request_t* request,
+                                     const char*            if_match)
+{
+    pubnub_string_view_t value;
+    pubnub_kv_t*         h;
+    pubnub_res_t         rc;
+    size_t               len;
+
+    if (NULL == request) {
+        return PUBNUB_ERR_INVALID_ARGUMENT;
+    }
+    if (NULL == if_match) {
+        return PUBNUB_OK;
+    }
+
+    /* A NUL ends the C string, so no embedded NUL can reach the header
+     * value either. */
+    for (len = 0; '\0' != if_match[len]; ++len) {
+        if ('\r' == if_match[len] || '\n' == if_match[len]) {
+            return PUBNUB_ERR_INVALID_ARGUMENT;
+        }
+    }
+
+    /* Checked before the copy so a full header array leaves scratch
+     * untouched. */
+    if (request->header_count >= PUBNUB_CFG_HTTP_MAX_HEADERS) {
+        return PUBNUB_ERR_BUFFER_TOO_SMALL;
+    }
+
+    rc = pn_request_scratch_encode_n(
+        request, (const uint8_t*)if_match, len, &value, PN_ENCODE_NONE);
+    if (PUBNUB_OK != rc) {
+        return rc;
+    }
+
+    h            = &request->headers[request->header_count++];
+    h->key.ptr   = "If-Match";
+    h->key.len   = 8;
+    h->value.ptr = value.ptr;
+    h->value.len = value.len;
+
+    return PUBNUB_OK;
+}

@@ -46,7 +46,7 @@ extern "C" {
  * @brief Number of OBJ (request body) buffer slots in Zone A.
  *
  * When request compression is disabled: one slot per in-flight request
- * plus one per pending request. A POST/PATCH body buffer is acquired
+ * plus one per pending request. A POST/PATCH/PUT body buffer is acquired
  * before a request enters the pending queue and held throughout queueing.
  *
  * When request compression is enabled: two slots per in-flight request

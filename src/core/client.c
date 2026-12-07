@@ -2093,6 +2093,7 @@ static void pn_log_slot_occupancy_locked(pubnub_logger_provider_t* logger,
         case PUBNUB_HTTP_POST: method = "POST"; break;
         case PUBNUB_HTTP_PATCH: method = "PATCH"; break;
         case PUBNUB_HTTP_DELETE: method = "DELETE"; break;
+        case PUBNUB_HTTP_PUT: method = "PUT"; break;
         default: method = "?"; break;
         }
         (void)method; /* Used in PUBNUB_LOG below */

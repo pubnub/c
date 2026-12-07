@@ -28,7 +28,7 @@ extern "C" {
  * @brief Build HTTP/1.1 request headers into a buffer.
  *
  * Serializes the request line (method + path + query), Host header,
- * Content-Length (for POST/PATCH with body), caller-provided headers,
+ * Content-Length (for POST/PATCH/PUT with body), caller-provided headers,
  * and Accept-Encoding (when compression enabled). Body is NOT included —
  * the transport sends it separately (scatter-gather I/O).
  *

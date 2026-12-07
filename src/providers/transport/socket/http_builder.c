@@ -56,8 +56,16 @@ static const char* method_to_string(pubnub_http_method_t method)
     case PUBNUB_HTTP_POST: return "POST";
     case PUBNUB_HTTP_PATCH: return "PATCH";
     case PUBNUB_HTTP_DELETE: return "DELETE";
+    case PUBNUB_HTTP_PUT: return "PUT";
     default: return "GET";
     }
+}
+
+/* Whether @p method sends the request body (and so needs Content-Length). */
+static int method_carries_body(pubnub_http_method_t method)
+{
+    return PUBNUB_HTTP_POST == method || PUBNUB_HTTP_PATCH == method
+        || PUBNUB_HTTP_PUT == method;
 }
 
 /* Build the request line: "METHOD /path?query HTTP/1.1\r\n". */
@@ -216,9 +224,9 @@ int pn_http_build_headers(const pubnub_http_request_t* request,
         return -1;
     }
 
-    /* Content-Length (only for POST/PATCH with body). */
-    if ((PUBNUB_HTTP_POST == request->method || PUBNUB_HTTP_PATCH == request->method)
-        && NULL != request->body && request->body_len > 0) {
+    /* Content-Length (only for POST/PATCH/PUT with body). */
+    if (method_carries_body(request->method) && NULL != request->body
+        && request->body_len > 0) {
         char len_buf[32];
         pn_snprintf(
             len_buf, sizeof(len_buf), "%llu", (unsigned long long)request->body_len);

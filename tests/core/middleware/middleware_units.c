@@ -1122,6 +1122,163 @@ static void scratch_encode_should_fail_when_scratch_full(void** state)
 }
 
 /* ======================================================================== */
+/* Tests: pn_request_add_header_static / pn_request_add_content_type_json   */
+/* ======================================================================== */
+
+static void add_header_static_should_borrow_key_and_value(void** state)
+{
+    (void)state;
+    static const char     key[]   = "X-Test";
+    static const char     value[] = "static-value";
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+
+    pubnub_res_t rc = pn_request_add_header_static(&req, key, value);
+
+    assert_int_equal(rc, PUBNUB_OK);
+    assert_int_equal(req.header_count, 1);
+    /* Borrowed, not copied: views point at the caller's storage and no
+     * scratch is consumed. */
+    assert_ptr_equal(req.headers[0].key.ptr, key);
+    assert_int_equal(req.headers[0].key.len, sizeof(key) - 1);
+    assert_ptr_equal(req.headers[0].value.ptr, value);
+    assert_int_equal(req.headers[0].value.len, sizeof(value) - 1);
+    assert_int_equal(req.scratch_used, 0);
+}
+
+static void add_header_static_should_fail_when_headers_full(void** state)
+{
+    (void)state;
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.header_count = PUBNUB_CFG_HTTP_MAX_HEADERS;
+
+    pubnub_res_t rc = pn_request_add_header_static(&req, "X-Test", "v");
+
+    assert_int_equal(rc, PUBNUB_ERR_BUFFER_TOO_SMALL);
+    assert_int_equal(req.header_count, PUBNUB_CFG_HTTP_MAX_HEADERS);
+}
+
+static void add_content_type_json_should_append_json_header(void** state)
+{
+    (void)state;
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+
+    pubnub_res_t rc = pn_request_add_content_type_json(&req);
+
+    assert_int_equal(rc, PUBNUB_OK);
+    assert_int_equal(req.header_count, 1);
+    assert_int_equal(req.headers[0].key.len, 12);
+    assert_memory_equal(req.headers[0].key.ptr, "Content-Type", 12);
+    assert_int_equal(req.headers[0].value.len, 16);
+    assert_memory_equal(req.headers[0].value.ptr, "application/json", 16);
+}
+
+/* ======================================================================== */
+/* Tests: pn_request_add_if_match                                           */
+/* ======================================================================== */
+
+static void add_if_match_should_copy_value_into_scratch(void** state)
+{
+    (void)state;
+    char                  etag[] = "\"BfklQ\"";
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+
+    pubnub_res_t rc = pn_request_add_if_match(&req, etag);
+    /* The caller's buffer is only borrowed for the call. */
+    memset(etag, 'X', sizeof(etag) - 1);
+
+    assert_int_equal(rc, PUBNUB_OK);
+    assert_int_equal(req.header_count, 1);
+    assert_int_equal(req.headers[0].key.len, 8);
+    assert_memory_equal(req.headers[0].key.ptr, "If-Match", 8);
+    assert_int_equal(req.headers[0].value.len, 7);
+    assert_memory_equal(req.headers[0].value.ptr, "\"BfklQ\"", 7);
+    assert_ptr_equal(req.headers[0].value.ptr, req.scratch);
+    assert_int_equal(req.scratch_used, 7);
+}
+
+static void add_if_match_should_skip_null_value(void** state)
+{
+    (void)state;
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+
+    assert_int_equal(pn_request_add_if_match(&req, NULL), PUBNUB_OK);
+    assert_int_equal(req.header_count, 0);
+    assert_int_equal(req.scratch_used, 0);
+}
+
+static void add_if_match_should_reject_null_request(void** state)
+{
+    (void)state;
+
+    assert_int_equal(pn_request_add_if_match(NULL, "\"1\""),
+                     PUBNUB_ERR_INVALID_ARGUMENT);
+}
+
+static void add_if_match_should_reject_cr_and_lf(void** state)
+{
+    (void)state;
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+
+    assert_int_equal(pn_request_add_if_match(&req, "\"1\"\r\nX-Injected: 1"),
+                     PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_int_equal(pn_request_add_if_match(&req, "\"1\"\rX"),
+                     PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_int_equal(pn_request_add_if_match(&req, "\"1\"\nX"),
+                     PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_int_equal(req.header_count, 0);
+    assert_int_equal(req.scratch_used, 0);
+}
+
+static void add_if_match_should_fail_when_headers_full(void** state)
+{
+    (void)state;
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+    req.header_count = PUBNUB_CFG_HTTP_MAX_HEADERS;
+
+    pubnub_res_t rc = pn_request_add_if_match(&req, "\"1\"");
+
+    assert_int_equal(rc, PUBNUB_ERR_BUFFER_TOO_SMALL);
+    assert_int_equal(req.header_count, PUBNUB_CFG_HTTP_MAX_HEADERS);
+    assert_int_equal(req.scratch_used, 0);
+}
+
+static void add_if_match_should_fail_when_scratch_full(void** state)
+{
+    (void)state;
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+    /* Room for 2 bytes; the 3-byte value must not be truncated. */
+    req.scratch_used = PUBNUB_CFG_HTTP_SCRATCH_SIZE - 2;
+
+    pubnub_res_t rc = pn_request_add_if_match(&req, "\"1\"");
+
+    assert_int_equal(rc, PUBNUB_ERR_BUFFER_TOO_SMALL);
+    assert_int_equal(req.header_count, 0);
+    assert_int_equal(req.scratch_used, PUBNUB_CFG_HTTP_SCRATCH_SIZE - 2);
+}
+
+static void add_if_match_should_send_empty_value_verbatim(void** state)
+{
+    (void)state;
+    pubnub_http_request_t req;
+    memset(&req, 0, sizeof(req));
+
+    /* Only NULL means "skip"; an empty string is a deliberate value. */
+    assert_int_equal(pn_request_add_if_match(&req, ""), PUBNUB_OK);
+    assert_int_equal(req.header_count, 1);
+    assert_memory_equal(req.headers[0].key.ptr, "If-Match", 8);
+    assert_int_equal(req.headers[0].value.len, 0);
+    assert_int_equal(req.scratch_used, 0);
+}
+
+/* ======================================================================== */
 /* Tests: scratch exhaustion -- middleware must short-circuit               */
 /* ======================================================================== */
 
@@ -1494,7 +1651,7 @@ static void signature_should_sort_query_params_before_signing(void** state)
 static void signature_should_include_body_in_canonical_string(void** state)
 {
     reset_signature_test(state);
-    /* Non-publish POST/PATCH endpoints include the body in the
+    /* Non-publish POST/PATCH/PUT endpoints include the body in the
      * canonical signing string (matches JS/Go/Kotlin/Python SDKs). */
     pn_middleware_signature_t mw;
     const char*               secret = "sk";
@@ -1730,6 +1887,23 @@ int main(void)
         cmocka_unit_test_setup(scratch_encode_should_pass_unreserved, reset_test),
         cmocka_unit_test_setup(scratch_encode_should_reject_null_args, reset_test),
         cmocka_unit_test_setup(scratch_encode_should_fail_when_scratch_full,
+                               reset_test),
+
+        /* header helpers */
+        cmocka_unit_test_setup(add_header_static_should_borrow_key_and_value,
+                               reset_test),
+        cmocka_unit_test_setup(add_header_static_should_fail_when_headers_full,
+                               reset_test),
+        cmocka_unit_test_setup(add_content_type_json_should_append_json_header,
+                               reset_test),
+        cmocka_unit_test_setup(add_if_match_should_copy_value_into_scratch,
+                               reset_test),
+        cmocka_unit_test_setup(add_if_match_should_skip_null_value, reset_test),
+        cmocka_unit_test_setup(add_if_match_should_reject_null_request, reset_test),
+        cmocka_unit_test_setup(add_if_match_should_reject_cr_and_lf, reset_test),
+        cmocka_unit_test_setup(add_if_match_should_fail_when_headers_full, reset_test),
+        cmocka_unit_test_setup(add_if_match_should_fail_when_scratch_full, reset_test),
+        cmocka_unit_test_setup(add_if_match_should_send_empty_value_verbatim,
                                reset_test),
 
         /* pnsdk */
