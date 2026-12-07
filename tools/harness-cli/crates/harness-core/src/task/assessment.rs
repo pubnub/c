@@ -127,6 +127,14 @@ fn red_run_gaps(root: &Path, c: &Config, task: &Contract, input: &str) -> Vec<St
         let run = cell(row, 3);
         let case = cell(row, 4);
         let dir = run_directory(&state, &run);
+        if !dir.as_ref().is_some_and(|d| d.is_dir()) {
+            if let Some(task_dir) = plan.parent() {
+                if external_run_named(task_dir, &run) {
+                    gaps.extend(external_run_gaps(task_dir, &run, id, &r.tests, &case));
+                    continue;
+                }
+            }
+        }
         match &dir {
             None => gaps.push(format!(
                 "{id}: red-baseline row names no run ID or iteration report"
@@ -157,6 +165,121 @@ fn red_run_gaps(root: &Path, c: &Config, task: &Contract, input: &str) -> Vec<St
                 }
             }
         }
+    }
+    gaps
+}
+
+/// True when a red-baseline run cell names an external run rather than a harness run: an absolute
+/// or `..` path, or a relative path that is a directory inside the task folder. A cell that names a
+/// harness run directory is handled before this is asked.
+fn external_run_named(task_dir: &Path, cell: &str) -> bool {
+    let cell = cell.trim();
+    if cell.is_empty() {
+        return false;
+    }
+    let path = Path::new(cell);
+    !is_inside_task(path) || task_dir.join(path).is_dir()
+}
+
+/// True for a non-empty relative path with only normal components.
+fn is_inside_task(path: &Path) -> bool {
+    use std::path::Component;
+    path.components().next().is_some()
+        && path.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// A bare file name: one normal component, no separators.
+fn is_bare_name(name: &str) -> bool {
+    let path = Path::new(name);
+    is_inside_task(path) && path.components().count() == 1
+}
+
+/// True when `line` holds `target` as a whole token (not inside a longer test name).
+fn line_names_target(line: &str, target: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    line.match_indices(target).any(|(at, _)| {
+        !line[..at].chars().next_back().is_some_and(word)
+            && !line[at + target.len()..].chars().next().is_some_and(word)
+    })
+}
+
+/// Gaps for a red-baseline row whose run cell is an attested external run.
+///
+/// The directory `task_dir/DIR` must hold `external-run.json` with `image`, `commands`, `target`,
+/// `exit_codes` and `logs`. The run shows red only when the target equals a planned test, the
+/// case text and a target failure line appear in the listed logs, and an exit code is non-zero.
+/// The manifest is coordinator-attested; the harness cannot prove the commands really ran.
+fn external_run_gaps(
+    task_dir: &Path,
+    run: &str,
+    id: &str,
+    tests: &[String],
+    case: &str,
+) -> Vec<String> {
+    let prefix = format!("{id}: external red run {run}");
+    let invalid = |reason: &str| vec![format!("{prefix}: manifest missing or invalid: {reason}")];
+    let run_path = Path::new(run.trim());
+    if !is_inside_task(run_path) {
+        return invalid("path is outside the task folder");
+    }
+    let dir = task_dir.join(run_path);
+    let Ok(text) = fs::read_to_string(dir.join("external-run.json")) else {
+        return invalid("external-run.json not readable");
+    };
+    let Ok(m) = serde_json::from_str::<Value>(&text) else {
+        return invalid("not valid JSON");
+    };
+    if !m["image"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+        return invalid("image must be a non-empty string");
+    }
+    if !m["commands"].as_array().is_some_and(|a| {
+        !a.is_empty()
+            && a.iter()
+                .all(|c| c.as_str().is_some_and(|s| !s.trim().is_empty()))
+    }) {
+        return invalid("commands must be a non-empty array of strings");
+    }
+    let Some(target) = m["target"]
+        .as_str()
+        .filter(|t| tests.iter().any(|p| p == t))
+    else {
+        return invalid("target is not the planned test of this row");
+    };
+    let codes: Vec<i64> = ["build", "ctest"]
+        .iter()
+        .filter_map(|k| m["exit_codes"][k].as_i64())
+        .collect();
+    if codes.is_empty() {
+        return invalid("exit_codes needs an integer build or ctest");
+    }
+    let Some(names) = m["logs"].as_array().filter(|a| !a.is_empty()) else {
+        return invalid("logs must be a non-empty array of file names");
+    };
+    let mut logs = String::new();
+    for name in names {
+        let Some(name) = name.as_str().filter(|n| is_bare_name(n)) else {
+            return invalid("logs must be plain file names inside the run directory");
+        };
+        match fs::read_to_string(dir.join(name)) {
+            Ok(body) => logs.push_str(&body),
+            Err(_) => return invalid(&format!("log {name} not readable")),
+        }
+    }
+    if !codes.iter().any(|c| *c != 0) {
+        return invalid("exit_codes show no failure");
+    }
+    let mut gaps = vec![];
+    if case.is_empty() {
+        gaps.push(format!("{id}: red-baseline row names no failing case"));
+    } else if !logs.contains(case) {
+        gaps.push(format!("{prefix}: case not in logs"));
+    }
+    let target_failed = target_build_failed(&logs, target)
+        || logs
+            .lines()
+            .any(|l| l.contains("Failed") && line_names_target(l, target));
+    if !target_failed {
+        gaps.push(format!("{prefix}: target failure not in logs"));
     }
     gaps
 }

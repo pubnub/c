@@ -2471,6 +2471,109 @@ fn red_baseline_row_must_name_a_run_that_shows_the_planned_test_failing() {
     assert!(good.is_empty(), "{good:?}");
 }
 
+/// Gaps of a red-baseline row whose run cell is `cell`, with `docker-red/` in the task folder
+/// holding `manifest` as external-run.json (when Some) and `log` as ext.log.
+fn external_red_gaps(name: &str, cell: &str, manifest: Option<Value>, log: &str) -> Vec<String> {
+    let r = Repo::new();
+    let case_dir = r.root.join(".harness").join(name);
+    let run = case_dir.join("docker-red");
+    fs::create_dir_all(&run).unwrap();
+    if let Some(m) = manifest {
+        fs::write(run.join("external-run.json"), m.to_string()).unwrap();
+    }
+    fs::write(run.join("ext.log"), log).unwrap();
+    let head = "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n";
+    fs::write(
+        case_dir.join("red-baseline.md"),
+        format!("{head}| R1 | t_one | failed | {cell} | ext_case |\n"),
+    )
+    .unwrap();
+    let reqs = json!([{"id":"R1","outcome":"o","evidence_required":["unit-tests"]}]);
+    gaps_of(&assess_case(
+        &r,
+        name,
+        reqs,
+        &format!("{RED_HEAD}| R1 | t_one | fails |\n"),
+    ))
+    .into_iter()
+    .filter(|g| g.contains("red-baseline") || g.contains("external red run"))
+    .collect()
+}
+
+fn external_manifest(target: &str) -> Value {
+    json!({"image":"ubuntu:24.04","commands":["ctest -R t_one"],"target":target,
+        "exit_codes":{"build":0,"ctest":8},"logs":["ext.log"]})
+}
+
+const EXTERNAL_LOG: &str = "ext_case assertion\n223/300 Test #223: t_one ...***Failed\n";
+
+#[test]
+fn red_baseline_accepts_attested_external_run() {
+    let gaps = external_red_gaps(
+        "ext-ok",
+        "docker-red",
+        Some(external_manifest("t_one")),
+        EXTERNAL_LOG,
+    );
+    assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+#[test]
+fn red_baseline_rejects_external_run_with_wrong_target() {
+    let gaps = external_red_gaps(
+        "ext-target",
+        "docker-red",
+        Some(external_manifest("t_other")),
+        EXTERNAL_LOG,
+    );
+    assert_eq!(
+        gaps,
+        ["R1: external red run docker-red: manifest missing or invalid: target is not the planned test of this row"]
+    );
+}
+
+#[test]
+fn red_baseline_rejects_external_run_without_case_in_logs() {
+    let gaps = external_red_gaps(
+        "ext-case",
+        "docker-red",
+        Some(external_manifest("t_one")),
+        "Test #223: t_one ...***Failed\n",
+    );
+    assert_eq!(gaps, ["R1: external red run docker-red: case not in logs"]);
+}
+
+#[test]
+fn red_baseline_rejects_external_run_without_target_failure() {
+    let gaps = external_red_gaps(
+        "ext-fail",
+        "docker-red",
+        Some(external_manifest("t_one")),
+        "ext_case assertion\nTest #223: not_t_one ...***Failed\n",
+    );
+    assert_eq!(
+        gaps,
+        ["R1: external red run docker-red: target failure not in logs"]
+    );
+}
+
+#[test]
+fn red_baseline_rejects_external_run_path_outside_task() {
+    for cell in ["../docker-red", "/tmp/docker-red"] {
+        let gaps = external_red_gaps(
+            "ext-path",
+            cell,
+            Some(external_manifest("t_one")),
+            EXTERNAL_LOG,
+        );
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(
+            gaps[0].contains("manifest missing or invalid: path is outside the task folder"),
+            "{gaps:?}"
+        );
+    }
+}
+
 /// Red-target plan for requirement R1 with test `name`, as the approved plan text.
 fn tested_plan(name: &str) -> String {
     format!("# Plan\n\n## Edit paths\n\n- src/\n- lib/\n- tests/\n- docs/\n- pkg/\n- tools/\n\n{RED_HEAD}| R1 | {name} | fails before the change |\n")

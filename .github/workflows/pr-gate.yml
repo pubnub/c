@@ -839,11 +839,12 @@ jobs:
           wget -qO- "https://github.com/cppcheck-opensource/cppcheck/archive/refs/tags/${CPPCHECK_VERSION}.tar.gz" | tar xz
           cmake -S "cppcheck-${CPPCHECK_VERSION}" -B cppcheck-build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/cppcheck-${CPPCHECK_VERSION}" \
             -DHAVE_RULES=OFF \
             -DBUILD_TESTS=OFF \
             -DBUILD_GUI=OFF
           cmake --build cppcheck-build -j "$(nproc)"
-          cmake --install cppcheck-build --prefix "$HOME/cppcheck-${CPPCHECK_VERSION}"
+          cmake --install cppcheck-build
       - name: Add cppcheck to PATH
         run: echo "$HOME/cppcheck-2.21.0/bin" >> "$GITHUB_PATH"
       - name: Install build dependencies

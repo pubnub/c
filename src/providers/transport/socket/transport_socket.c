@@ -607,7 +607,7 @@ static void socket_decomp_publish(pn_socket_transport_t*    t,
 static void socket_poll_decompress(pn_socket_transport_t*  t,
                                    pn_socket_connection_t* conn)
 {
-    pn_decomp_result_t res;
+    pn_decomp_result_t res = {0};
 
     if (NULL == conn->response || NULL == conn->response->body
         || 0 == conn->response->body_len

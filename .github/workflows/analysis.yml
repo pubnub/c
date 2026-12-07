@@ -63,6 +63,7 @@ jobs:
           languages: c-cpp
           build-mode: manual
           queries: security-extended
+          config-file: ./.github/codeql/codeql-config.yml
       - name: Build production sources only
         run: |
           cmake --preset dev -DPUBNUB_BUILD_TESTS=OFF -B build/codeql

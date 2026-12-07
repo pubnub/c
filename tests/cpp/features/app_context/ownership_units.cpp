@@ -49,60 +49,8 @@ using pubnub::SetMembershipsOptions;
 using pubnub::SetUuidMetadataOptions;
 using pubnub::StringView;
 
-#if PN_CPP_HAS_EXCEPTIONS
-/*
- * Allocation failure injection: the Nth operator new call on the arming thread
- * throws. Only the arming thread counts, so the SDK thread is unaffected. The
- * replacements use malloc/free, which the sanitizers intercept.
- */
-static thread_local long g_fail_after = -1;
-
-static void* counted_alloc(std::size_t size)
-{
-    if (g_fail_after >= 0) {
-        if (g_fail_after == 0) {
-            g_fail_after = -1;
-            throw std::bad_alloc();
-        }
-        --g_fail_after;
-    }
-    void* p = std::malloc(size != 0 ? size : 1);
-    if (p == nullptr) {
-        throw std::bad_alloc();
-    }
-    return p;
-}
-
-void* operator new(std::size_t size)
-{
-    return counted_alloc(size);
-}
-
-void* operator new[](std::size_t size)
-{
-    return counted_alloc(size);
-}
-
-void operator delete(void* p) noexcept
-{
-    std::free(p);
-}
-
-void operator delete[](void* p) noexcept
-{
-    std::free(p);
-}
-
-void operator delete(void* p, std::size_t) noexcept
-{
-    std::free(p);
-}
-
-void operator delete[](void* p, std::size_t) noexcept
-{
-    std::free(p);
-}
-#endif /* PN_CPP_HAS_EXCEPTIONS */
+/* Global operator new/delete replacements and g_fail_after (one translation unit per binary). */
+#include "cpp/support/alloc_hooks.hpp"
 
 #if !PN_CPP_HAS_EXCEPTIONS
 static long g_fail_after = -1; /* never armed without exceptions */

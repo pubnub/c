@@ -1,7 +1,7 @@
 name: Cancel workflow runs on error
 description: >
   Cancel the other workflow runs for the commit. Requires validator-checkout to have run earlier in
-  the job. Call it with `if: ${{ failure() }}`.
+  the job. Call it with `if: failure()` in the calling job.
 
 runs:
   using: composite
