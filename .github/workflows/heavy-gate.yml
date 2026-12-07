@@ -1,0 +1,102 @@
+name: Heavy gate
+
+# Heavy lanes run after PR approval, on the approved head. The `Extended tests` check is meant to be
+# required in branch protection.
+#
+# Pass/skip rules:
+#   - Approved (any non-dismissed APPROVED review): lanes run; `Extended tests` passes only if all pass.
+#   - Not approved: lanes do not run; `Extended tests` is skipped, which passes. Merge is still blocked
+#     by the approval requirement, so an unapproved PR cannot merge through this check.
+#
+# `synchronize` reruns the lanes when new commits are pushed to an approved PR. This works with
+# dismiss_stale_reviews = false. With dismiss_stale_reviews = true, a push dismisses the approval,
+# so the lanes run again only after re-approval.
+
+on:
+  pull_request:
+    types: [ synchronize ]
+  pull_request_review:
+    types: [ submitted ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  approval:
+    name: Approval state
+    runs-on:
+      group: organization/Default
+    outputs:
+      approved: ${{ steps.check.outputs.approved }}
+      reuse: ${{ steps.reuse.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Bot-only change reuse
+        id: reuse
+        uses: ./.github/actions/bot-only-reuse
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "approved=true" >> "$GITHUB_OUTPUT"
+            echo "Manual run: heavy lanes forced"
+            exit 0
+          fi
+          COUNT=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate \
+            --jq '.[] | select(.state == "APPROVED") | .id' | wc -l)
+          echo "Active approvals: $COUNT"
+          if [ "$COUNT" -gt 0 ]; then
+            echo "approved=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "approved=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  lanes:
+    needs: approval
+    if: ${{ needs.approval.outputs.approved == 'true' && needs.approval.outputs.reuse != 'true' }}
+    uses: ./.github/workflows/heavy-lanes.yml
+    with:
+      head_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+    secrets: inherit
+
+  # Required check. Named by its job name; keep it unique across workflows.
+  extended-tests:
+    name: Extended tests
+    needs: [ approval, lanes ]
+    if: ${{ always() && needs.approval.outputs.approved == 'true' }}
+    runs-on:
+      group: organization/Default
+    steps:
+      - name: Require every extended lane to pass, or a verified reuse
+        env:
+          RESULT: ${{ needs.lanes.result }}
+          REUSE: ${{ needs.approval.outputs.reuse }}
+        run: |
+          # Reuse: bot-only change over a previous head whose Extended tests passed.
+          if [ "$REUSE" = "true" ]; then
+            echo "Reused verified result of the previous head (bot-only change)."
+            exit 0
+          fi
+          echo "Extended lanes result: $RESULT"
+          test "$RESULT" = "success"

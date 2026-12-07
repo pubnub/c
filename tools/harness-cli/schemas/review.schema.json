@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:review:1",
+  "title": "Harness review",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the verification run associated with this record."
+    },
+    "source_fingerprint": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identity of source inputs, configured environment/tools, policy and runner used for freshness checks."
+    },
+    "scope": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Review responsibility addressed by this review."
+    },
+    "status": {
+      "enum": [
+        "APPROVED",
+        "REVISE"
+      ],
+      "description": "APPROVED accepts this scope; REVISE requests changes. Blocking findings prevent approval from satisfying completion."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Identifier used to refer to this entry."
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Concrete source or test observations supporting the review finding."
+          },
+          "acceptance_check": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Specific check or observation that would resolve the finding."
+          },
+          "blocking": {
+            "type": "boolean",
+            "description": "Whether this finding prevents an approved review from satisfying completion."
+          }
+        },
+        "required": [
+          "id",
+          "evidence",
+          "acceptance_check",
+          "blocking"
+        ],
+        "additionalProperties": true,
+        "description": "One entry. Reviewer findings, including blocking issues and concrete acceptance checks."
+      },
+      "description": "Reviewer findings, including blocking issues and concrete acceptance checks."
+    },
+    "patch_sha256": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional sha256 of the changes.diff the reviewer was given; complete reports a mismatch with changes.json."
+    },
+    "role": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Reviewer role named by the reviewer's final-message envelope; task-review checks it and stores it as reviewer_role."
+    },
+    "reviewer_report_sha256": {
+      "type": "string",
+      "minLength": 1,
+      "description": "sha256 of the reviewer's final text stored by the harness under .harness/reviews/ from the host transcript; written when review provenance is required and matched to a hook-stop receipt."
+    },
+    "reviewer_agent_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "agent_id of the hook-stop receipt whose stored final text was checked; written with reviewer_report_sha256. The coordinator selects the receipt but cannot supply the text."
+    },
+    "reviewer_role": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Reviewer role the envelope and stop receipt were checked against; written with reviewer_report_sha256."
+    },
+    "plan_hash": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Hash binding evidence or approval to a specific execution plan; null when unavailable."
+    },
+    "task_hash": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Hash binding the result to the task contract; null where no bound task is available."
+    }
+  },
+  "required": [
+    "run_id",
+    "source_fingerprint",
+    "scope",
+    "status",
+    "findings",
+    "plan_hash",
+    "task_hash"
+  ],
+  "additionalProperties": true,
+  "description": "Reviewer verdict bound to a verification run, task and plan."
+}

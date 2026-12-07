@@ -1,0 +1,275 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:completion:1",
+  "title": "Harness completion",
+  "type": "object",
+  "properties": {
+    "complete": {
+      "type": "boolean",
+      "description": "Whether the current bound task satisfies the completion evaluator; this operation does not run tests."
+    },
+    "plan_hash": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Hash binding evidence or approval to a specific execution plan; null when unavailable."
+    },
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Identifier used to refer to this entry."
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "For tested requirements: every evidence label passed and every planned test (plan.md ## Red targets, matched by exact CTest name) passed in a fresh run. For reviewed_only: true by its plan.md exception; reviewer approvals are checked separately. Not an independent semantic proof of the outcome."
+          },
+          "verification": {
+            "type": "string",
+            "enum": ["tested", "reviewed_only"],
+            "description": "How this requirement is verified, derived from plan.md: tested when listed under ## Red targets, reviewed_only when under ## Reviewed-only exceptions."
+          },
+          "coverage_mode": {
+            "type": "string",
+            "enum": ["advisory", "gate"],
+            "description": "Effective coverage mode of this requirement; advisory when the contract does not say gate."
+          },
+          "coverage": {
+            "type": ["object", "null"],
+            "properties": {
+              "result": {
+                "type": "string",
+                "enum": ["covered by test", "reason not covered", "unavailable"],
+                "description": "Gate verdict for this requirement's changed lines."
+              },
+              "covered_lines": {"type": "integer", "minimum": 0, "description": "Changed executable lines covered by a test."},
+              "not_covered_lines": {"type": "integer", "minimum": 0, "description": "Changed executable lines or files the report shows as not covered or lacks."},
+              "unavailable_entries": {"type": "integer", "minimum": 0, "description": "Report entries that could not be measured."},
+              "non_executable_lines": {"type": "integer", "minimum": 0, "description": "Changed lines with no executable code; they claim nothing."}
+            },
+            "required": ["result"],
+            "additionalProperties": false,
+            "description": "Gate verdict counts; null for an advisory requirement."
+          },
+          "exception_reason": {
+            "type": ["string", "null"],
+            "description": "Reason from plan.md ## Reviewed-only exceptions for a reviewed_only requirement; null for tested requirements."
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One entry. A planned test (plan.md ## Red targets) and whether it passed in fresh evidence.",
+              "required": ["name", "passed"],
+              "properties": {
+                "name": {"type": "string", "minLength": 1, "description": "Planned CTest test name from plan.md."},
+                "passed": {"type": "boolean", "description": "Whether this test passed in a fresh run."}
+              },
+              "additionalProperties": false
+            },
+            "description": "Cited tests and whether each passed in fresh evidence."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "Human-authored observable acceptance outcome; the CLI does not implement or semantically prove it."
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "run_id",
+                "stage",
+                "coverage",
+                "stdout",
+                "stderr",
+                "report"
+              ],
+              "properties": {
+                "run_id": {
+                  "type": "string",
+                  "description": "Identifier of the verification run associated with this record."
+                },
+                "stage": {
+                  "type": "string",
+                  "description": "Identifier of the stage that supplied this artifact."
+                },
+                "coverage": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "description": "One entry. Evidence category labels supplied by this stage, not measured line or branch coverage percentages."
+                  },
+                  "description": "Evidence category labels supplied by this stage, not measured line or branch coverage percentages."
+                },
+                "stdout": {
+                  "type": "string",
+                  "description": "Path to the retained standard-output log."
+                },
+                "stderr": {
+                  "type": "string",
+                  "description": "Path to the retained standard-error log."
+                },
+                "report": {
+                  "description": "Optional stage report location or value supplied with execution evidence."
+                }
+              },
+              "additionalProperties": false,
+              "description": "One entry. Stage evidence associated with this requirement, including logs and reports."
+            },
+            "description": "Stage evidence associated with this requirement, including logs and reports."
+          }
+        },
+        "required": [
+          "id",
+          "verified",
+          "outcome",
+          "artifacts"
+        ],
+        "additionalProperties": false,
+        "description": "One entry. Per-requirement evaluation against accepted verification evidence."
+      },
+      "description": "Per-requirement evaluation against accepted verification evidence."
+    },
+    "missing": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One entry. Unmet conditions preventing task completion."
+      },
+      "description": "Unmet conditions preventing task completion. Includes assessment gaps (missing approvals, placeholders, red targets) and 'changed outside plan edit paths: PATH' entries; resolve each named item and rerun task-plan, task-open and task-verify as the entry says."
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Explanatory context or limits on interpreting this result."
+    },
+    "reviews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "description": "Review responsibility addressed by this review."
+          },
+          "status": {
+            "type": "string",
+            "description": "Recorded outcome; interpret it using this document and operation rather than exit status alone."
+          },
+          "run_id": {
+            "type": "string",
+            "description": "Identifier of the verification run associated with this record."
+          },
+          "provenance": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Expected reviewer role for the scope, or null when no role is configured."
+              },
+              "attested": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Whether matching receipts were found; null when no reviewer role is configured."
+              },
+              "receipts_after_verification": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Number of matching reviewer receipts recorded after the referenced verification."
+              },
+              "report_attested": {
+                "type": "boolean",
+                "description": "Present when review provenance is required: whether the hook-stop receipt of reviewer_agent_id for the scope role still exists after verification and its stored final text still hashes to reviewer_report_sha256."
+              }
+            },
+            "required": [
+              "role",
+              "attested",
+              "receipts_after_verification"
+            ],
+            "additionalProperties": false,
+            "description": "Client-reported reviewer role and matching receipt observations; not authenticated identity."
+          }
+        },
+        "required": [
+          "scope",
+          "status",
+          "run_id",
+          "provenance"
+        ],
+        "additionalProperties": false,
+        "description": "One entry. Review verdicts and provenance considered by the completion evaluator."
+      },
+      "description": "Review verdicts and provenance considered by the completion evaluator."
+    },
+    "routing_audit": {
+      "type": "object",
+      "properties": {
+        "protected_paths_changed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of changed paths classified as protected functional source."
+        },
+        "editing_role_receipts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Value for each named entry. Receipt counts indexed by editing role."
+          },
+          "description": "Receipt counts indexed by editing role."
+        },
+        "corroborated": {
+          "type": "boolean",
+          "description": "True when no protected paths changed or editing-role activity exists; receipts are not tied to individual paths."
+        },
+        "note": {
+          "type": "string",
+          "description": "Explanatory context or limits on interpreting this result."
+        }
+      },
+      "required": [
+        "protected_paths_changed",
+        "editing_role_receipts",
+        "corroborated",
+        "note"
+      ],
+      "additionalProperties": false,
+      "description": "Advisory comparison of protected changes and reported editing-role activity."
+    },
+    "schema_version": {
+      "const": 1,
+      "description": "Version of this JSON interface; currently 1."
+    },
+    "task_hash": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Hash binding the result to the task contract; null where no bound task is available."
+    }
+  },
+  "required": [
+    "complete",
+    "plan_hash",
+    "requirements",
+    "missing",
+    "note",
+    "schema_version",
+    "task_hash"
+  ],
+  "additionalProperties": false,
+  "description": "Task acceptance evaluation of existing verification and reviews; it does not execute them."
+}

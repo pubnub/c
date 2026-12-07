@@ -1,0 +1,394 @@
+//! Deterministic readiness checks against the repository task policy.
+//!
+//! `assess(root, policy, contract)` returns explicit decision, coverage and scope gaps. Labels
+//! describe configured checks; they are not proof that tests cover the requirement semantics.
+
+use super::{
+    contract::{Contract, STAGES},
+    documents::{
+        cmake_corpus, edit_paths, has_row, literal_present, plan_file, section, table_rows,
+    },
+    proof::{resolve, Resolved},
+};
+use crate::{
+    config::select,
+    coverage_lines::{REPORT_KIND, UNAVAILABLE, UNKNOWN_TOOLCHAIN},
+    evidence::fresh_record,
+    model::Config,
+    Result,
+};
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, fs, path::Path};
+
+/// Assess like `assess`, then refuse a gated requirement whose fresh coverage report names an
+/// unverified toolchain.
+///
+/// Only the `task-assess` command calls this: the plan embeds `assess`, which must not depend on
+/// runs that happen after the plan is written. `complete` judges the same report again.
+pub(super) fn assess_with_evidence(
+    root: &Path,
+    c: &Config,
+    task: &Contract,
+    input: &str,
+) -> Result<Value> {
+    let mut value = assess(root, c, task, input)?;
+    let red = red_run_gaps(root, c, task, input);
+    if !red.is_empty() {
+        if let Some(gaps) = value["gaps"].as_array_mut() {
+            gaps.extend(red.into_iter().map(Value::String));
+        }
+        value["ready"] = json!(false);
+    }
+    let mut reports = vec![];
+    if task.requirements.iter().any(|r| r.is_gate()) {
+        for profile in &task.profiles {
+            if let Ok(Some(record)) = fresh_record(root, c, profile, Some(&task.baseline), false) {
+                reports.extend(
+                    record
+                        .stages
+                        .iter()
+                        .filter(|s| s.counts_as_evidence() && s.details["kind"] == REPORT_KIND)
+                        .map(|s| s.details.clone()),
+                );
+            }
+        }
+    }
+    for r in task.requirements.iter().filter(|r| r.is_gate()) {
+        let all: Vec<&Value> = reports
+            .iter()
+            .flat_map(|d| d["requirements"].as_array().into_iter().flatten())
+            .collect();
+        let own: Vec<&Value> = all
+            .iter()
+            .copied()
+            .filter(|e| e["id"] == r.id.as_str())
+            .collect();
+        for e in if own.is_empty() { all } else { own } {
+            let toolchain = e["toolchain"].as_str().unwrap_or(UNKNOWN_TOOLCHAIN);
+            if e["result"] != UNAVAILABLE
+                && !c.coverage_gate_toolchains.iter().any(|t| t == toolchain)
+            {
+                let gap = format!(
+                    "{}: coverage_mode gate refused: report toolchain {toolchain} is not verified (verified: {})",
+                    r.id,
+                    c.coverage_gate_toolchains.join(", ")
+                );
+                if let Some(gaps) = value["gaps"].as_array_mut() {
+                    gaps.push(json!(gap));
+                }
+                value["ready"] = json!(false);
+            }
+        }
+    }
+    Ok(value)
+}
+
+/// Gaps for red-baseline rows whose recorded run does not show the planned test failing.
+///
+/// A row is `requirement | CTest test | observed result | run ID or iteration path | failing case`.
+/// The run cell names a verify run (`runs/ID`) or an iterate report (`iterations/iteration-N`);
+/// the JUnit files in that directory must report the planned CTest test as failed, and the failing
+/// case must be named and, when the run kept logs, appear in them. The check only reads the report;
+/// it never runs a test. A requirement without any row is already reported by `assess`.
+fn red_run_gaps(root: &Path, c: &Config, task: &Contract, input: &str) -> Vec<String> {
+    let mut gaps = vec![];
+    let (resolved, _) = resolve(root, c.task_types.get(&task.kind), task, input);
+    let Some(plan) = plan_file(root, task, input) else {
+        return gaps;
+    };
+    let Some(text) = plan
+        .parent()
+        .map(|dir| dir.join("red-baseline.md"))
+        .and_then(|file| fs::read_to_string(file).ok())
+    else {
+        return gaps;
+    };
+    let rows = table_rows(text.lines());
+    let state = crate::state::directory(root);
+    let cell = |row: &Vec<String>, n: usize| row.get(n).map_or("", |s| s.trim()).to_owned();
+    for r in resolved.iter().filter(|r| !r.tests.is_empty()) {
+        let id = r.id();
+        let Some(row) = rows.iter().find(|row| {
+            row.first().is_some_and(|c| c == id) && row.get(1).is_some_and(|c| !c.is_empty())
+        }) else {
+            continue;
+        };
+        let run = cell(row, 3);
+        let case = cell(row, 4);
+        let dir = run_directory(&state, &run);
+        match &dir {
+            None => gaps.push(format!(
+                "{id}: red-baseline row names no run ID or iteration report"
+            )),
+            Some(dir) if !dir.is_dir() => {
+                gaps.push(format!("{id}: red-baseline run {run} not found"));
+            }
+            Some(dir) => {
+                let failed = failed_tests(dir);
+                if !r.tests.iter().any(|t| failed.iter().any(|f| f == t)) {
+                    gaps.push(format!(
+                        "{id}: red-baseline run {run} does not report {} failed",
+                        r.tests.join(", ")
+                    ));
+                }
+                if case.is_empty() {
+                    gaps.push(format!("{id}: red-baseline row names no failing case"));
+                } else if let Some(logs) = run_logs(dir).filter(|l| !l.is_empty()) {
+                    if !logs.contains(&case) {
+                        gaps.push(format!(
+                            "{id}: red-baseline case {case} is not in the logs of run {run}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    gaps
+}
+
+/// Directory of the run or iteration a red-baseline cell names; None for an empty or unsafe cell.
+fn run_directory(state: &Path, cell: &str) -> Option<std::path::PathBuf> {
+    let name = cell
+        .trim()
+        .trim_end_matches("iteration.json")
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()?;
+    let safe = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !safe {
+        return None;
+    }
+    let group = if name.starts_with("iteration-") {
+        "iterations"
+    } else {
+        "runs"
+    };
+    Some(state.join(group).join(name))
+}
+
+/// Names of failed test cases in every JUnit file directly inside `dir`.
+fn failed_tests(dir: &Path) -> Vec<String> {
+    let mut out = vec![];
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "xml") {
+            if let Ok((summary, _)) = crate::junit::parse(&path) {
+                out.extend(
+                    summary["failed_names"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| n.as_str().map(str::to_owned)),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Concatenated `.log` text of a run directory; None when it kept no log.
+fn run_logs(dir: &Path) -> Option<String> {
+    let mut text = String::new();
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "log") {
+            text.push_str(&fs::read_to_string(path).unwrap_or_default());
+        }
+    }
+    Some(text)
+}
+
+/// Assess structural readiness and supported evidence; absent decisions are gaps, not invented defaults.
+///
+/// `input` is the task.json path; it locates plan.md and red-baseline.md (see `documents`).
+pub(super) fn assess(root: &Path, c: &Config, task: &Contract, input: &str) -> Result<Value> {
+    let mut gaps = task.unresolved.clone();
+    let policy = c.task_types.get(&task.kind);
+    for stage in policy.iter().flat_map(|p| &p.required_approvals) {
+        if !STAGES.contains(&stage.as_str()) {
+            gaps.push(format!(
+                "policy error: unknown required approval stage {stage}"
+            ));
+        } else if task
+            .approvals
+            .as_ref()
+            .and_then(|approvals| approvals.get(stage))
+            .is_none()
+        {
+            gaps.push(format!("human approval required: {stage}"));
+        }
+    }
+    if let Some(gap) = task
+        .approvals
+        .as_ref()
+        .and_then(|approvals| approvals.gap(root))
+        .filter(|gap| !gaps.contains(gap))
+    {
+        gaps.push(gap);
+    }
+    let (resolved, derived_gaps) = resolve(root, policy, task, input);
+    placeholder_gaps(task, &resolved, &mut gaps);
+    gaps.extend(derived_gaps);
+    // Evaluating a task contract always needs its plan.md.
+    let plan_text = plan_file(root, task, input)
+        .map(|path| (path.clone(), fs::read_to_string(path).unwrap_or_default()));
+    match &plan_text {
+        None => gaps.push(
+            "plan.md missing: write it with Edit paths, Red targets and Reviewed-only exceptions sections"
+                .to_owned(),
+        ),
+        Some((path, text)) => plan_gaps(path, text, &resolved, &mut gaps),
+    }
+    let mut unverified = vec![];
+    if resolved.iter().any(|r| !r.tests.is_empty()) {
+        let corpus = cmake_corpus(root);
+        for r in &resolved {
+            for test in r.tests.iter().filter(|t| !literal_present(&corpus, t)) {
+                unverified.push(json!({"requirement":r.id(),"test":test,"note":"generated or configure-dependent; verified by completion junit match"}));
+            }
+        }
+    }
+    let mut coverage = BTreeSet::new();
+    let suppliers = crate::discovery::coverage_suppliers(c)?;
+    // Name the profiles that supply a label so a wrong profile set is fixable from the gap alone.
+    let supplied_by = |label: &String| match suppliers.get(label) {
+        Some(profiles) => format!("(supplied by: {})", profiles.join(", ")),
+        None => "(no configured profile supplies it: policy error)".to_owned(),
+    };
+    if !task.profiles.contains(&c.completion_profile) {
+        gaps.push(format!(
+            "profiles must include completion profile {}",
+            c.completion_profile
+        ));
+    }
+    for profile in &task.profiles {
+        for id in select(c, profile)? {
+            coverage.extend(c.stages[&id].coverage.iter().cloned());
+        }
+    }
+    if let Some(policy) = c.task_types.get(&task.kind) {
+        for key in &policy.required_decisions {
+            if task.decisions.get(key).is_none_or(|s| s.trim().is_empty()) {
+                gaps.push(format!("decision required: {key}"));
+            }
+        }
+        for (key, expected) in &policy.fixed_decisions {
+            if task.decisions.get(key) != Some(expected) {
+                gaps.push(format!(
+                    "{key} must be {expected} for this repository's task policy"
+                ));
+            }
+        }
+        for label in &policy.required_coverage {
+            if !coverage.contains(label) {
+                gaps.push(format!(
+                    "missing configured task coverage: {label} {}",
+                    supplied_by(label)
+                ));
+            }
+        }
+        for scope in &policy.required_reviews {
+            if !task.review_scopes.contains(scope) {
+                gaps.push(format!("required review scope: {scope}"));
+            }
+        }
+    }
+    if !c.task_types.is_empty() && !c.task_types.contains_key(&task.kind) {
+        gaps.push(format!(
+            "no repository checklist registered for task kind {}",
+            task.kind
+        ));
+    }
+    for r in &resolved {
+        let id = r.id();
+        if r.is_gate() && c.coverage_gate_toolchains.is_empty() {
+            gaps.push(format!(
+                "{id}: coverage_mode gate refused: this repository's policy verifies no coverage toolchain"
+            ));
+        }
+        if r.is_gate() && r.requirement.coverage_paths.is_none() {
+            gaps.push(format!("{id}: coverage_mode gate needs coverage_paths"));
+        }
+        if r.is_gate() && r.tests.is_empty() {
+            gaps.push(format!(
+                "{id}: coverage_mode gate needs a plan.md Red targets test"
+            ));
+        }
+        if !r.reviewed_only() && r.requirement.evidence_required.is_empty() {
+            gaps.push(format!(
+                "{id}: tested in plan.md but task.json evidence_required is empty"
+            ));
+        }
+        for label in &r.requirement.evidence_required {
+            if !coverage.contains(label) {
+                gaps.push(format!(
+                    "{id}: no selected stage supplies {label} {}",
+                    supplied_by(label)
+                ));
+            }
+        }
+    }
+    Ok(
+        json!({"ready":gaps.is_empty(),"gaps":gaps,"available_coverage":coverage,"unverified_static":unverified,"note":"Readiness checks explicit fields and labels; coordinator and reviewers must assess semantic completeness. Continue independent work while resolving gaps."}),
+    )
+}
+
+/// Gaps for any requirement text, label, test name or decision that still starts with REPLACE.
+fn placeholder_gaps(task: &Contract, resolved: &[Resolved], gaps: &mut Vec<String>) {
+    let open = |s: &str| s.trim().starts_with("REPLACE");
+    for r in &task.requirements {
+        if open(&r.outcome) {
+            gaps.push(format!("placeholder not replaced: {} outcome", r.id));
+        }
+        for label in r.evidence_required.iter().filter(|s| open(s)) {
+            gaps.push(format!(
+                "placeholder not replaced: {} evidence label {label}",
+                r.id
+            ));
+        }
+    }
+    for r in resolved {
+        for test in r.tests.iter().filter(|s| open(s)) {
+            gaps.push(format!("placeholder not replaced: {} test {test}", r.id()));
+        }
+    }
+    for key in task
+        .decisions
+        .iter()
+        .filter(|(_, v)| open(v))
+        .map(|(k, _)| k)
+    {
+        gaps.push(format!("placeholder not replaced: decision {key}"));
+    }
+}
+
+/// Gaps in plan.md: Edit paths, Red targets and the red baseline beside it.
+fn plan_gaps(path: &Path, text: &str, resolved: &[Resolved], gaps: &mut Vec<String>) {
+    match section(text, "Edit paths") {
+        None => gaps.push("plan.md has no Edit paths section".to_owned()),
+        Some(lines) => {
+            let (entries, unsafe_entries) = edit_paths(&lines);
+            if entries.is_empty() {
+                gaps.push("plan.md Edit paths section lists no path".to_owned());
+            }
+            for entry in unsafe_entries {
+                gaps.push(format!(
+                    "plan.md edit path must be checkout-relative without '..': {entry}"
+                ));
+            }
+        }
+    }
+    let baseline = path
+        .parent()
+        .map(|dir| dir.join("red-baseline.md"))
+        .and_then(|file| fs::read_to_string(file).ok())
+        .map(|text| table_rows(text.lines()));
+    for r in resolved.iter().filter(|r| !r.tests.is_empty()) {
+        if !baseline.as_ref().is_some_and(|rows| has_row(rows, r.id())) {
+            gaps.push(format!("no red baseline: {}", r.id()));
+        }
+    }
+}

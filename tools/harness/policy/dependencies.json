@@ -1,0 +1,103 @@
+{
+  "stages": {
+    "dependency-contracts": {
+      "argv": [
+        "cmake",
+        "-DPN_ROOT={root}",
+        "-DPN_WORK={run}/config-contracts",
+        "-P",
+        "{root}/tools/harness/checks/config-contracts.cmake"
+      ],
+      "coverage": [
+        "configuration-contracts"
+      ],
+      "description": "Test optional/required OpenSSL resolution and provider compatibility, including exact expected failures."
+    },
+    "no-optional-deps-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "minimal",
+        "-B",
+        "build/harness-no-optional-deps",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_PROVIDER_CRYPTO=none",
+        "-DPUBNUB_ENABLE_SECURE_TRANSPORT=OFF",
+        "-DPUBNUB_ENABLE_CRYPTO=OFF",
+        "-DPUBNUB_ENABLE_COMPRESSION=OFF",
+        "-DPUBNUB_ENABLE_REQUEST_COMPRESSION=OFF",
+        "-DPUBNUB_ENABLE_CPP_WRAPPER=OFF",
+        "-DPUBNUB_BUILD_TESTS=OFF",
+        "-DPUBNUB_BUILD_EXAMPLES=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_ENABLE_TSAN=OFF",
+        "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON",
+        "-DCMAKE_DISABLE_FIND_PACKAGE_MbedTLS=ON",
+        "-DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON",
+        "-DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON",
+        "-DCMAKE_DISABLE_FIND_PACKAGE_nlohmann_json=ON"
+      ],
+      "description": "Configure minimal plaintext socket configuration with optional package discovery disabled; prepares the build tree for this selected lane."
+    },
+    "no-optional-deps-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "build/harness-no-optional-deps",
+        "--parallel",
+        "{jobs}"
+      ],
+      "needs": [
+        "no-optional-deps-configure"
+      ],
+      "description": "Compile and link minimal plaintext socket configuration with optional package discovery disabled after configuration."
+    },
+    "no-optional-deps-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-no-optional-deps",
+        "--report",
+        "{run}/no-optional-deps.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=socket",
+        "--expect",
+        "PUBNUB_PROVIDER_CRYPTO=none",
+        "--expect",
+        "PUBNUB_ENABLE_SECURE_TRANSPORT=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_CRYPTO=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_COMPRESSION=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_REQUEST_COMPRESSION=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_CPP_WRAPPER=OFF",
+        "--expect",
+        "PUBNUB_BUILD_TESTS=OFF",
+        "--expect",
+        "PUBNUB_BUILD_EXAMPLES=OFF",
+        "--expect",
+        "PUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_ASAN=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_UBSAN=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_TSAN=OFF"
+      ],
+      "needs": [
+        "no-optional-deps-build"
+      ],
+      "report": "{run}/no-optional-deps.json",
+      "coverage": [
+        "optional-dependencies-disabled-build"
+      ],
+      "description": "Assert generated cache/compiler settings for minimal plaintext socket configuration with optional package discovery disabled before accepting its evidence."
+    }
+  }
+}

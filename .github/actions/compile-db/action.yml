@@ -1,0 +1,31 @@
+name: Build compilation database
+description: >
+  Configure the ci-lint preset with clang-22 and upload build/ci-lint/ as the compile-db artifact,
+  including analysis_commands.json (production entries only). Run it after the project checkout.
+  Entries hold absolute paths, so consumers must run in the same $GITHUB_WORKSPACE layout.
+
+runs:
+  using: composite
+  steps:
+    - name: Install LLVM 22
+      shell: bash
+      run: |
+        bash tools/ci/apt-install.sh --llvm 22 cmake ninja-build clang-22 jq \
+          libcurl4-openssl-dev libmbedtls-dev
+    - name: Configure (generate compile_commands.json)
+      shell: bash
+      env:
+        CC: clang-22
+      run: cmake --preset ci-lint
+    - name: Filter production entries (analysis_commands.json)
+      shell: bash
+      run: |
+        jq '[.[] | select(.file | (contains("/_deps/") or contains("/tests/")) | not)]' \
+          build/ci-lint/compile_commands.json > build/ci-lint/analysis_commands.json
+    - name: Upload compilation database
+      uses: actions/upload-artifact@v4
+      with:
+        name: compile-db
+        path: build/ci-lint/
+        if-no-files-found: error
+        retention-days: 1

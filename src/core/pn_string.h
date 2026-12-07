@@ -37,7 +37,9 @@ char* pn_strdup(const char* src, pubnub_allocator_provider_t* alloc);
  * @param src    Source buffer (NULL returns NULL).
  * @param len    Number of bytes to copy.
  * @param alloc  Allocator provider (must be non-NULL with valid alloc).
- * @return Owned NUL-terminated copy on success. NULL on failure.
+ * @return Owned NUL-terminated copy on success. NULL on failure, including
+ *         @p len == SIZE_MAX (the @c len + 1 allocation size would overflow);
+ *         the allocator is not invoked in that case.
  */
 char* pn_strndup(const char* src, size_t len, pubnub_allocator_provider_t* alloc);
 

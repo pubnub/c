@@ -269,7 +269,7 @@ int it_bus_wait_status(it_bus_t*                 bus,
         }
         tail = (bus->status_head + IT_BUS_RING_SIZE - bus->status_count)
              % IT_BUS_RING_SIZE;
-        got = bus->status_ring[tail];
+        got  = bus->status_ring[tail];
         bus->status_count--;
         if (got == expected) {
             LeaveCriticalSection(&bus->status_cs);
@@ -293,7 +293,7 @@ int it_bus_wait_status(it_bus_t*                 bus,
         }
         tail = (bus->status_head + IT_BUS_RING_SIZE - bus->status_count)
              % IT_BUS_RING_SIZE;
-        got = bus->status_ring[tail];
+        got  = bus->status_ring[tail];
         bus->status_count--;
         if (got == expected) {
             pthread_mutex_unlock(&bus->status_mutex);

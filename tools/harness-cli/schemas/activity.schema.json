@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:activity:1",
+  "title": "Harness activity",
+  "type": "object",
+  "properties": {
+    "events": {
+      "type": "array",
+      "description": "Most recent receipts of this checkout and the shared store, oldest first.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "store": {
+            "enum": ["local", "shared"],
+            "description": "local: this checkout's activity log. shared: the store all worktrees of the repository read."
+          },
+          "time_unix_ms": {
+            "type": "integer",
+            "description": "Milliseconds since the Unix epoch when the receipt was written."
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process that wrote the receipt."
+          },
+          "operation": {
+            "type": "string",
+            "description": "CLI command, hook:EVENT, hook-role:ROLE or hook-decision."
+          },
+          "status": {
+            "type": "string",
+            "description": "invoked, received, reported, warned or the hook event name for a decision."
+          },
+          "decision": {
+            "enum": ["deny"],
+            "description": "Only on hook-decision receipts: what the pre-tool guard decided."
+          },
+          "rule": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: the guard rule that fired, such as output-filter or tool-guard."
+          },
+          "tool": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: the host tool the decision applied to."
+          }
+        },
+        "required": ["time_unix_ms", "operation", "status"],
+        "additionalProperties": true,
+        "description": "One receipt; caller-reported, not an authenticated identity."
+      }
+    }
+  },
+  "required": ["events"],
+  "additionalProperties": true,
+  "description": "Recent CLI and hook receipts from the local activity log and the shared store."
+}

@@ -1,0 +1,10 @@
+# Recorded from pubnub/rust master .github/workflows/run-tests.yml (run lines only).
+name: run-tests
+jobs:
+  test:
+    steps:
+      - name: Run tests
+        run: |
+          cargo test --features="full"
+      - name: Run doc tests
+        run: cargo test --doc

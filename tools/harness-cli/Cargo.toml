@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/harness-core", "crates/harness-adapters", "crates/harness-cli", "crates/harness-client-claude"]
+default-members = ["crates/harness-cli"]
+resolver = "2"
+
+[profile.release]
+strip = true

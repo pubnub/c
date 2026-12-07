@@ -1,0 +1,46 @@
+name: Weekly
+
+# Full heavy set plus cross-SDK parity, weekly on master. Failure opens an issue (no email: GitHub
+# email goes to watchers or the last committer, and is easy to miss). Set the repository variable
+# CI_OWNER to a login to assign the issue to that person.
+
+on:
+  schedule:
+    - cron: "30 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  lanes:
+    uses: ./.github/workflows/heavy-lanes.yml
+    with:
+      head_sha: ${{ github.sha }}
+      cross_sdk: true
+    secrets: inherit
+
+  notify-failure:
+    name: Open issue on failure
+    needs: lanes
+    if: ${{ failure() }}
+    runs-on:
+      group: organization/Default
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OWNER: ${{ vars.CI_OWNER }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Create failure issue
+        run: |
+          ARGS=(--title "Weekly CI failed: $(date -u +%Y-%m-%d)" \
+                --body "Weekly heavy/integration/cross-SDK run failed: $RUN_URL")
+          if [ -n "$OWNER" ]; then
+            ARGS+=(--assignee "$OWNER")
+          fi
+          gh issue create --repo "$GITHUB_REPOSITORY" "${ARGS[@]}"

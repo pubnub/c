@@ -18,6 +18,7 @@ static int pn_tls_certs_esp(void* ca_chain, void* ssl_conf, void* user_data)
 #if defined(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE)
     return (ESP_OK == esp_crt_bundle_attach(ssl_conf)) ? 0 : -1;
 #else
+#warning "CONFIG_MBEDTLS_CERTIFICATE_BUNDLE is off: the ESP default CA loader returns no CAs"
     (void)ssl_conf;
     return -1;
 #endif

@@ -1,44 +1,169 @@
 name: Commands processor
 
+# Comments addressed to the listener (`@<CLEN_BOT> ...`) on PRs are processed by the private
+# command action. A `release` command first runs the pre-release gate on the PR head: extended
+# lanes (incl. drift). The private action runs only when the gate passes. On rejection, the release
+# comment is deleted and an error comment is posted, both with the bot token (secrets.GH_TOKEN).
+
 on:
   issue_comment:
-    types: [created]
+    types: [ created ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commands-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
 
 jobs:
-  process:
-    name: Process command
-    if: github.event.issue.pull_request && endsWith(github.repository, '-private') != true
+  parse:
+    name: Parse command
+    if: ${{ github.event.issue.pull_request && endsWith(github.repository, '-private') != true }}
+    runs-on:
+      group: organization/Default
+    outputs:
+      addressed: ${{ steps.parse.outputs.addressed }}
+      release: ${{ steps.parse.outputs.release }}
+    steps:
+      - name: Check addressee and command
+        id: parse
+        env:
+          LISTENER: ${{ secrets.CLEN_BOT }}
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          addressed=false
+          release=false
+          if [ -n "$LISTENER" ] && [[ "$BODY" == "@$LISTENER "* ]]; then
+            addressed=true
+            rest="${BODY#@$LISTENER }"
+            read -r first _ <<< "$rest"
+            if [ "${first,,}" = "release" ]; then
+              release=true
+            fi
+          fi
+          echo "addressed=$addressed" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "addressed=$addressed release=$release"
+
+  authorize:
+    name: Authorize release request
+    needs: parse
+    if: ${{ needs.parse.outputs.release == 'true' }}
+    runs-on:
+      group: organization/Default
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+      head: ${{ steps.check.outputs.head }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Check commenter permission and head SHA
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.issue.number }}
+          USER_LOGIN: ${{ github.event.comment.user.login }}
+        run: |
+          HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          PERM=$(gh api "repos/$REPO/collaborators/$USER_LOGIN/permission" --jq .permission 2>/dev/null || echo none)
+          allowed=false
+          case "$PERM" in
+            admin|maintain|write) allowed=true ;;
+          esac
+          if [ "$allowed" = false ] && grep -qiE "(^|[[:space:]])@${USER_LOGIN}([[:space:]]|$)" .github/CODEOWNERS; then
+            allowed=true
+          fi
+          echo "head=$HEAD" >> "$GITHUB_OUTPUT"
+          echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+          echo "commenter=$USER_LOGIN permission=$PERM allowed=$allowed head=$HEAD"
+
+  extended:
+    name: Pre-release extended tests
+    needs: authorize
+    if: ${{ needs.authorize.outputs.allowed == 'true' }}
+    uses: ./.github/workflows/heavy-lanes.yml
+    with:
+      head_sha: ${{ needs.authorize.outputs.head }}
+    secrets: inherit
+
+  pre-release-gate:
+    name: Pre-release gate
+    needs: [ parse, authorize, extended ]
+    if: ${{ always() && needs.parse.outputs.release == 'true' }}
     runs-on:
       group: organization/Default
     steps:
-      - name: Check referred user
-        id: user-check
+      - name: Require authorization and every extended lane
         env:
-          CLEN_BOT: ${{ secrets.CLEN_BOT }}
-        run: echo "expected-user=${{ startsWith(github.event.comment.body, format('@{0} ', env.CLEN_BOT)) }}" >> $GITHUB_OUTPUT
+          ALLOWED: ${{ needs.authorize.outputs.allowed }}
+          RESULT: ${{ needs.extended.result }}
+        run: |
+          if [ "$ALLOWED" != "true" ]; then
+            echo "::error::Commenter is not authorized to request a release."
+            exit 1
+          fi
+          if [ "$RESULT" != "success" ]; then
+            echo "::error::Pre-release extended lanes: $RESULT"
+            exit 1
+          fi
+          echo "Pre-release gate passed."
+
+  process:
+    name: Process command
+    needs: [ parse, pre-release-gate ]
+    if: ${{ always() && needs.parse.result == 'success' && needs.pre-release-gate.result != 'failure' && needs.pre-release-gate.result != 'cancelled' }}
+    runs-on:
+      group: organization/Default
+    steps:
       - name: Regular comment
-        if: steps.user-check.outputs.expected-user != 'true'
+        if: ${{ needs.parse.outputs.addressed != 'true' }}
         run: echo -e "\033[38;2;19;181;255mThis is regular commit which should be ignored.\033[0m"
       - name: Checkout repository
-        if: steps.user-check.outputs.expected-user == 'true'
-        uses: actions/checkout@v5
+        if: ${{ needs.parse.outputs.addressed == 'true' }}
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GH_TOKEN }}
       - name: Checkout release actions
-        if: steps.user-check.outputs.expected-user == 'true'
-        uses: actions/checkout@v5
+        if: ${{ needs.parse.outputs.addressed == 'true' }}
+        uses: actions/checkout@v7
         with:
           repository: pubnub/client-engineering-deployment-tools
           ref: v1
           token: ${{ secrets.GH_TOKEN }}
           path: .github/.release/actions
       - name: Process changelog entries
-        if: steps.user-check.outputs.expected-user == 'true'
+        if: ${{ needs.parse.outputs.addressed == 'true' }}
         uses: ./.github/.release/actions/actions/commands
         with:
           token: ${{ secrets.GH_TOKEN }}
           listener: ${{ secrets.CLEN_BOT }}
           jira-api-key: ${{ secrets.JIRA_API_KEY }}
+
+  reject-release:
+    name: Reject release request
+    needs: [ parse, pre-release-gate ]
+    if: ${{ always() && needs.parse.outputs.release == 'true' && needs.pre-release-gate.result == 'failure' }}
+    runs-on:
+      group: organization/Default
+    env:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.issue.number }}
+      COMMENT_ID: ${{ github.event.comment.id }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Delete the release comment
+        run: |
+          gh api -X DELETE "repos/$REPO/issues/comments/$COMMENT_ID" \
+            || echo "::warning::Could not delete release comment $COMMENT_ID"
+      - name: Post the rejection
+        run: |
+          gh api -X POST "repos/$REPO/issues/$PR/comments" \
+            -f body="Release request rejected: the pre-release gate failed or the commenter is not authorized. Details: $RUN_URL"

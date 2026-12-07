@@ -77,10 +77,6 @@ DerivedData/
 Thumbs.db
 Desktop.ini
 
-# Claude Code
-.claude/
-CLAUDE.md
-
 # Node.js
 node_modules/
 
@@ -98,4 +94,26 @@ managed_components/
 next_steps.md
 review.md
 SUMMARY.md
-docs/
+
+# Harness CLI
+tools/harness/target/
+# Local harness and agent state (definitions, rules and skills remain shared)
+.harness/
+.claude/agent-memory/
+.claude/agent-memory-local/
+.claude/settings.local.json
+.claude/worktrees/
+
+# Portable adapter fixture outputs (keep the intentional shared Xcode project).
+tools/harness-cli/fixtures/portable/**/target/
+tools/harness-cli/fixtures/portable/**/__pycache__/
+tools/harness-cli/fixtures/portable/**/.pytest_cache/
+tools/harness-cli/fixtures/portable/**/.mypy_cache/
+tools/harness-cli/fixtures/portable/**/.ruff_cache/
+!tools/harness-cli/fixtures/portable/objective-c/Portable.xcodeproj/
+!tools/harness-cli/fixtures/portable/objective-c/Portable.xcodeproj/**
+tools/harness-cli/fixtures/portable/ruby/vendor/
+tools/harness-cli/fixtures/portable/ruby/.bundle/
+
+# Shared harness build output
+tools/harness-cli/target/

@@ -3,7 +3,7 @@
 
 /**
  * @file pnsdk_middleware.c
- * @brief Middleware that appends `pnsdk=PubNub-C-core/<version>` to every request.
+ * @brief Middleware that appends `pnsdk=PubNub-C/<version>` to every request.
  *
  * The SDK identifier value is baked in at build time via
  * PUBNUB_SDK_IDENTIFIER (see config.h). There is no runtime

@@ -74,6 +74,10 @@ typedef struct pn_pending_map_entry {
     uint16_t epoch;
 } pn_pending_map_entry_t;
 
+/** Values of pubnub_context::bg_start_pending. */
+#define PN_BG_START_PENDING 1U
+#define PN_BG_START_CLOSED  2U
+
 struct pubnub_context {
     pubnub_config_t config;
 
@@ -115,6 +119,17 @@ struct pubnub_context {
 
     /** Set by `pubnub_create()`; owns deep-copied config strings. */
     uint8_t owns_config;
+
+    /**
+     * Background-thread start state: PN_BG_START_PENDING when a start was
+     * asked for while a tick was running (the tick that finishes carries it
+     * out), PN_BG_START_CLOSED once teardown began (no thread may start any
+     * more, whatever a late callback asks), else 0. Guarded by the context
+     * lock. Sits beside @ref owns_config in its padding.
+     *
+     * @see pn_bg_thread_start().
+     */
+    uint8_t bg_start_pending;
 
     /**
      * Middleware + transport chain. Built by
@@ -188,6 +203,20 @@ struct pubnub_context {
     uint8_t poll_active;
 
     /**
+     * Number of pn_process_tick frames on the stack (callbacks included).
+     *
+     * Fits the padding after poll_active, so it adds no bytes. Cooperative
+     * builds (single pump) read it without a lock to reject a nested
+     * pubnub_await; threaded builds update it under the context lock so
+     * pn_bg_thread_start can defer a start that would race a cooperative
+     * pump. It wraps past 255 nested pumps, which the single-pump rule
+     * forbids long before.
+     *
+     * @see pn_context_in_tick().
+     */
+    uint8_t tick_depth;
+
+    /**
      * Prep-pool: pre-allocated pn_pending_entry_t entries that feature
      * functions build HTTP requests into before dispatch. Eliminates
      * ~33 KB stack frames by moving the scratch buffer to the heap.
@@ -205,6 +234,37 @@ struct pubnub_context {
 
     uint32_t initialized;
 };
+
+/* The two bytes added for the tick bookkeeping must sit in padding that the
+ * layout already had: each field must land in the same alignment unit as the
+ * one-byte field before it, so no new word is added on 32- or 64-bit targets. */
+#define PN_CTX_ALIGN_UP(value, align) \
+    ((((value) + (align) - 1U) / (align)) * (align))
+
+/* Probes for the alignment of the members that follow the new fields. */
+struct pn_ctx_prep_probe {
+    char                c;
+    pn_pending_entry_t* p;
+};
+
+struct pn_ctx_pipeline_probe {
+    char          c;
+    pn_pipeline_t p;
+};
+
+PUBNUB_STATIC_ASSERT(
+    PN_CTX_ALIGN_UP(offsetof(struct pubnub_context, tick_depth) + 1U,
+                    offsetof(struct pn_ctx_prep_probe, p))
+        == PN_CTX_ALIGN_UP(offsetof(struct pubnub_context, poll_active) + 1U,
+                           offsetof(struct pn_ctx_prep_probe, p)),
+    "tick_depth must fit the padding after poll_active");
+
+PUBNUB_STATIC_ASSERT(
+    PN_CTX_ALIGN_UP(offsetof(struct pubnub_context, bg_start_pending) + 1U,
+                    offsetof(struct pn_ctx_pipeline_probe, p))
+        == PN_CTX_ALIGN_UP(offsetof(struct pubnub_context, owns_config) + 1U,
+                           offsetof(struct pn_ctx_pipeline_probe, p)),
+    "bg_start_pending must fit the padding after owns_config");
 
 #if defined(PUBNUB_CONTEXT_SIZE)
 PUBNUB_STATIC_ASSERT(
@@ -942,6 +1002,14 @@ pubnub_config_t pubnub_config_defaults(void)
  */
 static void pn_context_join_bg_thread(pubnub_context_t* ctx)
 {
+    /* Teardown begins: no start may succeed from here on. This covers a start
+     * deferred to the end of a tick and one asked for by a completion
+     * callback that teardown itself delivers (the final drain tick, the abort
+     * of every slot): the context is freed right after, so a thread started
+     * by them would outlive it. */
+    pn_ctx_lock(ctx->platform, ctx->lock);
+    ctx->bg_start_pending = PN_BG_START_CLOSED;
+    pn_ctx_unlock(ctx->platform, ctx->lock);
     if (!PUBNUB_CFG_THREAD_SAFETY || NULL == ctx->bg_thread_handle) {
         return;
     }
@@ -1225,8 +1293,12 @@ void pn_request_abort(pubnub_context_t* ctx,
     /* Release-store the publication gate LAST (still under lock): the
      * lock-free reader in pn_request_is_ready acquire-loads it before
      * reading result / http_response error fields, so this abort/cancel
-     * result is safely visible on SMP targets. */
-    PUBNUB_ATOMIC_STORE_U8(&slot->ready, 1);
+     * result is safely visible on SMP targets. A multi-step operation whose
+     * continuation will run below publishes the gate itself, from its final
+     * step, so the continuation never races a reader that saw it early. */
+    if (0 == slot->multi_step || NULL == cb) {
+        PUBNUB_ATOMIC_STORE_U8(&slot->ready, 1);
+    }
     pn_ctx_unlock(ctx->platform, ctx->lock);
 
     /* Observability: cancellation is routine (deinit cancels every
@@ -2047,6 +2119,7 @@ static void pn_slot_populate(pn_request_t* slot, const pn_pending_entry_t* entry
     slot->response_validator    = entry->response_validator;
     slot->response_capture      = entry->response_capture;
     slot->on_complete           = entry->on_complete;
+    slot->multi_step            = entry->multi_step;
     slot->user_data             = entry->user_data;
 
     /* Opt every feature except subscribe into eager body parsing at
@@ -2183,9 +2256,12 @@ static uint16_t pn_pending_map_claim(pubnub_context_t* ctx)
 
     map[chosen].real_slot       = PN_PENDING_MAP_QUEUED;
     map[chosen].slot_generation = 0;
-    map[chosen].epoch           = (uint16_t)(map[chosen].epoch + 1U);
-    if (0 == map[chosen].epoch) {
+    /* Epoch wraps from UINT16_MAX to 1. 0 is never issued: fresh entries start
+     * at 0 and are incremented before first use. */
+    if (UINT16_MAX == map[chosen].epoch) {
         map[chosen].epoch = 1;
+    } else {
+        map[chosen].epoch = (uint16_t)(map[chosen].epoch + 1U);
     }
     return chosen;
 }
@@ -2396,6 +2472,7 @@ static void pn_process_promote_pending(pn_request_pool_t*  pool,
         slot->response_validator    = pe->response_validator;
         slot->response_capture      = pe->response_capture;
         slot->on_complete           = pe->on_complete;
+        slot->multi_step            = pe->multi_step;
         slot->user_data             = pe->user_data;
         slot->origin_generation     = ctx->origin_generation;
         slot->async_cb              = pe->async_cb;
@@ -2530,19 +2607,31 @@ static void pn_process_collect_cancel_requested(pn_request_pool_t* pool,
         if (0 == slot->cancel_requested) {
             continue;
         }
-        slot->cancel_requested = 0;
+        /* A multi-step operation re-arms the slot from the completion
+         * callback of each step. A cancel that meets a step boundary (the
+         * step is completing, or finishes on this very poll) must survive it,
+         * or the next step runs uncancelled; the flag is kept until a step is
+         * in flight again or the slot is terminal. */
+        if (PN_REQUEST_COMPLETING == slot->state && 0 != slot->multi_step) {
+            continue;
+        }
         if (PN_REQUEST_PENDING != slot->state
             && PN_REQUEST_IN_FLIGHT != slot->state) {
+            slot->cancel_requested = 0;
             continue;
         }
         /* Response arrived on this poll: route_completions finishes it, so
          * completion wins the same-tick cancel. Only IN_FLIGHT can complete. */
         if (PN_REQUEST_IN_FLIGHT == slot->state
             && PUBNUB_HTTP_PENDING != slot->http_response.completion) {
+            if (0 == slot->multi_step) {
+                slot->cancel_requested = 0;
+            }
             continue;
         }
-        out_ids[count]  = i;
-        out_gens[count] = slot->generation;
+        slot->cancel_requested = 0;
+        out_ids[count]         = i;
+        out_gens[count]        = slot->generation;
         count++;
     }
     *out_count = count;
@@ -2735,15 +2824,22 @@ static void pn_process_route_completions(pn_request_pool_t* pool)
     }
 }
 
-/** @brief Collect all COMPLETING slot indices into a stack array. */
+/**
+ * @brief Collect all COMPLETING slot indices and their generations.
+ *
+ * The generation lets the later deferred-release pass tell the request that
+ * was completing from one that took over the slot while callbacks ran.
+ */
 static uint16_t pn_process_collect_completing(const pn_request_pool_t* pool,
-                                              uint16_t*                out_ids)
+                                              uint16_t*                out_ids,
+                                              uint16_t*                out_gens)
 {
     uint16_t count = 0;
     uint16_t i;
     for (i = 0; i < pool->capacity; i++) {
         if (PN_REQUEST_COMPLETING == pool->slots[i].state) {
-            out_ids[count] = i;
+            out_ids[count]  = i;
+            out_gens[count] = pool->slots[i].generation;
             count++;
         }
     }
@@ -2803,8 +2899,16 @@ static void pn_process_tick_deliver_notifications(pubnub_context_t* ctx,
     uint16_t i;
     for (i = 0; i < completing_count; i++) {
         pn_request_t* slot = pn_request_pool_get(&ctx->pool, completing[i]);
-        if (NULL != slot) {
-            pn_request_deliver_notification(slot);
+        if (NULL != slot && PN_REQUEST_COMPLETING == slot->state) {
+            pn_request_run_completion(slot);
+
+            /* The final state write races the user threads that scan or
+             * cancel slots under the context lock (pool acquire, cancel,
+             * release), so it is made under it. The callback above stays
+             * outside. */
+            pn_ctx_lock(ctx->platform, ctx->lock);
+            pn_request_settle(slot);
+            pn_ctx_unlock(ctx->platform, ctx->lock);
         }
     }
 }
@@ -2830,6 +2934,11 @@ static int pn_ids_contain(const uint16_t* ids, uint16_t count, uint16_t id)
  *
  * @param ctx              Initialized context (non-NULL).
  * @param completing       Indices of slots in the COMPLETING state.
+ * @param completing_gens  Generation of each @p completing slot when it was
+ *                         collected. A slot is taken only while it still has
+ *                         that generation and is terminal: a callback of a
+ *                         multi-step operation may have re-armed it, and its
+ *                         live transport handle must then stay untouched.
  * @param completing_count Number of valid entries in @p completing.
  * @param out_ids          Caller array (>= pool capacity) receiving the slot
  *                         ids to release.
@@ -2844,6 +2953,7 @@ static int pn_ids_contain(const uint16_t* ids, uint16_t count, uint16_t id)
  */
 static uint16_t pn_process_tick_collect_deferred(pubnub_context_t* ctx,
                                                  const uint16_t*   completing,
+                                                 const uint16_t* completing_gens,
                                                  uint16_t  completing_count,
                                                  uint16_t* out_ids,
                                                  uint16_t* out_gens,
@@ -2854,7 +2964,15 @@ static uint16_t pn_process_tick_collect_deferred(pubnub_context_t* ctx,
     uint16_t i;
     for (i = 0; i < completing_count; i++) {
         pn_request_t* slot = pn_request_pool_get(&ctx->pool, completing[i]);
-        if (NULL != slot && slot->release_deferred) {
+        /* The generation clause is defensive and has no test: a COMPLETING
+         * slot cannot be recycled before its delivery ends, because a release
+         * made meanwhile is deferred (release_deferred), so the generation
+         * cannot change between the two collection passes today. The clause
+         * keeps this pass safe if that ever stops being true. The terminal
+         * clause is the one that matters and is tested. */
+        if (NULL != slot && slot->release_deferred
+            && slot->generation == completing_gens[i]
+            && pn_request_is_terminal(slot)) {
             out_ids[count]         = completing[i];
             out_gens[count]        = slot->generation;
             out_handles[count]     = slot->transport_handle;
@@ -2896,9 +3014,11 @@ static uint16_t pn_process_tick_collect_deferred(pubnub_context_t* ctx,
  *                         0 = non-blocking (cooperative mode).
  * @return PUBNUB_IN_PROGRESS if active work remains, PUBNUB_OK otherwise.
  */
-pubnub_res_t pn_process_tick(pubnub_context_t* ctx, unsigned int poll_timeout_ms)
+static pubnub_res_t pn_process_tick_run(pubnub_context_t* ctx,
+                                        unsigned int      poll_timeout_ms)
 {
     uint16_t     completing[PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS];
+    uint16_t     completing_gens[PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS];
     uint16_t     completing_count = 0;
     uint16_t     expired_ids[PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS];
     uint16_t     expired_gens[PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS];
@@ -2999,7 +3119,8 @@ pubnub_res_t pn_process_tick(pubnub_context_t* ctx, unsigned int poll_timeout_ms
 
     pn_ctx_lock(ctx->platform, ctx->lock);
     pn_process_route_completions(&ctx->pool);
-    completing_count = pn_process_collect_completing(&ctx->pool, completing);
+    completing_count =
+        pn_process_collect_completing(&ctx->pool, completing, completing_gens);
     pn_ctx_unlock(ctx->platform, ctx->lock);
 
     pn_process_tick_deliver_notifications(ctx, completing, completing_count);
@@ -3009,8 +3130,13 @@ pubnub_res_t pn_process_tick(pubnub_context_t* ctx, unsigned int poll_timeout_ms
      * with no callback). Snapshot + clear their live transport handles under
      * the lock without releasing the slots yet. */
     pn_ctx_lock(ctx->platform, ctx->lock);
-    release_count = pn_process_tick_collect_deferred(
-        ctx, completing, completing_count, release_ids, release_gens, release_handles);
+    release_count = pn_process_tick_collect_deferred(ctx,
+                                                     completing,
+                                                     completing_gens,
+                                                     completing_count,
+                                                     release_ids,
+                                                     release_gens,
+                                                     release_handles);
     pn_ctx_unlock(ctx->platform, ctx->lock);
 
     /* Cancel the snapshotted handles OUTSIDE the lock. A successfully
@@ -3059,6 +3185,42 @@ pubnub_res_t pn_process_tick(pubnub_context_t* ctx, unsigned int poll_timeout_ms
                                                          : PUBNUB_OK;
 }
 
+static pubnub_res_t pn_bg_thread_start(pubnub_context_t* ctx);
+
+pubnub_res_t pn_process_tick(pubnub_context_t* ctx, unsigned int poll_timeout_ms)
+{
+    pubnub_res_t rc;
+
+    int start_bg;
+
+    /* The depth covers the user callbacks the tick delivers, which is what
+     * lets pubnub_await refuse a nested wait and pn_bg_thread_start defer a
+     * start that would race a cooperative pump. Every nested frame balances
+     * its own increment; the byte wraps only past 255 nested pumps. */
+    pn_ctx_lock(ctx->platform, ctx->lock);
+    ctx->tick_depth++;
+    pn_ctx_unlock(ctx->platform, ctx->lock);
+
+    rc = pn_process_tick_run(ctx, poll_timeout_ms);
+
+    pn_ctx_lock(ctx->platform, ctx->lock);
+    ctx->tick_depth--;
+    start_bg =
+        (0 == ctx->tick_depth && PN_BG_START_PENDING == ctx->bg_start_pending);
+    if (start_bg) {
+        ctx->bg_start_pending = 0;
+    }
+    pn_ctx_unlock(ctx->platform, ctx->lock);
+
+    /* The pump is over: carry out the start that was asked for while it ran.
+     * Failure is not reportable to the original caller; it keeps the
+     * cooperative path, as after a failed immediate start. */
+    if (start_bg) {
+        (void)pn_bg_thread_start(ctx);
+    }
+    return rc;
+}
+
 /** @brief Background thread entry point. */
 static void pn_bg_thread_fn(void* arg)
 {
@@ -3094,6 +3256,26 @@ static pubnub_res_t pn_bg_thread_start(pubnub_context_t* ctx)
     pn_ctx_lock(ctx->platform, ctx->lock);
 
     if (NULL != ctx->bg_thread_handle) {
+        pn_ctx_unlock(ctx->platform, ctx->lock);
+        return PUBNUB_OK;
+    }
+
+    /* Teardown has begun (see pn_context_join_bg_thread). This is checked
+     * under the same lock that creates the thread, so a start decided just
+     * before teardown cannot slip in after it. */
+    if (PN_BG_START_CLOSED == ctx->bg_start_pending) {
+        pn_ctx_unlock(ctx->platform, ctx->lock);
+        return PUBNUB_ERR_NOT_INITIALIZED;
+    }
+
+    /* A tick is already running on a cooperative pump: on another thread, or
+     * on this one when the call comes from one of its callbacks. The
+     * transport has a single owner, and a second poller started now would
+     * race the pump mid-tick. Callers do not check the result, so refusing
+     * would drop the start for good: record it instead and let the tick
+     * that finishes carry it out (pn_process_tick). */
+    if (ctx->tick_depth > 0) {
+        ctx->bg_start_pending = PN_BG_START_PENDING;
         pn_ctx_unlock(ctx->platform, ctx->lock);
         return PUBNUB_OK;
     }
@@ -3188,6 +3370,30 @@ int pn_context_has_bg_thread(const pubnub_context_t* ctx)
         return 0;
     }
     return PUBNUB_CFG_THREAD_SAFETY && NULL != ctx->bg_thread_handle;
+}
+
+int pn_context_on_bg_thread(const pubnub_context_t* ctx)
+{
+    /* bg_thread_handle is read without the context lock. It changes only when
+     * the thread is created (under the lock, before it runs any callback) and
+     * when teardown joins it. A caller that is the background thread therefore
+     * sees a stable handle; any other caller either sees NULL or the handle of
+     * a thread it is not, and both answer "not current". */
+    if (!PUBNUB_CFG_THREAD_SAFETY || NULL == ctx
+        || PN_INIT_MAGIC != ctx->initialized || NULL == ctx->bg_thread_handle
+        || NULL == ctx->platform || NULL == ctx->platform->thread_is_current) {
+        return 0;
+    }
+    return 0
+        != ctx->platform->thread_is_current(ctx->platform, ctx->bg_thread_handle);
+}
+
+int pn_context_in_tick(const pubnub_context_t* ctx)
+{
+    if (NULL == ctx || PN_INIT_MAGIC != ctx->initialized) {
+        return 0;
+    }
+    return 0 != ctx->tick_depth;
 }
 
 pubnub_res_t pubnub_set_auth_token(pubnub_context_t* ctx, const char* token)

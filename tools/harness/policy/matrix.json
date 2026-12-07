@@ -1,0 +1,726 @@
+{
+  "stages": {
+    "minimal-c99-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "minimal",
+        "-B",
+        "build/harness-minimal-c99",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_CFG_C99_COMPAT=ON"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure minimal feature set in C99 compatibility mode; prepares the build tree for this selected lane."
+    },
+    "minimal-c99-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-minimal-c99",
+        "--report",
+        "{run}/minimal-c99-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "minimal-c99-effective"
+      ],
+      "coverage": [
+        "minimal-c99-unit-tests"
+      ],
+      "report": "{run}/minimal-c99-test.json",
+      "description": "Run registered tests for minimal feature set in C99 compatibility mode."
+    },
+    "minimal-c11-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "minimal",
+        "-B",
+        "build/harness-minimal-c11",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_CFG_C99_COMPAT=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure minimal feature set in C11 mode; prepares the build tree for this selected lane."
+    },
+    "minimal-c11-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-minimal-c11",
+        "--report",
+        "{run}/minimal-c11-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "minimal-c11-effective"
+      ],
+      "coverage": [
+        "minimal-c11-unit-tests"
+      ],
+      "report": "{run}/minimal-c11-test.json",
+      "description": "Run registered tests for minimal feature set in C11 mode."
+    },
+    "embedded-host-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "embedded",
+        "-B",
+        "build/harness-embedded-host",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_PROVIDER_PLATFORM=posix"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure embedded feature/resource profile using host POSIX (not a device); prepares the build tree for this selected lane."
+    },
+    "no-retry-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "full",
+        "-B",
+        "build/harness-no-retry",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_ENABLE_RETRY=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure full feature profile with retry disabled; prepares the build tree for this selected lane."
+    },
+    "no-retry-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-no-retry",
+        "--report",
+        "{run}/no-retry-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "no-retry-effective"
+      ],
+      "coverage": [
+        "no-retry-unit-tests"
+      ],
+      "report": "{run}/no-retry-test.json",
+      "description": "Run registered tests for full feature profile with retry disabled."
+    },
+    "no-resstr-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-no-resstr",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_CFG_RES_STR=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure development profile with result strings disabled; prepares the build tree for this selected lane."
+    },
+    "no-resstr-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-no-resstr",
+        "--report",
+        "{run}/no-resstr-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "no-resstr-effective"
+      ],
+      "coverage": [
+        "no-resstr-unit-tests"
+      ],
+      "report": "{run}/no-resstr-test.json",
+      "description": "Run registered tests for development profile with result strings disabled."
+    },
+    "cpp-off-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-cpp-off",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_ENABLE_CPP_WRAPPER=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure C-only configuration with the C++ wrapper disabled; prepares the build tree for this selected lane."
+    },
+    "cpp-off-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-cpp-off",
+        "--report",
+        "{run}/cpp-off-effective.json",
+        "--expect",
+        "PUBNUB_ENABLE_CPP_WRAPPER=OFF"
+      ],
+      "needs": [
+        "cpp-off-build"
+      ],
+      "report": "{run}/cpp-off-effective.json",
+      "description": "Assert generated cache/compiler settings for C-only configuration with the C++ wrapper disabled before accepting its evidence."
+    },
+    "cpp-off-absent": {
+      "argv": [
+        "cmake",
+        "-DPN_BUILD_DIR=build/harness-cpp-off",
+        "-P",
+        "tests/cpp/check_off_c_only.cmake"
+      ],
+      "needs": [
+        "cpp-off-effective"
+      ],
+      "coverage": [],
+      "description": "After wrapper-OFF compilation, confirm the generated build contains no C++ wrapper targets."
+    },
+    "cpp-off-c-only": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-cpp-off",
+        "--report",
+        "{run}/cpp-off-c-only.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "cpp-off-absent"
+      ],
+      "coverage": [
+        "cpp-off-c-only"
+      ],
+      "report": "{run}/cpp-off-c-only.json",
+      "description": "Run registered C-only tests after the wrapper-OFF absence check."
+    },
+    "cpp-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-cpp",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DPUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "-DPUBNUB_CPP_NLOHMANN_JSON=ON",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure hosted C++ wrapper with the JSON adapter enabled; prepares the build tree for this selected lane."
+    },
+    "cpp-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-cpp",
+        "--report",
+        "{run}/cpp-effective.json",
+        "--expect",
+        "PUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "--expect",
+        "PUBNUB_CPP_NLOHMANN_JSON=ON"
+      ],
+      "needs": [
+        "cpp-build"
+      ],
+      "report": "{run}/cpp-effective.json",
+      "description": "Assert generated cache/compiler settings for hosted C++ wrapper with the JSON adapter enabled before accepting its evidence."
+    },
+    "cpp-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-cpp",
+        "--report",
+        "{run}/cpp-test.json",
+        "--jobs",
+        "{jobs}",
+        "--tests",
+        "cpp"
+      ],
+      "needs": [
+        "cpp-effective"
+      ],
+      "coverage": [
+        "cpp-on-unit-tests"
+      ],
+      "report": "{run}/cpp-test.json",
+      "description": "Run registered tests for hosted C++ wrapper with the JSON adapter enabled. Restricted to the test selection declared in argv."
+    },
+    "cpp-drift": {
+      "argv": [
+        "{harness}",
+        "check",
+        "cpp-drift",
+        "--build",
+        "build/harness-cpp",
+        "--report",
+        "{run}/cpp-drift.json"
+      ],
+      "needs": [
+        "cpp-configure"
+      ],
+      "coverage": [
+        "cpp-drift"
+      ],
+      "report": "{run}/cpp-drift.json",
+      "description": "Compare public C declarations and wrapper mapping decisions when the API or wrapper changes."
+    },
+    "cpp-tidy": {
+      "argv": [
+        "{harness}",
+        "check",
+        "cpp-tidy",
+        "--build",
+        "build/harness-cpp",
+        "--report",
+        "{run}/cpp-tidy.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "cpp-configure"
+      ],
+      "coverage": [],
+      "report": "{run}/cpp-tidy.json",
+      "description": "Analyze affected wrapper translation units during iteration; no full-profile coverage claim."
+    },
+    "cpp-tidy-full": {
+      "argv": [
+        "{harness}",
+        "check",
+        "cpp-tidy",
+        "--build",
+        "build/harness-cpp",
+        "--all",
+        "--report",
+        "{run}/cpp-tidy-full.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "cpp-configure"
+      ],
+      "coverage": [
+        "cpp-tidy"
+      ],
+      "report": "{run}/cpp-tidy-full.json",
+      "description": "Analyze all wrapper translation units for milestone/final static-analysis evidence."
+    },
+    "cpp-tidy-analyzer": {
+      "argv": [
+        "{harness}",
+        "check",
+        "cpp-tidy",
+        "--build",
+        "build/harness-cpp",
+        "--analyzer",
+        "--report",
+        "{run}/cpp-tidy-analyzer.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "cpp-configure"
+      ],
+      "coverage": [
+        "cpp-analyzer"
+      ],
+      "report": "{run}/cpp-tidy-analyzer.json",
+      "description": "Run analyzer checks over wrapper translation units for a requested deeper analysis pass."
+    },
+    "cpp-features-off-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-cpp-features-off",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DPUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "-DPUBNUB_CPP_NLOHMANN_JSON=ON",
+        "-DPUBNUB_ENABLE_PRESENCE=OFF",
+        "-DPUBNUB_ENABLE_HISTORY=OFF",
+        "-DPUBNUB_ENABLE_MESSAGE_ACTIONS=OFF",
+        "-DPUBNUB_ENABLE_SIGNAL=OFF",
+        "-DPUBNUB_ENABLE_PAM=OFF",
+        "-DPUBNUB_ENABLE_APP_CONTEXT=OFF",
+        "-DPUBNUB_ENABLE_FILES=OFF",
+        "-DPUBNUB_ENABLE_CHANNEL_GROUPS=OFF",
+        "-DPUBNUB_ENABLE_CRYPTO=OFF",
+        "-DPUBNUB_ENABLE_PUSH_NOTIFICATIONS=OFF",
+        "-DPUBNUB_ENABLE_TIME=OFF",
+        "-DPUBNUB_ENABLE_COMPRESSION=OFF",
+        "-DPUBNUB_ENABLE_REQUEST_COMPRESSION=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure C++ wrapper with optional API features disabled; prepares the build tree for this selected lane."
+    },
+    "cpp-features-off-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-cpp-features-off",
+        "--report",
+        "{run}/cpp-features-off-effective.json",
+        "--expect",
+        "PUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "--expect",
+        "PUBNUB_ENABLE_PUBLISH=ON",
+        "--expect",
+        "PUBNUB_ENABLE_SUBSCRIBE=ON",
+        "--expect",
+        "PUBNUB_ENABLE_CRYPTO=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_HISTORY=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_FILES=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_PRESENCE=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_MESSAGE_ACTIONS=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_SIGNAL=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_PAM=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_APP_CONTEXT=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_CHANNEL_GROUPS=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_PUSH_NOTIFICATIONS=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_TIME=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_COMPRESSION=OFF",
+        "--expect",
+        "PUBNUB_ENABLE_REQUEST_COMPRESSION=OFF"
+      ],
+      "needs": [
+        "cpp-features-off-build"
+      ],
+      "report": "{run}/cpp-features-off-effective.json",
+      "description": "Assert generated cache/compiler settings for C++ wrapper with optional API features disabled before accepting its evidence."
+    },
+    "cpp-features-off-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-cpp-features-off",
+        "--report",
+        "{run}/cpp-features-off-test.json",
+        "--jobs",
+        "{jobs}",
+        "--tests",
+        "cpp"
+      ],
+      "needs": [
+        "cpp-features-off-effective"
+      ],
+      "coverage": [
+        "cpp-features-off-unit-tests"
+      ],
+      "report": "{run}/cpp-features-off-test.json",
+      "description": "Run registered tests for C++ wrapper with optional API features disabled. Restricted to the test selection declared in argv."
+    },
+    "cpp-installed-consumer": {
+      "argv": [
+        "cmake",
+        "-DPN_BUILD_DIR=build/harness-cpp",
+        "-DPN_SOURCE_DIR={root}",
+        "-DPN_WORK_DIR={run}/cpp-installed-consumer",
+        "-DPN_INSTALL=ON",
+        "-DPN_TARGETS=pn_consumer",
+        "-DPN_STANDARDS=11;14;17",
+        "-P",
+        "tests/cpp/check_installed_consumer.cmake"
+      ],
+      "needs": [
+        "cpp-effective"
+      ],
+      "coverage": [
+        "cpp-installed-consumer"
+      ],
+      "description": "Install the SDK and build/run its external wrapper consumer at C++11, C++14 and C++17."
+    },
+    "cpp-template-instantiation": {
+      "argv": [
+        "cmake",
+        "-DPN_BUILD_DIR=build/harness-cpp",
+        "-DPN_SOURCE_DIR={root}",
+        "-DPN_WORK_DIR={run}/cpp-installed-consumer",
+        "-DPN_INSTALL=OFF",
+        "-DPN_TARGETS=pn_templates",
+        "-DPN_STANDARDS=11;14;17",
+        "-P",
+        "tests/cpp/check_installed_consumer.cmake"
+      ],
+      "needs": [
+        "cpp-installed-consumer"
+      ],
+      "coverage": [
+        "cpp-template-instantiation"
+      ],
+      "description": "Build/run the template consumer against the same installed SDK at C++11, C++14 and C++17."
+    },
+    "cpp-exc-on-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-cpp-exc-on",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DPUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "-DPUBNUB_CPP_NLOHMANN_JSON=ON",
+        "-DPUBNUB_CPP_EXCEPTIONS=ON",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure hosted C++ wrapper with PUBNUB_CPP_EXCEPTIONS=ON; prepares the build tree for the exceptions-on lane."
+    },
+    "cpp-exc-on-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-cpp-exc-on",
+        "--report",
+        "{run}/cpp-exc-on-effective.json",
+        "--expect",
+        "PUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "--expect",
+        "PUBNUB_CPP_EXCEPTIONS=ON"
+      ],
+      "needs": [
+        "cpp-exc-on-build"
+      ],
+      "report": "{run}/cpp-exc-on-effective.json",
+      "description": "Assert generated cache settings for the exceptions-on wrapper lane before accepting its evidence."
+    },
+    "cpp-exc-on-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-cpp-exc-on",
+        "--report",
+        "{run}/cpp-exc-on-test.json",
+        "--jobs",
+        "{jobs}",
+        "--tests",
+        "exc_on|noexcept_on"
+      ],
+      "needs": [
+        "cpp-exc-on-effective"
+      ],
+      "coverage": [
+        "cpp-exc-on-unit-tests"
+      ],
+      "report": "{run}/cpp-exc-on-test.json",
+      "description": "Run the exceptions-on ctest cases (names containing exc_on or noexcept_on) in the exceptions-on lane."
+    },
+    "cpp-exc-on-installed-consumer": {
+      "argv": [
+        "cmake",
+        "-DPN_BUILD_DIR=build/harness-cpp-exc-on",
+        "-DPN_SOURCE_DIR={root}",
+        "-DPN_WORK_DIR={run}/cpp-exc-on-installed-consumer",
+        "-DPN_INSTALL=ON",
+        "-DPN_TARGETS=pn_consumer",
+        "-DPN_STANDARDS=11;14;17",
+        "-DPN_EXPECT_THROWS=1",
+        "-P",
+        "tests/cpp/check_installed_consumer.cmake"
+      ],
+      "needs": [
+        "cpp-exc-on-effective"
+      ],
+      "coverage": [
+        "cpp-exc-on-installed-consumer"
+      ],
+      "description": "Install the exceptions-on SDK and build/run its external consumer at C++11, C++14 and C++17, asserting PN_CPP_THROWS==1."
+    },
+    "cpp-exc-on-template-instantiation": {
+      "argv": [
+        "cmake",
+        "-DPN_BUILD_DIR=build/harness-cpp-exc-on",
+        "-DPN_SOURCE_DIR={root}",
+        "-DPN_WORK_DIR={run}/cpp-exc-on-installed-consumer",
+        "-DPN_INSTALL=OFF",
+        "-DPN_TARGETS=pn_templates",
+        "-DPN_STANDARDS=11;14;17",
+        "-DPN_EXPECT_THROWS=1",
+        "-P",
+        "tests/cpp/check_installed_consumer.cmake"
+      ],
+      "needs": [
+        "cpp-exc-on-installed-consumer"
+      ],
+      "coverage": [
+        "cpp-exc-on-template-instantiation"
+      ],
+      "description": "Build and run the template consumer against the installed exceptions-on SDK at C++11, C++14 and C++17, asserting PN_CPP_THROWS==1."
+    },
+    "minimal-c99-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-minimal-c99",
+        "--report",
+        "{run}/minimal-c99-effective.json",
+        "--expect",
+        "PUBNUB_CFG_C99_COMPAT=ON"
+      ],
+      "needs": [
+        "minimal-c99-build"
+      ],
+      "report": "{run}/minimal-c99-effective.json",
+      "description": "Assert generated cache/compiler settings for minimal feature set in C99 compatibility mode before accepting its evidence."
+    },
+    "minimal-c11-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-minimal-c11",
+        "--report",
+        "{run}/minimal-c11-effective.json",
+        "--expect",
+        "PUBNUB_CFG_C99_COMPAT=OFF"
+      ],
+      "needs": [
+        "minimal-c11-build"
+      ],
+      "report": "{run}/minimal-c11-effective.json",
+      "description": "Assert generated cache/compiler settings for minimal feature set in C11 mode before accepting its evidence."
+    },
+    "no-retry-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-no-retry",
+        "--report",
+        "{run}/no-retry-effective.json",
+        "--expect",
+        "PUBNUB_ENABLE_RETRY=OFF"
+      ],
+      "needs": [
+        "no-retry-build"
+      ],
+      "report": "{run}/no-retry-effective.json",
+      "description": "Assert generated cache/compiler settings for full feature profile with retry disabled before accepting its evidence."
+    },
+    "no-resstr-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-no-resstr",
+        "--report",
+        "{run}/no-resstr-effective.json",
+        "--expect",
+        "PUBNUB_CFG_RES_STR=OFF"
+      ],
+      "needs": [
+        "no-resstr-build"
+      ],
+      "report": "{run}/no-resstr-effective.json",
+      "description": "Assert generated cache/compiler settings for development profile with result strings disabled before accepting its evidence."
+    }
+  }
+}

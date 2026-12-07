@@ -427,6 +427,56 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
                 $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
                 $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
         )
+
+        # Generated CA loader (tls/certs/sources.cmake) tolerance: fixtures are
+        # derived from the bundled roots, one block deliberately truncated.
+        set(_pn_roots_pem "${PN_PROVIDERS_SRC_DIR}/transport/socket/tls/certs/pubnub_roots.pem")
+        file(STRINGS "${_pn_roots_pem}" _pn_root_lines)
+        set(_pn_good_blocks "")
+        set(_pn_bad_block "")
+        set(_pn_cur "")
+        set(_pn_idx 0)
+        set(_pn_line_no 0)
+        foreach(_l IN LISTS _pn_root_lines)
+            if(_l MATCHES "BEGIN CERTIFICATE")
+                set(_pn_cur "")
+                set(_pn_line_no 0)
+            endif()
+            math(EXPR _pn_line_no "${_pn_line_no} + 1")
+            # Drop one base64 body line of the second certificate: valid base64,
+            # but the DER length no longer matches, so mbedTLS rejects the block.
+            if(NOT (_pn_idx EQUAL 1 AND _pn_line_no EQUAL 5))
+                string(APPEND _pn_cur "${_l}\n")
+            endif()
+            if(_l MATCHES "END CERTIFICATE")
+                if(_pn_idx EQUAL 1)
+                    set(_pn_bad_block "${_pn_cur}")
+                else()
+                    string(APPEND _pn_good_blocks "${_pn_cur}")
+                endif()
+                math(EXPR _pn_idx "${_pn_idx} + 1")
+            endif()
+        endforeach()
+        set(_pn_fx_dir "${CMAKE_CURRENT_BINARY_DIR}/ca_loader_fixtures")
+        file(WRITE "${_pn_fx_dir}/mixed.pem" "${_pn_bad_block}${_pn_good_blocks}")
+        file(WRITE "${_pn_fx_dir}/all_bad.pem" "${_pn_bad_block}")
+
+        function(pn_add_ca_loader_case case_name pem expect_ok)
+            set(PN_CA_LOADER_CASE "${case_name}")
+            set(PN_CA_LOADER_EXPECT_OK "${expect_ok}")
+            set(PUBNUB_TLS_CA_CERT_FILE "${pem}")
+            add_subdirectory(socket/ca_loader "${CMAKE_CURRENT_BINARY_DIR}/ca_loader_${case_name}")
+        endfunction()
+        # Imported mbedTLS targets are directory-scoped, so resolve them here with the
+        # same helper the transport uses (system package or the FetchContent fallback).
+        # Skip, never fail, when the targets these tests link are unavailable.
+        pubnub_resolve_mbedtls()
+        if(TARGET MbedTLS::mbedx509 AND TARGET MbedTLS::mbedcrypto)
+            pn_add_ca_loader_case(partial "${_pn_fx_dir}/mixed.pem" 1)
+            pn_add_ca_loader_case(all_invalid "${_pn_fx_dir}/all_bad.pem" 0)
+        else()
+            message(STATUS "[PubNub] MbedTLS::mbedx509 not available -- CA loader tests skipped")
+        endif()
     endif()
 
     # Proxy CONNECT module tests (white-box: includes proxy_connect.c directly)

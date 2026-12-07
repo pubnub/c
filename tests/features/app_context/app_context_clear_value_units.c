@@ -1019,7 +1019,7 @@ static void builder_propagates_not_supported_and_frees_object(void** state)
     pubnub_set_uuid_metadata_opts_t opts = PUBNUB_SET_UUID_METADATA_OPTS_INIT;
     uint8_t                         storage[64];
     pubnub_buffer_t                 body = {
-                        .data = storage, .len = 0, .cap = sizeof(storage), .purpose = PUBNUB_BUF_OBJ};
+        .data = storage, .len = 0, .cap = sizeof(storage), .purpose = PUBNUB_BUF_OBJ};
 
     (void)state;
     mock_init(&m, 0, 1);

@@ -1,0 +1,53 @@
+# Single entry point for fast checks. CI runs the same command as developers:
+#   SKIP=harness-commit,harness-staged-lint pre-commit run --all-files
+# Install the git hook with: bash tools/install-hooks.sh
+# Both harness hooks need the Rust harness binary (bash tools/harness.sh bootstrap), so CI skips it.
+minimum_pre_commit_version: "3.5.0"
+
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: clang-format
+        name: clang-format 22 (tools/clang-format.sh)
+        entry: tools/clang-format.sh --dry-run --Werror
+        language: system
+        files: ^(include|src|tests)/.*\.(c|h|cc|cpp|cxx|hh|hpp|hxx|ipp|tpp)$
+        exclude: (^|/)(build|_deps)/
+      - id: gersemi
+        name: gersemi (CMake format)
+        entry: gersemi --check
+        language: python
+        additional_dependencies: [ "gersemi==0.27.4" ]
+        files: (^|/)(CMakeLists\.txt|[^/]+\.cmake)$
+        exclude: (^|/)(build[^/]*|_deps)/
+      - id: prettier
+        name: prettier (managed Markdown)
+        entry: prettier --check
+        language: node
+        additional_dependencies: [ "prettier@3.6.2" ]
+        files: ^(CLAUDE\.md|AGENTS\.md|\.claude/.*\.md|docs/.*\.md|tools/harness/.*\.md)$
+      - id: agent-docs
+        name: agent doc links and skill names
+        entry: bash tools/check-agent-docs.sh
+        language: system
+        pass_filenames: false
+        files: ^(CLAUDE\.md|AGENTS\.md|\.claude/|docs/|tools/harness/.*\.md|tools/harness/harness\.json|tools/harness-cli/(.*\.md|schemas/)|tools/check-agent-docs\.|tools/clang-format\.sh|\.github/workflows/|\.github/pull_request_template\.md)
+      - id: harness-commit
+        name: staged-index guard
+        entry: env HARNESS_STALE_OK=1 bash tools/harness.sh check index
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [ pre-commit ]
+      - id: harness-staged-lint
+        name: changed-line SDK mechanical lint
+        entry: env HARNESS_STALE_OK=1 bash tools/harness.sh verify --profile commit --staged
+        language: system
+        files: ^(src|include)/.*\.(c|h)$
+        pass_filenames: false
+        stages: [ pre-commit ]

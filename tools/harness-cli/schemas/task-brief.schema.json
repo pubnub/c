@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-brief:1",
+  "title": "Harness task brief",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "description": "Version of this result shape."
+    },
+    "task_hash": {
+      "type": "string",
+      "description": "Hash of the task contract the brief describes."
+    },
+    "plan_hash": {
+      "type": "string",
+      "description": "Hash of the current plan bound to the task."
+    },
+    "baseline": {
+      "type": "string",
+      "description": "Baseline commit the task changes are measured from."
+    },
+    "ready": {
+      "type": "boolean",
+      "description": "Whether the task assessment has no gaps."
+    },
+    "gaps": {
+      "type": "array",
+      "description": "Unresolved items a reviewer must weigh: approved files changed since approval, task assessment gaps, and changed paths outside the plan's Edit paths. Resolve each before review; an empty list means none known.",
+      "items": {
+        "type": "string",
+        "description": "One unresolved item."
+      }
+    },
+    "approved_artifacts": {
+      "type": "array",
+      "description": "Paths and digests of the approved intent, spec and plan files, plus plan.md and deviations.md when present. Read the files at these paths; contents are not inlined. matches=false means the file changed after approval: stop and get it approved again.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "stage": {"type": "string", "description": "intent, spec or plan for an approval record; plan_file or deviations for an unapproved companion file."},
+          "path": {"type": "string", "description": "Checkout-relative file path."},
+          "recorded_digest": {"type": ["string", "null"], "description": "Digest recorded at approval; null for companion files."},
+          "current_digest": {"type": ["string", "null"], "description": "Digest of the file now; null when the file cannot be read."},
+          "matches": {"type": ["boolean", "null"], "description": "Whether the current digest equals the recorded one; null for companion files."}
+        },
+        "required": ["stage", "path", "current_digest"],
+        "additionalProperties": true,
+        "description": "One document that frames the review."
+      }
+    },
+    "edit_paths": {
+      "type": ["array", "null"],
+      "description": "Paths and DIR/ prefixes the plan allows changing; null when no plan.md applies. A changed path outside them appears in gaps.",
+      "items": {"type": "string", "description": "One edit path or directory prefix."}
+    },
+    "requirements": {
+      "type": "array",
+      "description": "Task requirements with their evidence labels. verification, tests and exception_reason are derived from plan.md (## Red targets and ## Reviewed-only exceptions), not read from task.json.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "One requirement from the task contract plus its derived verification, tests and exception_reason."
+      }
+    },
+    "decisions": {
+      "type": "object",
+      "description": "Recorded task decisions.",
+      "additionalProperties": true
+    },
+    "runs": {
+      "type": "array",
+      "description": "One entry per task profile: fresh run details, or a missing explanation.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string",
+            "description": "Task profile."
+          },
+          "run_id": {
+            "type": ["string", "null"],
+            "description": "Fresh verification run, or null when none is fresh."
+          },
+          "status": {
+            "type": "string",
+            "description": "Verdict of the fresh run."
+          },
+          "source_fingerprint": {
+            "type": "string",
+            "description": "Source identity of the fresh run."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Path of the run's verify.json."
+          },
+          "missing": {
+            "type": "string",
+            "description": "Present when no fresh verification exists; what to run."
+          }
+        },
+        "required": ["profile", "run_id"],
+        "additionalProperties": true,
+        "description": "Verification state of one task profile."
+      }
+    },
+    "changed": {
+      "type": "array",
+      "description": "Paths changed since the baseline, as recorded by fresh runs.",
+      "items": {
+        "type": "string",
+        "description": "One changed path."
+      }
+    },
+    "large_deletions": {
+      "type": "array",
+      "description": "Large deletions each reviewer must confirm as intended.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "One large deletion."
+      }
+    },
+    "review_scopes": {
+      "type": "array",
+      "description": "Required review scopes with the command that records each verdict.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "description": "Review scope."
+          },
+          "role": {
+            "type": ["string", "null"],
+            "description": "Reviewer role the policy maps to the scope."
+          },
+          "record_with": {
+            "type": "string",
+            "description": "task-review command line template for this scope."
+          }
+        },
+        "required": ["scope", "record_with"],
+        "additionalProperties": true,
+        "description": "One required review."
+      }
+    },
+    "instruction": {
+      "type": "string",
+      "description": "How to give the brief to reviewers."
+    },
+    "patch": {
+      "type": "object",
+      "description": "Present only with --patch: the written patch files, sha256, bytes and bound fingerprint.",
+      "additionalProperties": true
+    }
+  },
+  "required": ["schema_version", "task_hash", "plan_hash", "baseline", "ready", "runs", "review_scopes"],
+  "additionalProperties": true,
+  "description": "Reviewer handoff for the active task; read-only unless --patch was given."
+}

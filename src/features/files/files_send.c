@@ -184,13 +184,75 @@ static void pn_file_reset_slot_http(pn_request_t* slot, pn_file_send_state_t* st
     pn_context_cancel_slot_transport(state->ctx, slot->slot_id);
     memset(&slot->http_request, 0, sizeof(slot->http_request));
     memset(&slot->http_response, 0, sizeof(slot->http_response));
-    slot->svc_error_kind       = 0;
     slot->svc_error_classified = 0;
 
     /* Clear the readiness gate: the slot is being re-armed for the next
      * state-machine step (re-dispatch), so it must NOT report ready until
      * the next terminal transition republishes it. */
     PUBNUB_ATOMIC_STORE_U8(&slot->ready, 0);
+}
+
+/**
+ * @brief End the state machine: record the outcome and publish it.
+ *
+ * Runs on the thread that delivers the step's completion, as the last act of
+ * the final step. Inside a step callback the slot is COMPLETING: the delivery
+ * code (or pn_request_abort) put it there, and a dispatch that failed leaves it
+ * there too (the pipeline's failure path re-enters COMPLETING because the
+ * continuation is registered). The delivery code then moves it to its terminal
+ * state from the result once the callback chain returns. That keeps the slot
+ * out of reach of a release issued from the @c pubnub_async callback fired
+ * below: a terminal state would let the release recycle the slot under the
+ * caller. The state is therefore written here only for a slot that is not
+ * COMPLETING, which no caller in this file produces; the guard is defensive.
+ * The readiness gate and the callback are published together, under the
+ * context lock, by pn_request_finish_multi_step().
+ *
+ * @param slot        Slot of the operation.
+ * @param state       Send state machine.
+ * @param phase       Phase to record.
+ * @param result      Final result code.
+ * @param final_state Terminal slot state for a slot that is not COMPLETING.
+ */
+static void pn_file_finish_slot(pn_request_t*         slot,
+                                pn_file_send_state_t* state,
+                                pn_file_send_phase_t  phase,
+                                pubnub_res_t          result,
+                                pn_request_state_t    final_state)
+{
+    state->phase = phase;
+    slot->result = result;
+    if (PN_REQUEST_COMPLETING != slot->state) {
+        slot->state = final_state;
+    }
+    pn_request_finish_multi_step(state->ctx, slot);
+}
+
+/**
+ * @brief Arm the slot for its next request and dispatch it.
+ *
+ * Moves the slot to PENDING and dispatches in one critical section, as the
+ * process tick does for every other request. The step runs on the thread that
+ * delivers the previous step's completion, outside the lock, while user
+ * threads read the slot state under it (cancel, release, pool scan); an
+ * unlocked state write here would race those readers. @c send() only
+ * enqueues, so holding the lock across it is bounded.
+ *
+ * @param slot  Slot whose HTTP descriptors are prepared.
+ * @param state Send state machine.
+ * @return Result of pn_request_dispatch().
+ */
+static pubnub_res_t pn_file_dispatch_step(pn_request_t*         slot,
+                                          pn_file_send_state_t* state)
+{
+    pn_request_pool_t* pool = pn_context_request_pool(state->ctx);
+    pubnub_res_t       rc;
+
+    pn_request_pool_lock(pool);
+    slot->state = PN_REQUEST_PENDING;
+    rc          = pn_request_dispatch(state->pipeline, slot, state->platform);
+    pn_request_pool_unlock(pool);
+    return rc;
 }
 
 /**
@@ -203,13 +265,7 @@ static void pn_file_fail_slot(pn_request_t*         slot,
                               pn_file_send_state_t* state,
                               pubnub_res_t          error)
 {
-    state->phase = PN_FILE_SEND_FAILED;
-    slot->result = error;
-    slot->state  = PN_REQUEST_FAILED;
-
-    /* Publish the readiness gate LAST so the lock-free reader in
-     * pn_request_is_ready sees result/state for this terminal step. */
-    PUBNUB_ATOMIC_STORE_U8(&slot->ready, 1);
+    pn_file_finish_slot(slot, state, PN_FILE_SEND_FAILED, error, PN_REQUEST_FAILED);
 }
 
 /**
@@ -217,13 +273,8 @@ static void pn_file_fail_slot(pn_request_t*         slot,
  */
 static void pn_file_complete_slot(pn_request_t* slot, pn_file_send_state_t* state)
 {
-    state->phase = PN_FILE_SEND_DONE;
-    slot->result = PUBNUB_OK;
-    slot->state  = PN_REQUEST_COMPLETE;
-
-    /* Publish the readiness gate LAST so the lock-free reader in
-     * pn_request_is_ready sees result/state for this terminal step. */
-    PUBNUB_ATOMIC_STORE_U8(&slot->ready, 1);
+    pn_file_finish_slot(
+        slot, state, PN_FILE_SEND_DONE, PUBNUB_OK, PN_REQUEST_COMPLETE);
 }
 
 /**
@@ -310,10 +361,9 @@ static pubnub_res_t pn_file_dispatch_publish(pn_request_t*         slot,
     slot->on_complete        = pn_file_send_on_publish_complete;
     slot->user_data          = state;
     slot->response_validator = pn_file_publish_response_validator;
-    slot->state              = PN_REQUEST_PENDING;
     state->phase             = PN_FILE_SEND_PUBLISHING;
 
-    rc = pn_request_dispatch(state->pipeline, slot, state->platform);
+    rc = pn_file_dispatch_step(slot, state);
     if (PUBNUB_OK != rc) {
         if (NULL != encoded.channel) {
             PN_FREE(state->allocator, encoded.channel);
@@ -394,11 +444,11 @@ void pn_file_send_on_generate_complete(pn_request_t* request,
             uint8_t* enc_out     = NULL;
             size_t   enc_out_len = 0;
             rc                   = pn_crypto_module_encrypt(crypto_mod,
-                                          state->data,
-                                          state->data_len,
-                                          &enc_out,
-                                          &enc_out_len,
-                                          state->allocator);
+                                                            state->data,
+                                                            state->data_len,
+                                                            &enc_out,
+                                                            &enc_out_len,
+                                                            state->allocator);
             if (PUBNUB_OK != rc) {
                 pn_file_fail_slot(request, state, rc);
                 return;
@@ -500,10 +550,9 @@ void pn_file_send_on_generate_complete(pn_request_t* request,
     /* Dispatch through the pipeline — middlewares skip decoration for
      * requests marked external. This preserves the curl session
      * lifecycle that pn_request_dispatch manages. */
-    request->state = PN_REQUEST_PENDING;
-    state->phase   = PN_FILE_SEND_UPLOADING;
+    state->phase = PN_FILE_SEND_UPLOADING;
 
-    rc = pn_request_dispatch(state->pipeline, request, state->platform);
+    rc = pn_file_dispatch_step(request, state);
     if (PUBNUB_OK != rc) {
         pn_file_fail_slot(request, state, rc);
         return;
@@ -544,13 +593,8 @@ void pn_file_send_on_upload_complete(pn_request_t* request,
     pubnub_res_t rc = pn_file_dispatch_publish(request, state);
     if (PUBNUB_OK != rc) {
         /* S3 upload succeeded but publish dispatch failed. */
-        state->phase    = PN_FILE_SEND_PUBLISH_FAILED;
-        request->result = rc;
-        request->state  = PN_REQUEST_FAILED;
-
-        /* Re-dispatch cleared the gate; republish it LAST so the reader
-         * observes this terminal failure. */
-        PUBNUB_ATOMIC_STORE_U8(&request->ready, 1);
+        pn_file_finish_slot(
+            request, state, PN_FILE_SEND_PUBLISH_FAILED, rc, PN_REQUEST_FAILED);
     }
 }
 
@@ -581,13 +625,8 @@ void pn_file_send_on_publish_complete(pn_request_t* request,
     }
 
     /* S3 upload succeeded but publish failed. */
-    state->phase    = PN_FILE_SEND_PUBLISH_FAILED;
-    request->result = status;
-    request->state  = PN_REQUEST_FAILED;
-
-    /* Publish the readiness gate LAST so the reader observes this
-     * terminal failure. */
-    PUBNUB_ATOMIC_STORE_U8(&request->ready, 1);
+    pn_file_finish_slot(
+        request, state, PN_FILE_SEND_PUBLISH_FAILED, status, PN_REQUEST_FAILED);
 }
 
 void pn_file_send_state_cleanup(void*                        state_ptr,

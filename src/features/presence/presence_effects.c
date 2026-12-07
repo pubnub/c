@@ -871,10 +871,21 @@ int pn_presence_feature_tick(void* state)
     /* Active when either the EE is in a non-idle state or events are
      * pending in the queue (e.g., a callback pushed an event between
      * ticks while the EE was still in INACTIVE from a cold start).
-     * Lockless read: benign TOCTOU - worst case skips one tick. */
-    if (PN_PRESENCE_STATE_HEARTBEAT_INACTIVE == mgr->ee_state
-        && !pn_presence_event_queue_has_events(&mgr->event_queue)) {
-        return 0;
+     * ee_state is written only from this tick (drive_ee). The queue is
+     * pushed from API calls on other threads under the context lock, so
+     * it is read under the lock as well; a push right after the check is
+     * picked up on the next tick. */
+    if (PN_PRESENCE_STATE_HEARTBEAT_INACTIVE == mgr->ee_state) {
+        pubnub_platform_provider_t* platform = pn_context_platform(mgr->ctx);
+        pubnub_lock_t*              lock     = pn_context_mutex_mem(mgr->ctx);
+        int                         queued;
+
+        pn_ctx_lock(platform, lock);
+        queued = pn_presence_event_queue_has_events(&mgr->event_queue);
+        pn_ctx_unlock(platform, lock);
+        if (!queued) {
+            return 0;
+        }
     }
 
     pn_presence_tick(mgr);

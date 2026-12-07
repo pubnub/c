@@ -1,0 +1,158 @@
+{
+  "stages": {
+    "harness-format": {
+      "argv": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--manifest-path",
+        "tools/harness-cli/Cargo.toml",
+        "--check"
+      ],
+      "coverage": [
+        "rust-format"
+      ],
+      "needs": [
+        "harness-layout"
+      ],
+      "description": "Check shared CLI Rust formatting only for harness implementation verification."
+    },
+    "harness-clippy": {
+      "argv": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "--workspace",
+        "--manifest-path",
+        "tools/harness-cli/Cargo.toml",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "needs": [
+        "harness-repo-format"
+      ],
+      "coverage": [
+        "rust-clippy"
+      ],
+      "description": "Run Clippy on shared CLI targets for harness implementation verification."
+    },
+    "harness-tests": {
+      "argv": [
+        "cargo",
+        "test",
+        "--release",
+        "--locked",
+        "--workspace",
+        "--manifest-path",
+        "tools/harness-cli/Cargo.toml",
+        "--",
+        "--test-threads=1"
+      ],
+      "needs": [
+        "harness-repo-clippy"
+      ],
+      "env": {
+        "CARGO_TARGET_DIR": "{root}/tools/harness-cli/target/contracts"
+      },
+      "coverage": [
+        "rust-harness-contracts"
+      ],
+      "description": "Run shared Rust and actual-CLI contracts; this does not test SDK behavior."
+    },
+    "harness-layout": {
+      "argv": [
+        "bash",
+        "{root}/tools/check-harness-layout.sh"
+      ],
+      "needs": [
+        "harness-config"
+      ],
+      "timeout_seconds": 15,
+      "coverage": [],
+      "description": "Check shared/repository layout and launcher modes during harness maintenance."
+    },
+    "agent-docs": {
+      "argv": [
+        "bash",
+        "{root}/tools/check-agent-docs.sh"
+      ],
+      "needs": [],
+      "timeout_seconds": 120,
+      "coverage": [],
+      "description": "Check agent-facing Markdown: links, references, profile and command names, owner pointers."
+    },
+    "harness-repo-format": {
+      "argv": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--manifest-path",
+        "tools/harness/Cargo.toml",
+        "--check"
+      ],
+      "needs": [
+        "harness-format"
+      ],
+      "coverage": [
+        "rust-format"
+      ],
+      "description": "Check repository-check Rust formatting only for harness implementation verification."
+    },
+    "harness-repo-clippy": {
+      "argv": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "--manifest-path",
+        "tools/harness/Cargo.toml",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "needs": [
+        "harness-clippy"
+      ],
+      "coverage": [
+        "rust-clippy"
+      ],
+      "description": "Run Clippy on repository check targets for harness implementation verification."
+    },
+    "harness-repo-tests": {
+      "argv": [
+        "cargo",
+        "test",
+        "--release",
+        "--locked",
+        "--manifest-path",
+        "tools/harness/Cargo.toml"
+      ],
+      "needs": [
+        "harness-tests"
+      ],
+      "env": {
+        "HARNESS_REQUIRE_LIBCLANG": "1",
+        "HARNESS_CONTRACT_BINARY": "{harness}",
+        "CARGO_TARGET_DIR": "{root}/tools/harness/target/contracts"
+      },
+      "coverage": [
+        "rust-harness-contracts"
+      ],
+      "description": "Run repository helper and harness integration contracts; this does not replace SDK tests."
+    },
+    "harness-config": {
+      "description": "Validate the repository JSON Schema, included policy fragments and expanded dependency graph; executes no SDK checks.",
+      "argv": [
+        "{harness}",
+        "check",
+        "config",
+        "--json"
+      ],
+      "coverage": [
+        "harness-policy-validation"
+      ]
+    }
+  }
+}

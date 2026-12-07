@@ -762,6 +762,8 @@ void pn_middleware_retry_cancel_waiting(pubnub_transport_provider_t* mw_base,
          * live until the core cancels; the terminal reported here carries no
          * HTTP framing, so it must not alias that body. */
         memset(&slot->internal_response, 0, sizeof(slot->internal_response));
+        /* A transport error rather than CANCELLED: a cancelled terminal means
+         * the caller gave up, so the request owner would not re-issue it. */
         slot->internal_response.completion      = PUBNUB_HTTP_ERROR;
         slot->internal_response.transport_error = PUBNUB_ERR_TRANSPORT;
         slot->request->deadline_suspended       = 0;

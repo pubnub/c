@@ -1,0 +1,22 @@
+[package]
+name = "harness-cli"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+[lib]
+name = "harness_cli"
+[[bin]]
+name = "harness"
+path = "src/main.rs"
+[dependencies]
+harness-core = { path = "../harness-core" }
+harness-adapters = { path = "../harness-adapters" }
+harness-client-claude={path="../harness-client-claude"}
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ctrlc = "3"
+[dev-dependencies]
+tempfile = "3"
+regex = "1"
+libc = "0.2"

@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:repository-tool:1",
+  "title": "Repository executable describe response",
+  "type": "object",
+  "required": [
+    "protocol_version",
+    "name",
+    "help",
+    "commands"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": 1,
+      "description": "Version of the repository executable protocol; currently 1."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Repository executable integration name."
+    },
+    "help": {
+      "type": "string",
+      "description": "Short usage guidance returned by the repository executable."
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "description": "One entry. Command metadata available for discovery; presence is not proof of execution. A check with reports_tests true must print a JSON test report (passed, failed, skipped, total per suite) to pass; other checks pass on exit zero."
+      },
+      "description": "Command metadata available for discovery; presence is not proof of execution."
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Value for each named entry. Environment values the repository adapter supplies for stage execution."
+      },
+      "description": "Environment values the repository adapter supplies for stage execution."
+    },
+    "extra_inputs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Additional repository input paths declared by the executable for fingerprinting."
+      },
+      "description": "Additional repository input paths declared by the executable for fingerprinting."
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "check",
+          "doctor",
+          "iterate"
+        ],
+        "description": "One entry. Executable operation families supported by this repository extension."
+      },
+      "description": "Executable operation families supported by this repository extension."
+    },
+    "queries": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "prerequisites",
+          "focused"
+        ],
+        "description": "One entry. Supported metadata queries for prerequisites and focused test selection."
+      },
+      "description": "Supported metadata queries for prerequisites and focused test selection."
+    }
+  },
+  "additionalProperties": false,
+  "description": "Metadata returned by an external repository executable describe query."
+}

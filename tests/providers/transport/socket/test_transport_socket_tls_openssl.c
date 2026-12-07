@@ -37,8 +37,10 @@
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #endif
 
 #if defined(PUBNUB_TEST_NETWORK) && !defined(_WIN32)
@@ -368,6 +370,108 @@ static int drive_offline_handshake(void* client_session,
         (void)poll(pfds, 2, 100);
     }
     return -1;
+}
+
+/**
+ * @brief Run a verifying client handshake against a peer with a SAN-bearing
+ *        self-signed certificate that the client trusts as its CA.
+ *
+ * @param san_spec Subject alternative name, e.g. "IP:127.0.0.1" or
+ *                 "DNS:localhost".
+ * @param hostname Name the client session verifies the peer against.
+ * @return 0 when the handshake (including hostname verification) succeeds,
+ *         -1 when it fails.
+ */
+static int verified_handshake_with_san(const char* san_spec, const char* hostname)
+{
+    int fds[2] = {-1, -1};
+    assert_int_equal(0, make_nonblocking_pair(fds));
+
+    EVP_PKEY* key = NULL;
+    X509*     crt = NULL;
+    assert_int_equal(0, make_self_signed(&key, &crt));
+
+    X509V3_CTX v3ctx;
+    X509V3_set_ctx_nodb(&v3ctx);
+    X509V3_set_ctx(&v3ctx, crt, crt, NULL, NULL, 0);
+    X509_EXTENSION* ext = X509V3_EXT_conf_nid(
+        NULL, &v3ctx, NID_subject_alt_name, (char*)(uintptr_t)san_spec);
+    assert_non_null(ext);
+    assert_int_equal(1, X509_add_ext(crt, ext, -1));
+    X509_EXTENSION_free(ext);
+    assert_true(0 < X509_sign(crt, key, EVP_sha256()));
+
+    BIO* mem = BIO_new(BIO_s_mem());
+    assert_non_null(mem);
+    assert_int_equal(1, PEM_write_bio_X509(mem, crt));
+    char* pem     = NULL;
+    long  pem_len = BIO_get_mem_data(mem, &pem);
+    assert_true(0 < pem_len);
+    char* pem_str = (char*)malloc((size_t)pem_len + 1);
+    assert_non_null(pem_str);
+    memcpy(pem_str, pem, (size_t)pem_len);
+    pem_str[pem_len] = '\0';
+    BIO_free(mem);
+
+    SSL_CTX* server_ctx = SSL_CTX_new(TLS_server_method());
+    assert_non_null(server_ctx);
+    assert_int_equal(1, SSL_CTX_use_certificate(server_ctx, crt));
+    assert_int_equal(1, SSL_CTX_use_PrivateKey(server_ctx, key));
+    SSL* server_ssl = SSL_new(server_ctx);
+    assert_non_null(server_ssl);
+    assert_int_equal(1, SSL_set_fd(server_ssl, fds[1]));
+    SSL_set_accept_state(server_ssl);
+
+    pn_tls_config_t cfg  = PN_TLS_CONFIG_INIT;
+    cfg.use_system_certs = 0;
+    cfg.ca_pem           = pem_str;
+    void* ctx            = pn_tls_openssl_backend.ctx_create(&cfg, &test_deps);
+    assert_non_null(ctx);
+
+    void* session = NULL;
+    assert_int_equal(0,
+                     pn_tls_openssl_backend.session_create(
+                         &session, ctx, (pn_socket_t)fds[0], NULL, hostname));
+    assert_non_null(session);
+
+    int result = drive_offline_handshake(session, server_ssl, fds[0], fds[1]);
+
+    pn_tls_openssl_backend.session_destroy(session);
+    pn_tls_openssl_backend.ctx_destroy(ctx);
+    SSL_free(server_ssl);
+    SSL_CTX_free(server_ctx);
+    free(pem_str);
+    X509_free(crt);
+    EVP_PKEY_free(key);
+    ERR_clear_error();
+    close(fds[0]);
+    close(fds[1]);
+    return result;
+}
+
+/**
+ * @brief Hostname verification matches an IP literal against IP SANs only.
+ */
+static void test_hostname_verification_ip_literal(void** state)
+{
+    (void)state;
+
+    assert_int_equal(0, verified_handshake_with_san("IP:127.0.0.1", "127.0.0.1"));
+    assert_int_equal(-1, verified_handshake_with_san("IP:127.0.0.2", "127.0.0.1"));
+    /* A DNS SAN carrying the same text must not satisfy an IP literal. */
+    assert_int_equal(-1, verified_handshake_with_san("DNS:127.0.0.1", "127.0.0.1"));
+}
+
+/**
+ * @brief Hostname verification still matches a DNS name against DNS SANs.
+ */
+static void test_hostname_verification_dns_name(void** state)
+{
+    (void)state;
+
+    assert_int_equal(0, verified_handshake_with_san("DNS:localhost", "localhost"));
+    assert_int_equal(
+        -1, verified_handshake_with_san("DNS:localhost", "other.example"));
 }
 
 /**
@@ -1195,6 +1299,8 @@ int main(void)
 #if !defined(_WIN32)
         cmocka_unit_test(test_recv_ignores_stale_thread_error),
         cmocka_unit_test(test_session_destroy_clears_thread_error),
+        cmocka_unit_test(test_hostname_verification_ip_literal),
+        cmocka_unit_test(test_hostname_verification_dns_name),
         cmocka_unit_test(tls_openssl_should_not_raise_sigpipe_on_rst),
         cmocka_unit_test(test_handshake_syscall_logs_sys_err),
         cmocka_unit_test(test_handshake_ssl_error_omits_sys_err),

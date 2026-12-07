@@ -436,10 +436,10 @@ static void* sub_pub_thread(void* arg)
     pubnub_future_t   fut;
 
     fut            = pubnub_publish(cb->ctx,
-                         &(pubnub_publish_opts_t){
+                                    &(pubnub_publish_opts_t){
                                         .channel = cb->channel,
                                         .message = "\"ts-sub-pub\"",
-                         });
+                                    });
     cb->pub_status = pubnub_await(fut);
     pubnub_future_release(fut);
     cb->pub_done = 1;
@@ -538,10 +538,10 @@ static void* publish_thread(void* arg)
     pubnub_future_t  fut;
 
     fut       = pubnub_publish(a->ctx,
-                         &(pubnub_publish_opts_t){
+                               &(pubnub_publish_opts_t){
                                    .channel = a->channel,
                                    .message = a->message,
-                         });
+                               });
     a->result = pubnub_await(fut);
     pubnub_future_release(fut);
     return NULL;

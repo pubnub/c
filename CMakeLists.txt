@@ -123,6 +123,21 @@ option(
     OFF
 )
 option(PUBNUB_BUILD_EXAMPLES "Build runnable example binaries" OFF)
+option(
+    PUBNUB_ENABLE_CPP_WRAPPER
+    "Provide the header-only C++11 wrapper target pubnub::cpp (enables the CXX language)"
+    OFF
+)
+option(
+    PUBNUB_CPP_EXCEPTIONS
+    "C++ wrapper: Result::value() throws pubnub::Error (requires a compiler with exceptions; has no effect without PUBNUB_ENABLE_CPP_WRAPPER)"
+    OFF
+)
+option(
+    PUBNUB_CPP_NLOHMANN_JSON
+    "Provide the optional nlohmann::json adapter header (requires PUBNUB_ENABLE_CPP_WRAPPER)"
+    OFF
+)
 
 # ---------------------------------------------------------------------------
 # PUBNUB_CFG_* tunable cache variables — unconditional (always relevant).
@@ -282,6 +297,86 @@ set(PUBNUB_SDK_PLATFORM
 # ---------------------------------------------------------------------------
 pubnub_apply_profile()
 pubnub_apply_feature_requirements()
+
+# ---------------------------------------------------------------------------
+# C++ wrapper requirements (after profiles so profile-set values are checked).
+# The wrapper owns contexts through RAII and invokes callbacks from SDK threads,
+# so it needs heap-backed contexts and per-context locking. The CXX language is
+# enabled only here: with the wrapper OFF the project stays C-only and needs no
+# C++ compiler.
+# ---------------------------------------------------------------------------
+if(PUBNUB_CPP_NLOHMANN_JSON AND NOT PUBNUB_ENABLE_CPP_WRAPPER)
+    message(
+        FATAL_ERROR
+        "[PubNub] PUBNUB_CPP_NLOHMANN_JSON=ON requires PUBNUB_ENABLE_CPP_WRAPPER=ON; "
+        "the adapter converts between nlohmann::json and the wrapper's Json type."
+    )
+endif()
+if(PUBNUB_ENABLE_CPP_WRAPPER)
+    if(PUBNUB_CFG_NO_HEAP)
+        message(
+            FATAL_ERROR
+            "[PubNub] PUBNUB_ENABLE_CPP_WRAPPER=ON is incompatible with PUBNUB_CFG_NO_HEAP=1. "
+            "The wrapper creates contexts with pubnub_create(), which no-heap builds omit."
+        )
+    endif()
+    if(PUBNUB_PROVIDER_ALLOCATOR STREQUAL "arena")
+        message(
+            FATAL_ERROR
+            "[PubNub] PUBNUB_ENABLE_CPP_WRAPPER=ON is incompatible with "
+            "PUBNUB_PROVIDER_ALLOCATOR=arena. The wrapper needs a general-purpose "
+            "heap allocator (stdlib or custom)."
+        )
+    endif()
+    if(NOT PUBNUB_CFG_THREAD_SAFETY)
+        get_property(_pn_user_set_ts GLOBAL PROPERTY _PN_USER_SET_PUBNUB_CFG_THREAD_SAFETY)
+        if(_pn_user_set_ts)
+            message(
+                WARNING
+                "[PubNub] PUBNUB_CFG_THREAD_SAFETY=OFF was explicitly set but "
+                "PUBNUB_ENABLE_CPP_WRAPPER=ON requires it; overriding to ON."
+            )
+        else()
+            message(
+                STATUS
+                "[PubNub] PUBNUB_CFG_THREAD_SAFETY was OFF, overridden to ON "
+                "by PUBNUB_ENABLE_CPP_WRAPPER=ON"
+            )
+        endif()
+    endif()
+    set(PUBNUB_CFG_THREAD_SAFETY
+        ON
+        CACHE BOOL
+        "Enable per-context mutex for thread-safe same-context access"
+        FORCE
+    )
+    enable_language(CXX)
+
+    # PUBNUB_CPP_EXCEPTIONS=ON only takes effect with a compiler that has exceptions (the same
+    # test as PN_CPP_HAS_EXCEPTIONS in detail/exceptions.hpp). Without them the wrapper behaves
+    # as OFF, so say so instead of letting the option look honored.
+    if(PUBNUB_CPP_EXCEPTIONS)
+        include(CheckCXXSourceCompiles)
+        set(CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        check_cxx_source_compiles(
+            "#include \"pubnub/cpp/detail/exceptions.hpp\"
+#if !PN_CPP_HAS_EXCEPTIONS
+#error exceptions disabled
+#endif
+int main() { return 0; }"
+            PUBNUB_CPP_COMPILER_HAS_EXCEPTIONS
+        )
+        unset(CMAKE_REQUIRED_INCLUDES)
+        if(NOT PUBNUB_CPP_COMPILER_HAS_EXCEPTIONS)
+            message(
+                WARNING
+                "[PubNub] PUBNUB_CPP_EXCEPTIONS=ON has no effect: the C++ compiler flags disable "
+                "exceptions (for example -fno-exceptions). The wrapper behaves as "
+                "PUBNUB_CPP_EXCEPTIONS=OFF."
+            )
+        endif()
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # PUBNUB_CFG_* tunable cache variables — conditional on features/providers.
@@ -686,6 +781,13 @@ add_subdirectory(src/providers)
 add_subdirectory(src/features)
 
 # ---------------------------------------------------------------------------
+# C++ wrapper (header-only INTERFACE target; src/cpp holds only CMake)
+# ---------------------------------------------------------------------------
+if(PUBNUB_ENABLE_CPP_WRAPPER)
+    add_subdirectory(src/cpp)
+endif()
+
+# ---------------------------------------------------------------------------
 # Aggregate SDK library
 # ---------------------------------------------------------------------------
 get_property(_pn_all_objs GLOBAL PROPERTY PN_ALL_OBJECT_TARGETS)
@@ -733,6 +835,108 @@ install(TARGETS pubnub RUNTIME DESTINATION bin LIBRARY DESTINATION lib ARCHIVE D
 
 if(PUBNUB_BUILD_SHARED AND MSVC)
     install(FILES $<TARGET_PDB_FILE:pubnub> DESTINATION bin OPTIONAL)
+endif()
+
+# Public headers: the checked-in C headers plus the generated config.h (config_internal.h stays
+# private). The wrapper headers are installed only with the wrapper. A C-only build therefore
+# also installs the public C headers, the generated config.h and the CMake package
+# (lib/cmake/PubNub), unless the package is skipped (see below).
+install(DIRECTORY include/pubnub DESTINATION include FILES_MATCHING PATTERN "*.h")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/include/pubnub/config.h" DESTINATION include/pubnub)
+if(PUBNUB_ENABLE_CPP_WRAPPER)
+    install(DIRECTORY include/pubnub/cpp DESTINATION include/pubnub FILES_MATCHING PATTERN "*.hpp")
+endif()
+
+# Installed CMake package: find_package(PubNub CONFIG) provides pubnub::headers, pubnub::pubnub
+# (the C library) and, with the wrapper, pubnub::cpp and pubnub::cpp_nlohmann. The header-only
+# targets are exported with install(EXPORT). The C library is not: the static archive privately
+# links the pn_* object libraries, which must never be exported, so the package describes the
+# installed library file itself (PubNubLibrary.cmake, generated below) together with the
+# third-party libraries its link closure needs. A tree whose closure holds a target built here
+# (for example a fetched libcurl) cannot be described that way, so the package is skipped and the
+# configure says why; the library and headers are still installed.
+include(CMakePackageConfigHelpers)
+set(PUBNUB_INSTALL_CMAKEDIR lib/cmake/PubNub)
+set(_pn_package_blockers "")
+set(_pn_package_items "")
+set(_pn_package_packages "")
+if(NOT PUBNUB_BUILD_SHARED)
+    _pn_collect_package_link_items(_pn_package_items _pn_package_packages _pn_package_blockers)
+endif()
+if(_pn_package_blockers)
+    string(REPLACE ";" "; " _pn_blockers_text "${_pn_package_blockers}")
+    message(
+        STATUS
+        "[PubNub] CMake package not installed (find_package(PubNub) unavailable): "
+        "${_pn_blockers_text}"
+    )
+    # The harness installed-consumer check reads this to name the cause.
+    file(
+        WRITE "${CMAKE_CURRENT_BINARY_DIR}/pubnub_package_skipped.txt"
+        "CMake package not installed: ${_pn_blockers_text}\n"
+    )
+else()
+    file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/pubnub_package_skipped.txt")
+    set_target_properties(pubnub_public_headers PROPERTIES EXPORT_NAME headers)
+    install(TARGETS pubnub_public_headers EXPORT PubNubTargets)
+    install(EXPORT PubNubTargets NAMESPACE pubnub:: DESTINATION ${PUBNUB_INSTALL_CMAKEDIR})
+
+    # The imported C library. A static archive carries its link closure; a shared library
+    # hides it.
+    if(PUBNUB_BUILD_SHARED)
+        set(_pn_import_kind SHARED)
+        set(_pn_import_extra "INTERFACE_COMPILE_DEFINITIONS PUBNUB_SHARED")
+        if(WIN32)
+            set(_pn_import_location "bin/$<TARGET_FILE_NAME:pubnub>")
+            string(
+                APPEND _pn_import_extra
+                " IMPORTED_IMPLIB \"\${PACKAGE_PREFIX_DIR}/lib/$<TARGET_LINKER_FILE_NAME:pubnub>\""
+            )
+        else()
+            set(_pn_import_location "lib/$<TARGET_FILE_NAME:pubnub>")
+        endif()
+    else()
+        set(_pn_import_kind STATIC)
+        set(_pn_import_extra "")
+        set(_pn_import_location "lib/$<TARGET_FILE_NAME:pubnub>")
+    endif()
+    set(_pn_import_items "${_pn_package_items}")
+    file(
+        GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/PubNubLibrary.cmake"
+        CONTENT
+            "# Generated by the PubNub build. The installed C library as pubnub::pubnub.
+add_library(pubnub::pubnub ${_pn_import_kind} IMPORTED)
+set_target_properties(
+    pubnub::pubnub
+    PROPERTIES
+        IMPORTED_LOCATION \"\${PACKAGE_PREFIX_DIR}/${_pn_import_location}\"
+        INTERFACE_LINK_LIBRARIES \"pubnub::headers;${_pn_import_items}\"
+        ${_pn_import_extra}
+)
+"
+    )
+
+    set(PUBNUB_PACKAGE_DEPENDENCIES "")
+    foreach(_pn_package IN LISTS _pn_package_packages)
+        string(APPEND PUBNUB_PACKAGE_DEPENDENCIES "find_dependency(${_pn_package})\n")
+    endforeach()
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PubNubConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/PubNubConfig.cmake"
+        INSTALL_DESTINATION ${PUBNUB_INSTALL_CMAKEDIR}
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/PubNubConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion
+    )
+    install(
+        FILES
+            "${CMAKE_CURRENT_BINARY_DIR}/PubNubConfig.cmake"
+            "${CMAKE_CURRENT_BINARY_DIR}/PubNubConfigVersion.cmake"
+            "${CMAKE_CURRENT_BINARY_DIR}/PubNubLibrary.cmake"
+        DESTINATION ${PUBNUB_INSTALL_CMAKEDIR}
+    )
 endif()
 
 # ---------------------------------------------------------------------------

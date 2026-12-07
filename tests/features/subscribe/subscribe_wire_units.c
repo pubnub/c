@@ -260,8 +260,8 @@ static void test_build_handshake_null_subscribe_key(void** state)
     (void)state;
     pubnub_http_request_t      request = make_request();
     pn_subscribe_wire_inputs_t inputs  = {
-         .subscribe_key = NULL,
-         .channels      = "ch",
+        .subscribe_key = NULL,
+        .channels      = "ch",
     };
     assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
                      pn_subscribe_build_handshake(&request, &inputs));
@@ -272,8 +272,8 @@ static void test_build_handshake_null_channels(void** state)
     (void)state;
     pubnub_http_request_t      request = make_request();
     pn_subscribe_wire_inputs_t inputs  = {
-         .subscribe_key = "sub-c-key",
-         .channels      = NULL,
+        .subscribe_key = "sub-c-key",
+        .channels      = NULL,
     };
     assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
                      pn_subscribe_build_handshake(&request, &inputs));
@@ -284,8 +284,8 @@ static void test_build_receive_null_cursor(void** state)
     (void)state;
     pubnub_http_request_t      request = make_request();
     pn_subscribe_wire_inputs_t inputs  = {
-         .subscribe_key = "sub-c-key",
-         .channels      = "ch",
+        .subscribe_key = "sub-c-key",
+        .channels      = "ch",
     };
     assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
                      pn_subscribe_build_receive(&request, &inputs, NULL));
@@ -296,8 +296,8 @@ static void test_build_receive_empty_timetoken(void** state)
     (void)state;
     pubnub_http_request_t      request = make_request();
     pn_subscribe_wire_inputs_t inputs  = {
-         .subscribe_key = "sub-c-key",
-         .channels      = "ch",
+        .subscribe_key = "sub-c-key",
+        .channels      = "ch",
     };
     pn_subscribe_cursor_t cursor = {0};
     /* timetoken_len = 0 → invalid. */

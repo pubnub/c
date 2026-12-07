@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:profiles:1",
+  "title": "Harness profiles",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "description": "Version of this result shape."
+    },
+    "kind": {
+      "const": "profiles",
+      "description": "Result kind."
+    },
+    "task_kinds": {
+      "type": "array",
+      "description": "Task kinds the policy defines.",
+      "items": {
+        "type": "string",
+        "description": "One task kind."
+      }
+    },
+    "completion_profile": {
+      "type": "string",
+      "description": "Profile that task completion requires."
+    },
+    "defaults": {
+      "type": "object",
+      "description": "Defaults of verify: baseline and job count.",
+      "additionalProperties": true
+    },
+    "profiles": {
+      "type": "object",
+      "description": "Selected profiles by name. The summary view has description, coverage, run_mode, stage_count and details_argv; the plain and details views have info, stages, coverage and require_env.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": ["string", "null"],
+            "description": "Summary view: what the profile verifies, or null when the policy gives none."
+          },
+          "coverage": {
+            "type": "array",
+            "description": "Evidence labels the profile's selected stages supply.",
+            "items": {
+              "type": "string",
+              "description": "One coverage label."
+            }
+          },
+          "run_mode": {
+            "enum": ["foreground", "detach", null],
+            "description": "Advisory launch mode, or null when the policy sets none."
+          },
+          "iterable": {
+            "type": "boolean",
+            "description": "True when `iterate` accepts the profile: exactly one CMake build stage and one primary test stage."
+          },
+          "stage_count": {
+            "type": "integer",
+            "description": "Summary view: number of stages including dependencies."
+          },
+          "stages": {
+            "type": "array",
+            "description": "Non-summary views: selected stage identifiers.",
+            "items": {
+              "type": "string",
+              "description": "One stage identifier."
+            }
+          }
+        },
+        "required": ["coverage"],
+        "additionalProperties": true,
+        "description": "One profile."
+      }
+    },
+    "intents": {
+      "type": "array",
+      "description": "Task intents that recommendation rules recognize.",
+      "items": {
+        "type": "string",
+        "description": "One intent."
+      }
+    },
+    "configuration": {
+      "type": "string",
+      "description": "Policy file the profiles come from."
+    },
+    "note": {
+      "type": "string",
+      "description": "Reminder that no checks were executed."
+    }
+  },
+  "required": ["schema_version", "kind", "completion_profile", "profiles"],
+  "additionalProperties": true,
+  "description": "Repository profile discovery; it runs nothing."
+}

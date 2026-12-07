@@ -1,0 +1,472 @@
+{
+  "stages": {
+    "asan-curl-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-asan-curl",
+        "-DPUBNUB_PROVIDER_TRANSPORT=curl",
+        "-DPUBNUB_ENABLE_ASAN=ON",
+        "-DPUBNUB_ENABLE_UBSAN=ON",
+        "-DPUBNUB_ENABLE_TSAN=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure curl transport under ASan/UBSan; prepares the build tree for this selected lane."
+    },
+    "asan-curl-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-asan-curl",
+        "--report",
+        "{run}/asan-curl-effective.json",
+        "--require-sanitizer",
+        "address",
+        "--require-sanitizer",
+        "undefined"
+      ],
+      "needs": [
+        "asan-curl-build"
+      ],
+      "coverage": [],
+      "report": "{run}/asan-curl-effective.json",
+      "description": "Assert generated cache/compiler settings for curl transport under ASan/UBSan before accepting its evidence."
+    },
+    "asan-curl-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-asan-curl",
+        "--report",
+        "{run}/asan-curl-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "asan-curl-effective"
+      ],
+      "coverage": [
+        "asan-curl-unit-tests"
+      ],
+      "report": "{run}/asan-curl-test.json",
+      "env": {
+        "TSAN_OPTIONS": "halt_on_error=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      },
+      "description": "Run registered tests for curl transport under ASan/UBSan."
+    },
+    "asan-socket-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-asan-socket",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_ENABLE_ASAN=ON",
+        "-DPUBNUB_ENABLE_UBSAN=ON",
+        "-DPUBNUB_ENABLE_TSAN=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure socket transport under ASan/UBSan; prepares the build tree for this selected lane."
+    },
+    "asan-socket-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-asan-socket",
+        "--report",
+        "{run}/asan-socket-effective.json",
+        "--require-sanitizer",
+        "address",
+        "--require-sanitizer",
+        "undefined"
+      ],
+      "needs": [
+        "asan-socket-build"
+      ],
+      "coverage": [],
+      "report": "{run}/asan-socket-effective.json",
+      "description": "Assert generated cache/compiler settings for socket transport under ASan/UBSan before accepting its evidence."
+    },
+    "asan-socket-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-asan-socket",
+        "--report",
+        "{run}/asan-socket-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "asan-socket-effective"
+      ],
+      "coverage": [
+        "asan-socket-unit-tests"
+      ],
+      "report": "{run}/asan-socket-test.json",
+      "env": {
+        "TSAN_OPTIONS": "halt_on_error=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      },
+      "description": "Run registered tests for socket transport under ASan/UBSan."
+    },
+    "tsan-curl-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-tsan-curl",
+        "-DPUBNUB_PROVIDER_TRANSPORT=curl",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_ENABLE_TSAN=ON",
+        "-DPUBNUB_CFG_THREAD_SAFETY=ON",
+        "-DCMAKE_C_FLAGS_DEBUG=-g -O1",
+        "-DCMAKE_CXX_FLAGS_DEBUG=-g -O1"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure curl transport under TSan with assertions and -O1; prepares the build tree for this selected lane."
+    },
+    "tsan-curl-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-tsan-curl",
+        "--report",
+        "{run}/tsan-curl-effective.json",
+        "--require-sanitizer",
+        "thread",
+        "--require-optimized"
+      ],
+      "needs": [
+        "tsan-curl-build"
+      ],
+      "coverage": [],
+      "report": "{run}/tsan-curl-effective.json",
+      "description": "Assert generated cache/compiler settings for curl transport under TSan with assertions and -O1 before accepting its evidence."
+    },
+    "tsan-curl-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-tsan-curl",
+        "--report",
+        "{run}/tsan-curl-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "tsan-curl-effective"
+      ],
+      "coverage": [
+        "tsan-curl-unit-tests"
+      ],
+      "report": "{run}/tsan-curl-test.json",
+      "env": {
+        "TSAN_OPTIONS": "halt_on_error=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      },
+      "description": "Run registered tests for curl transport under TSan with assertions and -O1."
+    },
+    "tsan-socket-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-tsan-socket",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_ENABLE_TSAN=ON",
+        "-DPUBNUB_CFG_THREAD_SAFETY=ON",
+        "-DCMAKE_C_FLAGS_DEBUG=-g -O1",
+        "-DCMAKE_CXX_FLAGS_DEBUG=-g -O1"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure socket transport under TSan with assertions and -O1; prepares the build tree for this selected lane."
+    },
+    "tsan-socket-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-tsan-socket",
+        "--report",
+        "{run}/tsan-socket-effective.json",
+        "--require-sanitizer",
+        "thread",
+        "--require-optimized"
+      ],
+      "needs": [
+        "tsan-socket-build"
+      ],
+      "coverage": [],
+      "report": "{run}/tsan-socket-effective.json",
+      "description": "Assert generated cache/compiler settings for socket transport under TSan with assertions and -O1 before accepting its evidence."
+    },
+    "tsan-socket-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-tsan-socket",
+        "--report",
+        "{run}/tsan-socket-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "tsan-socket-effective"
+      ],
+      "coverage": [
+        "tsan-socket-unit-tests"
+      ],
+      "report": "{run}/tsan-socket-test.json",
+      "env": {
+        "TSAN_OPTIONS": "halt_on_error=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      },
+      "description": "Run registered tests for socket transport under TSan with assertions and -O1."
+    },
+    "cpp-asan-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-cpp-asan",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DPUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "-DPUBNUB_CPP_NLOHMANN_JSON=ON",
+        "-DPUBNUB_ENABLE_ASAN=ON",
+        "-DPUBNUB_ENABLE_UBSAN=ON",
+        "-DPUBNUB_ENABLE_TSAN=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure C++ wrapper under ASan/UBSan; prepares the build tree for this selected lane."
+    },
+    "cpp-asan-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-cpp-asan",
+        "--report",
+        "{run}/cpp-asan-effective.json",
+        "--expect",
+        "PUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "--require-sanitizer",
+        "address",
+        "--require-sanitizer",
+        "undefined"
+      ],
+      "needs": [
+        "cpp-asan-build"
+      ],
+      "coverage": [],
+      "report": "{run}/cpp-asan-effective.json",
+      "description": "Assert generated cache/compiler settings for C++ wrapper under ASan/UBSan before accepting its evidence."
+    },
+    "cpp-asan-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-cpp-asan",
+        "--report",
+        "{run}/cpp-asan-test.json",
+        "--jobs",
+        "{jobs}",
+        "--tests",
+        "cpp",
+        "--exclude-tests",
+        "^test_cpp_(feature_files_lifetime|future|listener|client)_"
+      ],
+      "needs": [
+        "cpp-asan-effective"
+      ],
+      "coverage": [
+        "cpp-asan-unit-tests"
+      ],
+      "report": "{run}/cpp-asan-test.json",
+      "env": {
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      },
+      "description": "Run registered tests for C++ wrapper under ASan/UBSan. Excludes the separately executed lifetime-test partition. Restricted to the test selection declared in argv."
+    },
+    "cpp-asan-lifetime-tests": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-cpp-asan",
+        "--report",
+        "{run}/cpp-asan-lifetime-tests.json",
+        "--jobs",
+        "{jobs}",
+        "--tests",
+        "^test_cpp_(feature_files_lifetime|future|listener|client)_"
+      ],
+      "needs": [
+        "cpp-asan-test"
+      ],
+      "coverage": [
+        "cpp-lifetime-tests"
+      ],
+      "report": "{run}/cpp-asan-lifetime-tests.json",
+      "env": {
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      },
+      "description": "Run the dedicated ownership/lifetime test partition for C++ wrapper under ASan/UBSan."
+    },
+    "cpp-tsan-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-cpp-tsan",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DPUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "-DPUBNUB_CPP_NLOHMANN_JSON=ON",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_ENABLE_TSAN=ON",
+        "-DPUBNUB_CFG_THREAD_SAFETY=ON",
+        "-DCMAKE_C_FLAGS_DEBUG=-g -O1",
+        "-DCMAKE_CXX_FLAGS_DEBUG=-g -O1"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure C++ wrapper under TSan with assertions and -O1; prepares the build tree for this selected lane."
+    },
+    "cpp-tsan-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-cpp-tsan",
+        "--report",
+        "{run}/cpp-tsan-effective.json",
+        "--expect",
+        "PUBNUB_ENABLE_CPP_WRAPPER=ON",
+        "--require-sanitizer",
+        "thread",
+        "--require-optimized"
+      ],
+      "needs": [
+        "cpp-tsan-build"
+      ],
+      "coverage": [],
+      "report": "{run}/cpp-tsan-effective.json",
+      "description": "Assert generated cache/compiler settings for C++ wrapper under TSan with assertions and -O1 before accepting its evidence."
+    },
+    "cpp-tsan-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-cpp-tsan",
+        "--report",
+        "{run}/cpp-tsan-test.json",
+        "--jobs",
+        "{jobs}",
+        "--tests",
+        "cpp",
+        "--exclude-tests",
+        "^test_cpp_(feature_files_lifetime|future|listener|client)_"
+      ],
+      "needs": [
+        "cpp-tsan-effective"
+      ],
+      "coverage": [
+        "cpp-tsan-unit-tests"
+      ],
+      "report": "{run}/cpp-tsan-test.json",
+      "env": {
+        "TSAN_OPTIONS": "halt_on_error=1"
+      },
+      "description": "Run registered tests for C++ wrapper under TSan with assertions and -O1. Excludes the separately executed lifetime-test partition. Restricted to the test selection declared in argv."
+    },
+    "cpp-tsan-lifetime-tests": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-cpp-tsan",
+        "--report",
+        "{run}/cpp-tsan-lifetime-tests.json",
+        "--jobs",
+        "{jobs}",
+        "--tests",
+        "^test_cpp_(feature_files_lifetime|future|listener|client)_"
+      ],
+      "needs": [
+        "cpp-tsan-test"
+      ],
+      "coverage": [
+        "cpp-lifetime-tests"
+      ],
+      "report": "{run}/cpp-tsan-lifetime-tests.json",
+      "env": {
+        "TSAN_OPTIONS": "halt_on_error=1"
+      },
+      "description": "Run the dedicated ownership/lifetime test partition for C++ wrapper under TSan with assertions and -O1."
+    }
+  }
+}

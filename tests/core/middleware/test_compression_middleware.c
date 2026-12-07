@@ -217,10 +217,10 @@ static void test_compress_post_body(void** state)
     uint8_t decompressed[1024];
     size_t  decomp_len = 0;
     int     ok         = decompress_gzip(mock_next.captured_request.body,
-                             mock_next.captured_request.body_len,
-                             decompressed,
-                             sizeof(decompressed),
-                             &decomp_len);
+                                         mock_next.captured_request.body_len,
+                                         decompressed,
+                                         sizeof(decompressed),
+                                         &decomp_len);
     assert_int_equal(ok, 1);
     assert_int_equal(decomp_len, body_len);
     assert_memory_equal(decompressed, body, body_len);
@@ -364,10 +364,10 @@ static void test_retry_safe(void** state)
     uint8_t decompressed[1024];
     size_t  decomp_len = 0;
     int     ok         = decompress_gzip(mock_next.captured_request.body,
-                             mock_next.captured_request.body_len,
-                             decompressed,
-                             sizeof(decompressed),
-                             &decomp_len);
+                                         mock_next.captured_request.body_len,
+                                         decompressed,
+                                         sizeof(decompressed),
+                                         &decomp_len);
     assert_int_equal(ok, 1);
     assert_int_equal(decomp_len, body_len);
     assert_memory_equal(decompressed, body, body_len);

@@ -95,7 +95,7 @@ static const char* pn_http_method_str_(pubnub_http_method_t method)
     case PUBNUB_HTTP_POST: return "POST";
     case PUBNUB_HTTP_PATCH: return "PATCH";
     case PUBNUB_HTTP_DELETE: return "DELETE";
-    default: return "??";
+    default: return "\?\?";
     }
 }
 
@@ -132,8 +132,8 @@ static void pn_build_request_url_(const pn_request_t* req, char* buf, size_t buf
     /* Query parameters. */
     for (i = 0; i < req->http_request.query_param_count && (int)pos < truncate_at;
          ++i) {
-        const char* sep     = (0 == i) ? "?" : "&";
-        int         written = pn_snprintf(buf + pos,
+        const char* sep = (0 == i) ? "?" : "&";
+        int written = pn_snprintf(buf + pos,
                                   buf_size - pos,
                                   "%s%.*s=%.*s",
                                   sep,
@@ -328,8 +328,13 @@ pubnub_res_t pn_request_on_success(pn_request_t* req, pubnub_res_t status)
 
     /* Release-store the publication gate LAST: it makes result, state, and
      * (via the earlier preparse pass on this same poll tick) parsed_body_tree
-     * visible to the lock-free reader in pn_request_is_ready. */
-    PUBNUB_ATOMIC_STORE_U8(&req->ready, 1);
+     * visible to the lock-free reader in pn_request_is_ready. A multi-step
+     * operation withholds it: its continuation still rewrites state, result
+     * and the HTTP descriptors, and the final step publishes the gate. With no
+     * continuation registered nothing would ever publish it, so it is raised. */
+    if (0 == req->multi_step || NULL == req->on_complete) {
+        PUBNUB_ATOMIC_STORE_U8(&req->ready, 1);
+    }
     return PUBNUB_OK;
 }
 
@@ -358,12 +363,15 @@ pubnub_res_t pn_request_on_failure_impl(pn_request_t* req,
         (NULL != req->on_complete) ? PN_REQUEST_COMPLETING : PN_REQUEST_FAILED;
 
     /* Release-store the publication gate LAST: it makes result and state
-     * visible to the lock-free reader in pn_request_is_ready. */
-    PUBNUB_ATOMIC_STORE_U8(&req->ready, 1);
+     * visible to the lock-free reader in pn_request_is_ready (withheld for a
+     * multi-step operation, see pn_request_on_success_impl). */
+    if (0 == req->multi_step || NULL == req->on_complete) {
+        PUBNUB_ATOMIC_STORE_U8(&req->ready, 1);
+    }
     return PUBNUB_OK;
 }
 
-void pn_request_deliver_notification(pn_request_t* req)
+void pn_request_run_completion(pn_request_t* req)
 {
     if (NULL == req || PN_REQUEST_COMPLETING != req->state) {
         return;
@@ -372,6 +380,13 @@ void pn_request_deliver_notification(pn_request_t* req)
     /* Fire the callback outside the lock. */
     if (NULL != req->on_complete) {
         req->on_complete(req, req->result, req->user_data);
+    }
+}
+
+void pn_request_settle(pn_request_t* req)
+{
+    if (NULL == req) {
+        return;
     }
 
     /* Transition to the final terminal state — but only if the
@@ -382,6 +397,15 @@ void pn_request_deliver_notification(pn_request_t* req)
         req->state = (PUBNUB_OK == req->result) ? PN_REQUEST_COMPLETE
                                                 : PN_REQUEST_FAILED;
     }
+}
+
+void pn_request_deliver_notification(pn_request_t* req)
+{
+    if (NULL == req || PN_REQUEST_COMPLETING != req->state) {
+        return;
+    }
+    pn_request_run_completion(req);
+    pn_request_settle(req);
 }
 
 void pn_request_release_parsed_body(pn_request_t* req)

@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:verification:1",
+  "title": "Harness verification",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "Format version of this document; currently 1."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the verification run associated with this record."
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Name of the verification profile executed for this record."
+    },
+    "base_commit": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Resolved Git commit used to select changed inputs."
+    },
+    "staged": {
+      "type": "boolean",
+      "description": "Whether verification selected changes from the Git index."
+    },
+    "fingerprint": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Input fingerprint captured before verification starts."
+    },
+    "after_fingerprint": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Input fingerprint after execution; a mismatch invalidates the run as current evidence."
+    },
+    "status": {
+      "enum": [
+        "passed",
+        "failed",
+        "stale",
+        "cancelled"
+      ],
+      "description": "passed, failed, stale after input changes, or cancelled; only fresh accepted passes can supply completion evidence."
+    },
+    "changed": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One entry. Repository paths selected as changed inputs for this run."
+      },
+      "description": "Repository paths selected as changed inputs for this run."
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Identifier used to refer to this entry."
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Recorded outcome; interpret it using this document and operation rather than exit status alone."
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Child process exit status, or null when no numeric exit status was recorded."
+          },
+          "seconds": {
+            "type": "number",
+            "description": "Recorded execution duration in seconds."
+          },
+          "stdout": {
+            "type": "string",
+            "description": "Path to the retained standard-output log."
+          },
+          "stderr": {
+            "type": "string",
+            "description": "Path to the retained standard-error log."
+          },
+          "diagnostics": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "description": "One entry. Compact diagnostic excerpts selected from process output."
+            },
+            "description": "Compact diagnostic excerpts selected from process output."
+          },
+          "diagnostic_summary": {
+            "type": "object",
+            "description": "Structured diagnostic grouping and truncation metadata."
+          },
+          "coverage": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "description": "One entry. Evidence category labels supplied by this stage, not measured line or branch coverage percentages."
+            },
+            "description": "Evidence category labels supplied by this stage, not measured line or branch coverage percentages."
+          },
+          "details": {
+            "description": "Operation-specific result details; their shape depends on the executed check."
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "exit_code",
+          "seconds",
+          "stdout",
+          "stderr",
+          "diagnostics",
+          "diagnostic_summary",
+          "coverage",
+          "details"
+        ],
+        "additionalProperties": false,
+        "description": "One entry. Recorded outcomes for the stages selected for this verification run."
+      },
+      "description": "Recorded outcomes for the stages selected for this verification run."
+    }
+  },
+  "required": [
+    "version",
+    "run_id",
+    "profile",
+    "base_commit",
+    "staged",
+    "fingerprint",
+    "after_fingerprint",
+    "status",
+    "changed",
+    "stages"
+  ],
+  "additionalProperties": false,
+  "description": "Recorded profile execution and stage results used to evaluate evidence freshness."
+}

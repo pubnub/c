@@ -1,0 +1,1031 @@
+name: PR gate
+
+# Required checks: `Tests` and `Validations` (aggregator jobs at the bottom). Both must report on
+# every PR. Path scope is decided inside each job by the `changes` job, so a skipped lane counts
+# as passing only when its own scope flag is false.
+#
+# Not here: heavy tests (heavy-gate.yml, after approval), harness CLI (harness.yml, dispatch only).
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on:
+      group: organization/Default
+    outputs:
+      code: ${{ steps.decide.outputs.code }}
+      cpp: ${{ steps.decide.outputs.cpp }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Pushes and manual runs: everything in scope.
+          if [ "$EVENT" != "pull_request" ] || ! FILES=$(git diff --name-only "$BASE" "$HEAD"); then
+            printf 'code=true\ncpp=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CODE=false
+          CPP=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              docs/*|*.md|LICENSE) ;;
+              *) CODE=true ;;
+            esac
+            case "$f" in
+              include/pubnub/cpp/*|src/cpp/*|tests/cpp/*|cmake/*|CMakeLists.txt|include/pubnub/*.h)
+                CPP=true ;;
+            esac
+          done <<< "$FILES"
+          printf 'code=%s\ncpp=%s\n' "$CODE" "$CPP" >> "$GITHUB_OUTPUT"
+
+      - name: Bot-only change reuse
+        id: reuse
+        uses: ./.github/actions/bot-only-reuse
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+
+      - name: Decide scope
+        id: decide
+        env:
+          FILTER_CODE: ${{ steps.filter.outputs.code }}
+          FILTER_CPP: ${{ steps.filter.outputs.cpp }}
+          REUSE: ${{ steps.reuse.outputs.reuse }}
+        run: |
+          # A verified bot-only change skips the code lanes; Validations still runs in full.
+          if [ "$REUSE" = "true" ]; then
+            printf 'code=false\ncpp=false\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'code=%s\ncpp=%s\n' "$FILTER_CODE" "$FILTER_CPP" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ---------------------------------------------------------------------------------------------
+  # Tests: C core, transports, platforms, C++ wrapper
+  # ---------------------------------------------------------------------------------------------
+
+  unit:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "unit / ${{ matrix.os }} / ${{ matrix.preset }} / ${{ matrix.compiler }}"
+    runs-on:
+      group: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ organization/Default, macos-gh ]
+        preset: [ dev, full, minimal ]
+        compiler: [ gcc, clang ]
+        exclude:
+          # macOS ships clang only; gcc is an alias there.
+          - os: macos-gh
+            compiler: gcc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build \
+            libcurl4-openssl-dev libssl-dev libmbedtls-dev
+
+      - name: Set compiler
+        run: |
+          if [ "${{ matrix.compiler }}" = "gcc" ]; then
+            echo "CC=gcc" >> "$GITHUB_ENV"
+            echo "CXX=g++" >> "$GITHUB_ENV"
+          else
+            echo "CC=clang" >> "$GITHUB_ENV"
+            echo "CXX=clang++" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+
+  no-error-strings:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "Embedded build / no error strings"
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build binutils
+
+      - name: Configure embedded profile
+        run: |
+          cmake -B build/embedded -G Ninja \
+            -DPUBNUB_PROFILE=embedded \
+            -DPUBNUB_PROVIDER_PLATFORM=posix \
+            -DPUBNUB_PROVIDER_ALLOCATOR=stdlib \
+            -DPUBNUB_BUILD_TESTS=OFF
+
+      - name: Build
+        run: cmake --build build/embedded
+
+      - name: Verify error strings absent
+        run: ./tests/scripts/check_no_error_strings.sh build/embedded/libpubnub.a
+
+  socket:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "socket / ASan+UBSan / ${{ matrix.os }} / ${{ matrix.compiler }}"
+    runs-on:
+      group: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ organization/Default, macos-gh ]
+        compiler: [ gcc, clang ]
+        exclude:
+          - os: macos-gh
+            compiler: gcc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libssl-dev libmbedtls-dev
+
+      - name: Set compiler
+        run: |
+          if [ "${{ matrix.compiler }}" = "gcc" ]; then
+            echo "CC=gcc" >> "$GITHUB_ENV"
+            echo "CXX=g++" >> "$GITHUB_ENV"
+          else
+            echo "CC=clang" >> "$GITHUB_ENV"
+            echo "CXX=clang++" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure (socket transport + OpenSSL TLS + proxy)
+        run: |
+          cmake -B build/socket -G Ninja \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_PROVIDER_TRANSPORT=socket \
+            -DPUBNUB_SOCKET_TLS_BACKEND=openssl \
+            -DPUBNUB_ENABLE_PROXY=ON \
+            -DPUBNUB_BUILD_TESTS=ON \
+            -DPUBNUB_TEST_NETWORK=ON \
+            -DPUBNUB_ENABLE_ASAN=ON \
+            -DPUBNUB_ENABLE_UBSAN=ON \
+            -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build
+        run: cmake --build build/socket
+
+      - name: Test (ASan + UBSan)
+        env:
+          PN_TEST_REQUIRE_PENDING: "1"
+        run: ctest --test-dir build/socket --output-on-failure
+
+  socket-variants:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "socket / ${{ matrix.name }}"
+    runs-on:
+      group: organization/Default
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mbedTLS
+            dir: socket-mbedtls
+            flags: "-DPUBNUB_SOCKET_TLS_BACKEND=mbedtls -DPUBNUB_ENABLE_PROXY=ON"
+            filter: ""
+          - name: custom DNS + ASan
+            dir: socket-custom-dns
+            flags: "-DPUBNUB_SOCKET_TLS_BACKEND=openssl -DPUBNUB_ENABLE_CUSTOM_DNS=ON -DPUBNUB_TEST_NETWORK=ON -DPUBNUB_ENABLE_ASAN=ON -DPUBNUB_ENABLE_UBSAN=ON"
+            filter: ""
+          - name: IPv6 off
+            dir: socket-no-ipv6
+            flags: "-DPUBNUB_SOCKET_TLS_BACKEND=openssl -DPUBNUB_ENABLE_IPV6=OFF -DPUBNUB_TEST_NETWORK=ON"
+            filter: ""
+          - name: OpenSSL, logging compiled out
+            dir: socket-log-off
+            flags: "-DPUBNUB_SOCKET_TLS_BACKEND=openssl -DPUBNUB_ENABLE_PROXY=ON -DPUBNUB_CFG_MAX_LOG_MESSAGE_SIZE=0"
+            filter: "test_provider_transport_socket|test_core_(retry_context|failure_handle)"
+          - name: OpenSSL, TRACE logging
+            dir: socket-log-trace
+            flags: "-DPUBNUB_SOCKET_TLS_BACKEND=openssl -DPUBNUB_ENABLE_PROXY=ON -DPUBNUB_LOG_MIN_LEVEL=TRACE"
+            filter: "test_provider_transport_socket|test_core_(retry_context|failure_handle)"
+          - name: mbedTLS, logging compiled out
+            dir: socket-log-off-mbedtls
+            flags: "-DPUBNUB_SOCKET_TLS_BACKEND=mbedtls -DPUBNUB_ENABLE_PROXY=ON -DPUBNUB_CFG_MAX_LOG_MESSAGE_SIZE=0"
+            filter: "test_provider_transport_socket|test_core_(retry_context|failure_handle)"
+          - name: mbedTLS, TRACE logging
+            dir: socket-log-trace-mbedtls
+            flags: "-DPUBNUB_SOCKET_TLS_BACKEND=mbedtls -DPUBNUB_ENABLE_PROXY=ON -DPUBNUB_LOG_MIN_LEVEL=TRACE"
+            filter: "test_provider_transport_socket|test_core_(retry_context|failure_handle)"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libssl-dev libmbedtls-dev
+
+      - name: Configure
+        run: |
+          cmake -B "build/${{ matrix.dir }}" -G Ninja \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_PROVIDER_TRANSPORT=socket \
+            -DPUBNUB_BUILD_TESTS=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            ${{ matrix.flags }}
+
+      - name: Build
+        run: cmake --build "build/${{ matrix.dir }}"
+
+      - name: Test
+        env:
+          PN_TEST_REQUIRE_PENDING: "1"
+        run: |
+          FILTER='${{ matrix.filter }}'
+          if [ -n "$FILTER" ]; then
+            ctest --test-dir "build/${{ matrix.dir }}" -R "$FILTER" --no-tests=error --output-on-failure
+          else
+            ctest --test-dir "build/${{ matrix.dir }}" --output-on-failure
+          fi
+
+  custom-dependency-paths:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "Custom OpenSSL / mbedTLS dependency paths"
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libssl-dev libcurl4-openssl-dev
+
+      - name: Create non-standard OpenSSL layout
+        run: |
+          # Simulate Unreal Engine-style directory layout where libraries
+          # live in a platform-specific subdirectory under the root.
+          mkdir -p /tmp/custom-openssl/include
+          mkdir -p /tmp/custom-openssl/lib/Linux/x86_64/Release
+          ln -s /usr/include/openssl /tmp/custom-openssl/include/openssl
+          for lib in libcrypto.so libssl.so libcrypto.a libssl.a; do
+            src="/usr/lib/x86_64-linux-gnu/$lib"
+            [ -e "$src" ] && ln -s "$src" /tmp/custom-openssl/lib/Linux/x86_64/Release/
+          done
+
+      - name: "Verify: OPENSSL_ROOT_DIR + PUBNUB_OPENSSL_LIB_DIR"
+        run: |
+          cmake -B build/ossl-custom -G Ninja \
+            -DPUBNUB_PROFILE=minimal \
+            -DPUBNUB_PROVIDER_TRANSPORT=socket \
+            -DPUBNUB_SOCKET_TLS_BACKEND=openssl \
+            -DOPENSSL_ROOT_DIR=/tmp/custom-openssl \
+            -DPUBNUB_OPENSSL_LIB_DIR=lib/Linux/x86_64/Release \
+            -DCMAKE_BUILD_TYPE=Release 2>&1 | tee /tmp/ossl-custom.log
+          grep -q '\[PubNub\] OpenSSL.*custom-openssl' /tmp/ossl-custom.log
+          cmake --build build/ossl-custom --target pubnub
+
+      - name: "Verify: explicit OPENSSL_CRYPTO_LIBRARY + OPENSSL_SSL_LIBRARY"
+        run: |
+          cmake -B build/ossl-explicit -G Ninja \
+            -DPUBNUB_PROFILE=minimal \
+            -DPUBNUB_PROVIDER_TRANSPORT=socket \
+            -DPUBNUB_SOCKET_TLS_BACKEND=openssl \
+            -DOPENSSL_CRYPTO_LIBRARY=/usr/lib/x86_64-linux-gnu/libcrypto.so \
+            -DOPENSSL_SSL_LIBRARY=/usr/lib/x86_64-linux-gnu/libssl.so \
+            -DCMAKE_BUILD_TYPE=Release 2>&1 | tee /tmp/ossl-explicit.log
+          grep -q '\[PubNub\] OpenSSL' /tmp/ossl-explicit.log
+          cmake --build build/ossl-explicit --target pubnub
+
+      - name: "Verify: mbedTLS FetchContent fallback (no system package)"
+        run: |
+          cmake -B build/mbedtls-fetch -G Ninja \
+            -DPUBNUB_PROFILE=minimal \
+            -DPUBNUB_PROVIDER_CRYPTO=mbedtls \
+            -DPUBNUB_PROVIDER_TRANSPORT=socket \
+            -DPUBNUB_SOCKET_TLS_BACKEND=mbedtls \
+            -DCMAKE_BUILD_TYPE=Release 2>&1 | tee /tmp/mbedtls-fetch.log
+          grep -q '\[PubNub\] System mbedTLS not found -- fetching' /tmp/mbedtls-fetch.log
+          cmake --build build/mbedtls-fetch --target pubnub
+
+  tsan:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "TSan / curl / Linux"
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libcurl4-openssl-dev libssl-dev
+
+      - name: Configure (TSan)
+        run: |
+          cmake --preset dev \
+            -DPUBNUB_CFG_THREAD_SAFETY=ON \
+            -DPUBNUB_ENABLE_TSAN=ON \
+            -DPUBNUB_ENABLE_ASAN=OFF \
+            -DPUBNUB_ENABLE_UBSAN=OFF \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -B build/tsan
+
+      - name: Build
+        run: cmake --build build/tsan
+
+      - name: Test
+        env:
+          TSAN_OPTIONS: "halt_on_error=1 second_deadlock_stack=1"
+        run: ctest --test-dir build/tsan --output-on-failure
+
+  windows-socket:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "Windows / socket transport + proxy"
+    runs-on:
+      group: windows-gh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Configure
+        run: |
+          cmake -B build/win-socket `
+            -DPUBNUB_PROFILE=full `
+            -DPUBNUB_PROVIDER_TRANSPORT=socket `
+            -DPUBNUB_PROVIDER_PLATFORM=windows `
+            -DPUBNUB_SOCKET_TLS_BACKEND=openssl `
+            -DPUBNUB_ENABLE_PROXY=ON `
+            -DPUBNUB_BUILD_TESTS=ON `
+            -DPUBNUB_TEST_NETWORK=ON `
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/win-socket --config Release
+
+      - name: Test
+        run: ctest --test-dir build/win-socket -C Release --output-on-failure --timeout 60
+
+  windows-curl:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "Windows / curl unit tests"
+    runs-on:
+      group: windows-gh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Configure
+        run: |
+          cmake -B build/win-curl `
+            -DPUBNUB_PROFILE=full `
+            -DPUBNUB_PROVIDER_TRANSPORT=curl `
+            -DPUBNUB_PROVIDER_PLATFORM=windows `
+            -DPUBNUB_BUILD_TESTS=ON `
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/win-curl --config Release
+
+      - name: Test
+        run: ctest --test-dir build/win-curl -C Release --output-on-failure --timeout 60
+
+  windows-shared:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "Windows / shared library"
+    runs-on:
+      group: windows-gh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Configure (shared)
+        run: |
+          cmake -B build/win-shared `
+            -DPUBNUB_PROFILE=full `
+            -DPUBNUB_PROVIDER_TRANSPORT=socket `
+            -DPUBNUB_PROVIDER_PLATFORM=windows `
+            -DPUBNUB_SOCKET_TLS_BACKEND=openssl `
+            -DPUBNUB_ENABLE_PROXY=ON `
+            -DPUBNUB_BUILD_SHARED=ON `
+            -DPUBNUB_BUILD_TESTS=OFF `
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build pubnub.dll
+        run: cmake --build build/win-shared --config Release --target pubnub
+
+      - name: PUBNUB_CLEAR_VALUE expectation test (block scope OK, file scope C2099)
+        run: |
+          cmake -S tests/ci -B build/ci-clear-value `
+            -DPN_SDK_INCLUDE_DIR="$PWD/include" `
+            -DPN_SDK_CONFIG_INCLUDE_DIR="$PWD/build/win-shared/include"
+
+  res-str-disabled:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "Dev preset / PUBNUB_CFG_RES_STR=OFF"
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libcurl4-openssl-dev libssl-dev
+
+      - name: Configure (RES_STR=OFF)
+        run: cmake --preset dev -DPUBNUB_CFG_RES_STR=OFF -B build/dev-no-resstr
+
+      - name: Build
+        run: cmake --build build/dev-no-resstr
+
+      - name: Test
+        run: ctest --test-dir build/dev-no-resstr --output-on-failure
+
+  jsmn-serialization:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "jsmn serialization / Linux"
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libcurl4-openssl-dev libssl-dev
+
+      - name: Configure (PUBNUB_PROVIDER_SERIALIZATION=jsmn)
+        run: cmake --preset dev -DPUBNUB_PROVIDER_SERIALIZATION=jsmn -B build/jsmn
+
+      - name: Build
+        run: cmake --build build/jsmn
+
+      - name: Test
+        run: ctest --test-dir build/jsmn --output-on-failure
+
+  binary-size:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: "Binary size / embedded / ${{ matrix.os }}"
+    runs-on:
+      group: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ organization/Default, macos-gh ]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build binutils
+
+      - name: Configure embedded profile
+        run: |
+          cmake -B build/embedded-size -G Ninja \
+            -DPUBNUB_PROFILE=embedded \
+            -DPUBNUB_PROVIDER_PLATFORM=posix \
+            -DPUBNUB_PROVIDER_ALLOCATOR=stdlib \
+            -DPUBNUB_BUILD_TESTS=OFF \
+            -DCMAKE_BUILD_TYPE=MinSizeRel
+
+      - name: Build
+        run: cmake --build build/embedded-size
+
+      - name: Report binary size
+        run: |
+          echo "## Binary size report" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          size build/embedded-size/libpubnub.a >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # C++ wrapper. Plain cmake/ctest; the harness is not used. Flags follow the harness C++ lanes
+  # (profiles cpp, cpp-features-off, cpp-asan, cpp-tsan); tools/check-cpp-ci-flags.py fails the job
+  # when a shared -D value or a lifetime filter disagrees with the harness policy.
+  cpp-linux:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.cpp == 'true' }}
+    name: "C++ wrapper / ${{ matrix.name }}"
+    runs-on:
+      group: organization/Default
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: unit
+            dir: cpp
+            flags: "-DPUBNUB_ENABLE_CPP_WRAPPER=ON -DPUBNUB_BUILD_TESTS=ON -DPUBNUB_ENABLE_ASAN=OFF -DPUBNUB_ENABLE_UBSAN=OFF"
+            lifetime: ""
+            consumer: true
+          - name: features off
+            dir: cpp-features-off
+            flags: >-
+              -DPUBNUB_ENABLE_CPP_WRAPPER=ON -DPUBNUB_BUILD_TESTS=ON
+              -DPUBNUB_ENABLE_ASAN=OFF -DPUBNUB_ENABLE_UBSAN=OFF
+              -DPUBNUB_ENABLE_PRESENCE=OFF -DPUBNUB_ENABLE_HISTORY=OFF
+              -DPUBNUB_ENABLE_MESSAGE_ACTIONS=OFF -DPUBNUB_ENABLE_SIGNAL=OFF -DPUBNUB_ENABLE_PAM=OFF
+              -DPUBNUB_ENABLE_APP_CONTEXT=OFF -DPUBNUB_ENABLE_FILES=OFF
+              -DPUBNUB_ENABLE_CHANNEL_GROUPS=OFF -DPUBNUB_ENABLE_CRYPTO=OFF
+              -DPUBNUB_ENABLE_PUSH_NOTIFICATIONS=OFF -DPUBNUB_ENABLE_TIME=OFF
+              -DPUBNUB_ENABLE_COMPRESSION=OFF
+            lifetime: ""
+            consumer: false
+          - name: ASan + UBSan (lifetime)
+            dir: cpp-asan
+            flags: "-DPUBNUB_ENABLE_CPP_WRAPPER=ON -DPUBNUB_BUILD_TESTS=ON -DPUBNUB_ENABLE_ASAN=ON -DPUBNUB_ENABLE_UBSAN=ON"
+            lifetime: "test_cpp_future_|test_cpp_listener_|test_cpp_client_|test_cpp_feature_files_lifetime_"
+            consumer: false
+          - name: TSan (lifetime)
+            dir: cpp-tsan
+            flags: "-DPUBNUB_ENABLE_CPP_WRAPPER=ON -DPUBNUB_BUILD_TESTS=ON -DPUBNUB_CFG_THREAD_SAFETY=ON -DPUBNUB_ENABLE_TSAN=ON -DPUBNUB_ENABLE_ASAN=OFF -DPUBNUB_ENABLE_UBSAN=OFF"
+            lifetime: "test_cpp_future_|test_cpp_listener_|test_cpp_client_|test_cpp_feature_files_lifetime_"
+            consumer: false
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build clang python3-yaml \
+            libcurl4-openssl-dev libssl-dev libmbedtls-dev
+
+      - name: Check CI flags against harness C++ policy
+        run: python3 tools/check-cpp-ci-flags.py
+
+      - name: Configure
+        run: |
+          cmake -B "build/${{ matrix.dir }}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_PROVIDER_TRANSPORT=curl \
+            ${{ matrix.flags }}
+
+      - name: Build
+        run: cmake --build "build/${{ matrix.dir }}"
+
+      - name: Test (cpp ctest cases)
+        env:
+          LIFETIME: ${{ matrix.lifetime }}
+        run: |
+          selection=(-R cpp --no-tests=error)
+          if [[ -n "$LIFETIME" ]]; then
+            # The next step requires and runs the lifetime subset.
+            selection=(-R cpp -E "$LIFETIME" --no-tests=ignore)
+          fi
+          ctest --test-dir "build/${{ matrix.dir }}" "${selection[@]}" --output-on-failure --timeout 300
+
+      - name: Test (lifetime cases)
+        if: ${{ matrix.lifetime != '' }}
+        run: ctest --test-dir "build/${{ matrix.dir }}" -R "${{ matrix.lifetime }}" --no-tests=error --output-on-failure --timeout 300
+
+      - name: Installed consumer (C++11/14/17, consumer and templates)
+        if: ${{ matrix.consumer }}
+        run: |
+          cmake -DPN_BUILD_DIR="$PWD/build/${{ matrix.dir }}" \
+                -DPN_SOURCE_DIR="$PWD" \
+                -DPN_WORK_DIR="$PWD/build/consumer" \
+                -DPN_INSTALL=ON \
+                -DPN_TARGETS="pn_consumer;pn_templates" \
+                -DPN_STANDARDS="11;14;17" \
+                -P tests/cpp/check_installed_consumer.cmake
+
+  cpp-windows:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.cpp == 'true' }}
+    name: "C++ wrapper / Windows MSVC / C++${{ matrix.std }}"
+    runs-on:
+      group: windows-gh
+    strategy:
+      fail-fast: false
+      matrix:
+        std: [ 14, 17 ]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Configure
+        run: |
+          cmake -B build/win-cpp `
+            -DPUBNUB_PROFILE=full `
+            -DPUBNUB_PROVIDER_TRANSPORT=socket `
+            -DPUBNUB_PROVIDER_PLATFORM=windows `
+            -DPUBNUB_SOCKET_TLS_BACKEND=openssl `
+            -DPUBNUB_BUILD_TESTS=ON `
+            -DPUBNUB_BUILD_INTEGRATION_TESTS=OFF `
+            -DPUBNUB_ENABLE_CPP_WRAPPER=ON `
+            -DCMAKE_CXX_STANDARD=${{ matrix.std }} `
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/win-cpp --config Release
+
+      - name: Run wrapper tests
+        run: ctest --test-dir build/win-cpp -C Release -R cpp --no-tests=error --output-on-failure --timeout 300
+
+  # ---------------------------------------------------------------------------------------------
+  # Validations: formatting, static analysis, C99, C++ tidy, .pubnub.yml
+  # ---------------------------------------------------------------------------------------------
+
+  pubnub-yml:
+    name: Validate .pubnub.yml
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on:
+      group: organization/Default
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v7
+      - name: Checkout deployment tools actions
+        uses: ./.github/actions/deployment-tools
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Run '.pubnub.yml' file validation
+        uses: ./.github/.release/actions/actions/validators/pubnub-yml
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - if: ${{ failure() }}
+        uses: ./.github/actions/fail-fast-cancel
+
+  pre-commit:
+    name: pre-commit (format, gitleaks, docs)
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+          fetch-depth: 0
+      - name: Checkout deployment tools actions
+        uses: ./.github/actions/deployment-tools
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install clang-format 22
+        run: bash tools/ci/apt-install.sh --llvm 22 clang-format-22
+      - name: Cache pre-commit environments
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: Install pre-commit (if missing)
+        run: command -v pre-commit >/dev/null 2>&1 || python -m pip install pre-commit==4.3.0
+      - name: Run pre-commit (same command as local; harness hooks skipped in CI)
+        env:
+          SKIP: harness-commit,harness-staged-lint
+        run: pre-commit run --all-files --show-diff-on-failure
+      - if: ${{ failure() }}
+        uses: ./.github/actions/fail-fast-cancel
+
+  compile-db:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: Compilation database (ci-lint)
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Checkout deployment tools actions
+        uses: ./.github/actions/deployment-tools
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Build compilation database
+        uses: ./.github/actions/compile-db
+      - if: ${{ failure() }}
+        uses: ./.github/actions/fail-fast-cancel
+
+  clang-tidy:
+    needs: [ changes, compile-db ]
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: clang-tidy
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Checkout deployment tools actions
+        uses: ./.github/actions/deployment-tools
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Install LLVM 22
+        run: |
+          bash tools/ci/apt-install.sh --llvm 22 clang-tidy-22 clang-22 \
+            libcurl4-openssl-dev libmbedtls-dev jq
+      - name: Print clang-tidy version
+        run: clang-tidy-22 --version
+      - name: Download compilation database
+        uses: actions/download-artifact@v4
+        with:
+          name: compile-db
+          path: build/ci-lint
+      - name: Run clang-tidy
+        run: |
+          # Production C only. Tests are excluded: cmocka macros, boundary casts and mock stubs
+          # trip checks that do not apply there.
+          jq -r '.[].file' build/ci-lint/compile_commands.json \
+            | grep -v '/_deps/' \
+            | grep -v '/tests/' \
+            | grep -E '\.(c)$' \
+            | sort -u \
+            | xargs clang-tidy-22 \
+                -p build/ci-lint \
+                --warnings-as-errors='*'
+      - if: ${{ failure() }}
+        uses: ./.github/actions/fail-fast-cancel
+
+  cppcheck:
+    needs: [ changes, compile-db ]
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: cppcheck
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Checkout deployment tools actions
+        uses: ./.github/actions/deployment-tools
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Cache cppcheck build
+        id: cppcheck-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/cppcheck-2.21.0
+          key: cppcheck-2.21.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cppcheck 2.21
+        if: steps.cppcheck-cache.outputs.cache-hit != 'true'
+        env:
+          CPPCHECK_VERSION: "2.21.0"
+        run: |
+          bash tools/ci/apt-install.sh cmake wget
+          wget -qO- "https://github.com/cppcheck-opensource/cppcheck/archive/refs/tags/${CPPCHECK_VERSION}.tar.gz" | tar xz
+          cmake -S "cppcheck-${CPPCHECK_VERSION}" -B cppcheck-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DHAVE_RULES=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_GUI=OFF
+          cmake --build cppcheck-build -j "$(nproc)"
+          cmake --install cppcheck-build --prefix "$HOME/cppcheck-${CPPCHECK_VERSION}"
+      - name: Add cppcheck to PATH
+        run: echo "$HOME/cppcheck-2.21.0/bin" >> "$GITHUB_PATH"
+      - name: Install build dependencies
+        run: bash tools/ci/apt-install.sh libcurl4-openssl-dev jq
+      - name: Download compilation database
+        uses: actions/download-artifact@v4
+        with:
+          name: compile-db
+          path: build/ci-lint
+      - name: Run cppcheck
+        run: |
+          # Style (Codacy replacement) is not enabled yet: it needs a suppression baseline first.
+          jq '[.[] | select(.file | (contains("/_deps/") or contains("/third_party/") or contains("/tests/")) | not)]' \
+            build/ci-lint/compile_commands.json > /tmp/compile_commands_filtered.json
+          FILE_COUNT=$(jq length /tmp/compile_commands_filtered.json)
+          echo "cppcheck: analyzing $FILE_COUNT source files"
+          if [ "$FILE_COUNT" -eq 0 ]; then
+            echo "::error::No source files found for cppcheck; filter may be wrong"
+            exit 1
+          fi
+          cppcheck \
+            --project=/tmp/compile_commands_filtered.json \
+            --error-exitcode=1 \
+            --enable=warning,performance,portability \
+            --suppress=missingIncludeSystem \
+            --inline-suppr
+      - if: ${{ failure() }}
+        uses: ./.github/actions/fail-fast-cancel
+
+  c99-syntax:
+    needs: [ changes, compile-db ]
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: C99 syntax (-pedantic-errors)
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Checkout deployment tools actions
+        uses: ./.github/actions/deployment-tools
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Install LLVM 22 and jq
+        run: bash tools/ci/apt-install.sh --llvm 22 clang-22 jq libcurl4-openssl-dev libmbedtls-dev
+      - name: Download compilation database
+        uses: actions/download-artifact@v4
+        with:
+          name: compile-db
+          path: build/ci-lint
+      - name: Run C99 syntax check (production C, joined -I/-D flags)
+        run: |
+          # Plain replacement for tools/c99-check.sh. Compiles each production C entry as C99 with
+          # pedantic errors, syntax only. Only joined -I/-D/-isystem forms are carried over.
+          status=0
+          while IFS= read -r entry; do
+            file=$(jq -r '.file' <<< "$entry")
+            dir=$(jq -r '.directory' <<< "$entry")
+            read -ra toks <<< "$(jq -r '.command' <<< "$entry")"
+            flags=()
+            for t in "${toks[@]}"; do
+              case "$t" in -I*|-D*|-isystem*) flags+=("$t") ;; esac
+            done
+            (cd "$dir" && clang-22 -std=c99 -pedantic-errors -fsyntax-only "${flags[@]}" "$file") || status=1
+          done < <(jq -c '.[] | select(.file | endswith(".c"))' build/ci-lint/analysis_commands.json)
+          exit "$status"
+      - if: ${{ failure() }}
+        uses: ./.github/actions/fail-fast-cancel
+
+  cpp-tidy:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.cpp == 'true' }}
+    name: "C++ wrapper / clang-tidy 22"
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Install LLVM 22 and build dependencies
+        run: |
+          bash tools/ci/apt-install.sh --llvm 22 cmake ninja-build clang-tidy-22 clang-22 clang++-22 \
+            libcurl4-openssl-dev libmbedtls-dev jq
+      - name: Configure wrapper compile database
+        run: |
+          cmake -B build/cpp-tidy -G Ninja \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_PROVIDER_TRANSPORT=curl \
+            -DPUBNUB_ENABLE_CPP_WRAPPER=ON \
+            -DPUBNUB_BUILD_TESTS=ON
+      - name: Run clang-tidy over wrapper units
+        run: |
+          # Wrapper units only; headers are analysed through the translation units that include them.
+          jq -r '.[].file' build/cpp-tidy/compile_commands.json \
+            | grep -E '/(src/cpp|tests/cpp)/' \
+            | sort -u \
+            | xargs clang-tidy-22 -p build/cpp-tidy --warnings-as-errors='*'
+
+  # ---------------------------------------------------------------------------------------------
+  # Aggregators: the two required checks. Each reads every need. A job passes if it succeeded, or
+  # if it was skipped and its own scope flag is false. Nothing else passes.
+  # ---------------------------------------------------------------------------------------------
+
+  all-tests:
+    name: Tests
+    if: ${{ always() && !github.event.pull_request.draft }}
+    needs:
+      - changes
+      - unit
+      - no-error-strings
+      - socket
+      - socket-variants
+      - custom-dependency-paths
+      - tsan
+      - windows-socket
+      - windows-curl
+      - windows-shared
+      - res-str-disabled
+      - jsmn-serialization
+      - binary-size
+      - cpp-linux
+      - cpp-windows
+    runs-on:
+      group: organization/Default
+    env:
+      NEEDS_JSON: ${{ toJSON(needs) }}
+      CODE: ${{ needs.changes.outputs.code }}
+      CPP: ${{ needs.changes.outputs.cpp }}
+    steps:
+      - name: Require every Tests job to pass or be out of scope
+        run: |
+          echo "$NEEDS_JSON" | jq -e --arg code "$CODE" --arg cpp "$CPP" '
+            {"unit": ($code == "true"), "no-error-strings": ($code == "true"),
+             "socket": ($code == "true"), "socket-variants": ($code == "true"),
+             "custom-dependency-paths": ($code == "true"), "tsan": ($code == "true"),
+             "windows-socket": ($code == "true"), "windows-curl": ($code == "true"),
+             "windows-shared": ($code == "true"),
+             "res-str-disabled": ($code == "true"), "jsmn-serialization": ($code == "true"),
+             "binary-size": ($code == "true"),
+             "cpp-linux": ($cpp == "true"), "cpp-windows": ($cpp == "true")} as $scope
+            | del(.changes) | to_entries
+            | all(.value.result == "success" or (.value.result == "skipped" and $scope[.key] == false))
+          ' > /dev/null || {
+            echo "::error::A Tests job did not succeed"
+            echo "$NEEDS_JSON" | jq -r 'del(.changes) | to_entries[] | "\(.key): \(.value.result)"'
+            exit 1
+          }
+          echo "All Tests passed (code: $CODE, cpp: $CPP)"
+
+  all-validations:
+    name: Validations
+    if: ${{ always() && !github.event.pull_request.draft }}
+    needs:
+      - changes
+      - pubnub-yml
+      - pre-commit
+      - compile-db
+      - clang-tidy
+      - cppcheck
+      - c99-syntax
+      - cpp-tidy
+    runs-on:
+      group: organization/Default
+    env:
+      NEEDS_JSON: ${{ toJSON(needs) }}
+      CODE: ${{ needs.changes.outputs.code }}
+      CPP: ${{ needs.changes.outputs.cpp }}
+    steps:
+      - name: Require every Validations job to pass or be out of scope
+        run: |
+          echo "$NEEDS_JSON" | jq -e --arg code "$CODE" --arg cpp "$CPP" '
+            {"compile-db": ($code == "true"), "clang-tidy": ($code == "true"),
+             "cppcheck": ($code == "true"), "c99-syntax": ($code == "true"),
+             "cpp-tidy": ($cpp == "true")} as $scope
+            | del(.changes) | to_entries
+            | all(.value.result == "success" or (.value.result == "skipped" and $scope[.key] == false))
+          ' > /dev/null || {
+            echo "::error::A Validations job did not succeed"
+            echo "$NEEDS_JSON" | jq -r 'del(.changes) | to_entries[] | "\(.key): \(.value.result)"'
+            exit 1
+          }
+          echo "All Validations passed (code: $CODE, cpp: $CPP)"

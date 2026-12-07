@@ -54,11 +54,11 @@ static void build_path_populates_7_segments(void** state)
 
     const char              message[] = "{\"text\":\"hello\"}";
     pn_signal_path_inputs_t inputs    = {
-           .publish_key    = "pub-c-key",
-           .subscribe_key  = "sub-c-key",
-           .channel        = "my-channel",
-           .serialized     = (const uint8_t*)message,
-           .serialized_len = sizeof(message) - 1,
+        .publish_key    = "pub-c-key",
+        .subscribe_key  = "sub-c-key",
+        .channel        = "my-channel",
+        .serialized     = (const uint8_t*)message,
+        .serialized_len = sizeof(message) - 1,
     };
 
     pn_signal_url_encoded_t encoded;
@@ -90,11 +90,11 @@ static void build_path_url_encodes_channel(void** state)
 
     const char              message[] = "{}";
     pn_signal_path_inputs_t inputs    = {
-           .publish_key    = "pub-c-key",
-           .subscribe_key  = "sub-c-key",
-           .channel        = "channel with spaces",
-           .serialized     = (const uint8_t*)message,
-           .serialized_len = sizeof(message) - 1,
+        .publish_key    = "pub-c-key",
+        .subscribe_key  = "sub-c-key",
+        .channel        = "channel with spaces",
+        .serialized     = (const uint8_t*)message,
+        .serialized_len = sizeof(message) - 1,
     };
 
     pn_signal_url_encoded_t encoded;
@@ -124,11 +124,11 @@ static void build_path_url_encodes_message(void** state)
 
     const char              message[] = "{\"key\":\"value with spaces\"}";
     pn_signal_path_inputs_t inputs    = {
-           .publish_key    = "pub-c-key",
-           .subscribe_key  = "sub-c-key",
-           .channel        = "ch",
-           .serialized     = (const uint8_t*)message,
-           .serialized_len = sizeof(message) - 1,
+        .publish_key    = "pub-c-key",
+        .subscribe_key  = "sub-c-key",
+        .channel        = "ch",
+        .serialized     = (const uint8_t*)message,
+        .serialized_len = sizeof(message) - 1,
     };
 
     pn_signal_url_encoded_t encoded;
@@ -178,11 +178,11 @@ static void build_path_rejects_null_channel(void** state)
 
     const char              message[] = "{}";
     pn_signal_path_inputs_t inputs    = {
-           .publish_key    = "pub-c-key",
-           .subscribe_key  = "sub-c-key",
-           .channel        = NULL,
-           .serialized     = (const uint8_t*)message,
-           .serialized_len = sizeof(message) - 1,
+        .publish_key    = "pub-c-key",
+        .subscribe_key  = "sub-c-key",
+        .channel        = NULL,
+        .serialized     = (const uint8_t*)message,
+        .serialized_len = sizeof(message) - 1,
     };
 
     pn_signal_url_encoded_t encoded;

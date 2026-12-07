@@ -215,7 +215,7 @@ pn_access_attach_resources_and_patterns(pubnub_serialization_provider_t* serial,
         }
     }
 
-    return PUBNUB_OK;
+    return rc;
 }
 
 /**

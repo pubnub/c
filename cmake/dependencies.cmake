@@ -3,8 +3,8 @@
 #
 # Third-party dependency resolution via FetchContent.
 #
-# Both cJSON and jsmn are fetched from their upstream GitHub repos at
-# specific pinned tags.
+# cJSON, jsmn, miniz and the optional nlohmann/json adapter dependency are
+# fetched from their upstream GitHub repos at specific pinned tags.
 
 # Keep vendored deps static even when SDK builds shared.
 set(_pn_saved_bsl ${BUILD_SHARED_LIBS})
@@ -64,6 +64,50 @@ FetchContent_Declare(
         77d0dce8627735138c51770d1799a1ef48f2117d # 3.1.2
     GIT_SHALLOW TRUE
 )
+
+# ---------------------------------------------------------------------------
+# nlohmann/json v3.12.0 (optional C++ adapter only: PUBNUB_CPP_NLOHMANN_JSON)
+# ---------------------------------------------------------------------------
+FetchContent_Declare(
+    nlohmann_json_upstream
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    # Pinned to immutable commit SHA (tags are mutable / repointable).
+    GIT_TAG
+        55f93686c01528224f448c19128836e7df245f72 # v3.12.0
+    GIT_SHALLOW TRUE
+)
+
+# ---------------------------------------------------------------------------
+# pubnub_resolve_nlohmann_json()
+#
+# Provides the nlohmann_json::nlohmann_json target. An installed package
+# (find_package CONFIG, version 3) wins; otherwise the pinned upstream source
+# is populated and only its header directory is exposed through an INTERFACE
+# target, so the upstream build, tests and install rules never run. A target
+# that already exists (a parent project's own) is reused.
+# ---------------------------------------------------------------------------
+function(pubnub_resolve_nlohmann_json)
+    if(TARGET nlohmann_json::nlohmann_json)
+        return()
+    endif()
+    find_package(nlohmann_json 3 QUIET CONFIG)
+    if(TARGET nlohmann_json::nlohmann_json)
+        message(STATUS "[PubNub] nlohmann/json: installed package ${nlohmann_json_DIR}")
+        return()
+    endif()
+    FetchContent_GetProperties(nlohmann_json_upstream)
+    if(NOT nlohmann_json_upstream_POPULATED)
+        FetchContent_Populate(nlohmann_json_upstream)
+    endif()
+    add_library(nlohmann_json::nlohmann_json INTERFACE IMPORTED GLOBAL)
+    set_target_properties(
+        nlohmann_json::nlohmann_json
+        PROPERTIES
+            INTERFACE_INCLUDE_DIRECTORIES "${nlohmann_json_upstream_SOURCE_DIR}/include"
+            INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${nlohmann_json_upstream_SOURCE_DIR}/include"
+    )
+    message(STATUS "[PubNub] nlohmann/json v3.12.0: ${nlohmann_json_upstream_SOURCE_DIR}")
+endfunction()
 
 # ---------------------------------------------------------------------------
 # pubnub_resolve_miniz()

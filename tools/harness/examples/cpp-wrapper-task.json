@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "kind": "cpp-wrapper",
+  "baseline": "HEAD",
+  "profiles": [
+    "phase"
+  ],
+  "requirements": [
+    {
+      "id": "CPP-OFF",
+      "outcome": "Disabled wrapper preserves the C-only build",
+      "evidence_required": [
+        "cpp-off-c-only"
+      ]
+    },
+    {
+      "id": "CPP-ON",
+      "outcome": "An installed C++11 consumer compiles and links",
+      "evidence_required": [
+        "cpp-installed-consumer"
+      ]
+    },
+    {
+      "id": "CPP-TEMPLATES",
+      "outcome": "Representative template operations instantiate",
+      "evidence_required": [
+        "cpp-template-instantiation"
+      ]
+    },
+    {
+      "id": "CPP-LIFETIME",
+      "outcome": "Ownership, callbacks and cancellation are tested",
+      "evidence_required": [
+        "cpp-lifetime-tests"
+      ]
+    }
+  ],
+  "decisions": {
+    "minimum_cpp_standard": "c++11"
+  },
+  "unresolved": [
+    "Inspect the ticket and legacy wrapper, then decide supported modes and semantic contracts."
+  ],
+  "review_scopes": [
+    "sdk-contract",
+    "embedded-compatibility"
+  ]
+}

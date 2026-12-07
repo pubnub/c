@@ -224,12 +224,12 @@ static void publish_without_token_on_pam_channel_returns_403(void** state)
     pubnub_context_t* unauth_ctx = pubnub_create(&cfg);
     assert_non_null(unauth_ctx);
 
-    pubnub_future_t fut         = pubnub_publish(unauth_ctx,
+    pubnub_future_t fut = pubnub_publish(unauth_ctx,
                                          &(pubnub_publish_opts_t){
-                                                     .channel = s->base->channel,
-                                                     .message = "\"unauthorized\"",
+                                             .channel = s->base->channel,
+                                             .message = "\"unauthorized\"",
                                          });
-    pubnub_res_t    st          = pubnub_await(fut);
+    pubnub_res_t    st  = pubnub_await(fut);
     int             http_status = pubnub_response_status_code(fut);
     pubnub_future_release(fut);
     pubnub_destroy(unauth_ctx);
@@ -823,8 +823,8 @@ static void grant_token_categories_coexist_with_resources_and_patterns(void** st
     pam_state_t*                        s   = *state;
     pubnub_parsed_token_t               tok = {0};
     pubnub_access_resource_permission_t ch  = {
-         .name        = s->base->channel,
-         .permissions = PUBNUB_ACCESS_READ,
+        .name        = s->base->channel,
+        .permissions = PUBNUB_ACCESS_READ,
     };
     pubnub_access_resource_permission_t pat = {
         .name        = "cat-test-.*",
@@ -857,8 +857,8 @@ static void grant_token_resources_only_omits_patterns_and_categories(void** stat
     pam_state_t*                        s   = *state;
     pubnub_parsed_token_t               tok = {0};
     pubnub_access_resource_permission_t ch  = {
-         .name        = s->base->channel,
-         .permissions = PUBNUB_ACCESS_READ,
+        .name        = s->base->channel,
+        .permissions = PUBNUB_ACCESS_READ,
     };
     pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
 

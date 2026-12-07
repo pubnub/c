@@ -38,9 +38,10 @@ set(PUBNUB_PROVIDER_PLATFORM "" CACHE STRING "Platform abstraction provider back
 set(PUBNUB_TLS_CA_CERT_FILE
     ""
     CACHE FILEPATH
-    "Path to a PEM file to embed as the TLS CA bundle (mbedTLS backend only). \
-Empty = use the platform's built-in trust source. \
-When set, overrides all platform-specific cert files and embeds only the specified certs. \
+    "Path on the BUILD machine to a PEM file to embed as the TLS CA bundle \
+(mbedTLS backend only). A relative path is resolved against the top-level source directory. \
+Empty = use the platform default (Zephyr: bundled pubnub_roots.pem). \
+When set, it replaces the platform-specific loader and embeds only the specified certs. \
 Useful for reducing binary size by providing only the CAs your endpoints use."
 )
 

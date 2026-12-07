@@ -652,9 +652,9 @@ typedef struct pubnub_log_entry_net_response {
 
 /* Overload dispatch: select 2-arg or 3-arg variant by argument count. */
 #define PUBNUB_LOG_IMPL_PICK(A1, A2, A3, N, ...) N
-#define PUBNUB_LOG_IMPL_NARG2(...)               PUBNUB_LOG_IMPL_PICK(__VA_ARGS__, 3, 2, 1)
-#define PUBNUB_LOG_IMPL_CAT2(A, B)               A##B
-#define PUBNUB_LOG_IMPL_CAT(A, B)                PUBNUB_LOG_IMPL_CAT2(A, B)
+#define PUBNUB_LOG_IMPL_NARG2(...) PUBNUB_LOG_IMPL_PICK(__VA_ARGS__, 3, 2, 1)
+#define PUBNUB_LOG_IMPL_CAT2(A, B) A##B
+#define PUBNUB_LOG_IMPL_CAT(A, B)  PUBNUB_LOG_IMPL_CAT2(A, B)
 #define PUBNUB_LOG_IMPL_DISPATCH(base, ...) \
     PUBNUB_LOG_IMPL_CAT(base, PUBNUB_LOG_IMPL_NARG2(__VA_ARGS__))(__VA_ARGS__)
 

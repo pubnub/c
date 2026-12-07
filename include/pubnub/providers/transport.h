@@ -73,6 +73,11 @@ typedef struct pubnub_transport_provider {
      * to completion. The caller must keep @p request valid until
      * completion is signalled via poll() or the request is cancelled.
      *
+     * send() only queues the request: it MUST NOT block on network I/O,
+     * DNS or a handshake (do that in poll()). The SDK calls it while it holds
+     * the context lock, both when it dispatches a request and when a
+     * multi-step operation starts its next step.
+     *
      * Middleware decorators in the chain MAY mutate the request
      * before delegating (e.g. appending query parameters). The
      * request descriptor is therefore non-const at the transport

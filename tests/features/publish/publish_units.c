@@ -92,12 +92,12 @@ static void build_path_should_populate_seven_segments_for_plain_channel(void** s
 
     const uint8_t                  serialized[] = "\"hello\"";
     const pn_publish_path_inputs_t inputs       = {
-              .publish_key     = "pub-c-key",
-              .subscribe_key   = "sub-c-key",
-              .channel         = "my-channel",
-              .serialized      = serialized,
-              .serialized_len  = sizeof(serialized) - 1,
-              .include_message = 1,
+        .publish_key     = "pub-c-key",
+        .subscribe_key   = "sub-c-key",
+        .channel         = "my-channel",
+        .serialized      = serialized,
+        .serialized_len  = sizeof(serialized) - 1,
+        .include_message = 1,
     };
     pn_publish_url_encoded_t url_encoded = {0};
 
@@ -131,15 +131,15 @@ static void build_path_should_percent_encode_channel_with_reserved_chars(void** 
 
     const uint8_t                  serialized[] = "\"x\"";
     const pn_publish_path_inputs_t inputs       = {
-              .publish_key   = "pub",
-              .subscribe_key = "sub",
+        .publish_key   = "pub",
+        .subscribe_key = "sub",
         /* Space + slash both require percent-encoding in a path
          * segment. Verifies that the feature delegates to the
          * shared pn_url_encode rather than copying bytes raw. */
-              .channel         = "chat room/topic",
-              .serialized      = serialized,
-              .serialized_len  = sizeof(serialized) - 1,
-              .include_message = 1,
+        .channel         = "chat room/topic",
+        .serialized      = serialized,
+        .serialized_len  = sizeof(serialized) - 1,
+        .include_message = 1,
     };
     pn_publish_url_encoded_t url_encoded = {0};
 

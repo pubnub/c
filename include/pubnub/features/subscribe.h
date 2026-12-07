@@ -17,6 +17,14 @@
  *      callbacks. On cooperative builds, call `pubnub_process(ctx)` in
  *      your event loop.
  *
+ * Listener callbacks run on that SDK thread (or inside the thread's
+ * @c pubnub_process call), outside SDK locks. Do not block in them and do not
+ * @c pubnub_await a pending future there (a cooperative pump or the
+ * background thread would wait for itself; @c pubnub_await refuses it with
+ * @c PUBNUB_ERR_INVALID_ARGUMENT where it can detect it). Chain follow-up
+ * requests with @c pubnub_async instead. A listener may be called with the
+ * teardown of the context in progress; do not start new work from it then.
+ *
  * ## Usage (cooperative / callback)
  *
  * @code

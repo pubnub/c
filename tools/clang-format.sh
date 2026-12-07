@@ -2,14 +2,16 @@
 # Project-pinned clang-format wrapper.
 # CI and local developers must use the SAME major version to avoid drift.
 #
-# Version contract: clang-format 19.x
-# - CI installs clang-format-19 from apt.llvm.org (see .github/workflows/format.yml)
-# - Local (macOS): brew install llvm@19
-# - Local (Linux): sudo apt install clang-format-19
+# Version contract: clang-format 22.x
+# - CI installs clang-format-22 from apt.llvm.org:
+#   bash tools/ci/apt-install.sh --llvm 22 clang-format-22 (job `pre-commit` in
+#   .github/workflows/pr-gate.yml runs the clang-format hook)
+# - Local (macOS): brew install llvm@22
+# - Local (Linux): bash tools/ci/apt-install.sh --llvm 22 clang-format-22 (apt.llvm.org)
 
 set -euo pipefail
 
-REQUIRED_MAJOR=19
+REQUIRED_MAJOR=22
 
 # Resolution order: explicit versioned binary, then generic clang-format
 if command -v clang-format-${REQUIRED_MAJOR} &>/dev/null; then
@@ -29,7 +31,7 @@ ACTUAL_VERSION=$($CF --version | grep -oE '[0-9]+' | head -1)
 if [ "$ACTUAL_VERSION" != "$REQUIRED_MAJOR" ]; then
     echo "ERROR: need clang-format ${REQUIRED_MAJOR}.x, found version ${ACTUAL_VERSION} ($CF)" >&2
     echo "  macOS: brew install llvm@${REQUIRED_MAJOR}" >&2
-    echo "  Linux: sudo apt install clang-format-${REQUIRED_MAJOR}" >&2
+    echo "  Linux: bash tools/ci/apt-install.sh --llvm ${REQUIRED_MAJOR} clang-format-${REQUIRED_MAJOR}" >&2
     exit 1
 fi
 

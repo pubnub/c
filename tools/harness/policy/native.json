@@ -1,0 +1,246 @@
+{
+  "stages": {
+    "curl-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-curl",
+        "-DPUBNUB_PROVIDER_TRANSPORT=curl",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure hosted curl transport; prepares the build tree for this selected lane."
+    },
+    "curl-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-curl",
+        "--report",
+        "{run}/curl-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=curl"
+      ],
+      "needs": [
+        "curl-build"
+      ],
+      "coverage": [],
+      "report": "{run}/curl-effective.json",
+      "description": "Assert generated cache/compiler settings for hosted curl transport before accepting its evidence."
+    },
+    "curl-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-curl",
+        "--report",
+        "{run}/curl-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "curl-effective"
+      ],
+      "coverage": [
+        "native-curl-unit-tests"
+      ],
+      "report": "{run}/curl-test.json",
+      "description": "Run registered tests for hosted curl transport."
+    },
+    "curl-tidy": {
+      "argv": [
+        "{harness}",
+        "check",
+        "tidy",
+        "--build",
+        "build/harness-curl",
+        "--report",
+        "{run}/curl-tidy.json"
+      ],
+      "needs": [
+        "curl-configure"
+      ],
+      "coverage": [
+        "affected-curl-analysis"
+      ],
+      "report": "{run}/curl-tidy.json",
+      "description": "Run clang-tidy on affected production inputs in the hosted curl transport compilation database."
+    },
+    "curl-c99": {
+      "argv": [
+        "{harness}",
+        "check",
+        "c99",
+        "--build",
+        "build/harness-curl"
+      ],
+      "needs": [
+        "curl-configure"
+      ],
+      "coverage": [
+        "curl-c99-syntax"
+      ],
+      "description": "Check C99 syntax compatibility of production C entries for hosted curl transport; no C++ coercion."
+    },
+    "socket-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-socket",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure hosted socket transport; prepares the build tree for this selected lane."
+    },
+    "socket-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-socket",
+        "--report",
+        "{run}/socket-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=socket"
+      ],
+      "needs": [
+        "socket-build"
+      ],
+      "coverage": [],
+      "report": "{run}/socket-effective.json",
+      "description": "Assert generated cache/compiler settings for hosted socket transport before accepting its evidence."
+    },
+    "socket-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-socket",
+        "--report",
+        "{run}/socket-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "socket-effective"
+      ],
+      "coverage": [
+        "native-socket-unit-tests"
+      ],
+      "report": "{run}/socket-test.json",
+      "description": "Run registered tests for hosted socket transport."
+    },
+    "socket-tidy": {
+      "argv": [
+        "{harness}",
+        "check",
+        "tidy",
+        "--build",
+        "build/harness-socket",
+        "--report",
+        "{run}/socket-tidy.json"
+      ],
+      "needs": [
+        "socket-configure"
+      ],
+      "coverage": [
+        "affected-socket-analysis"
+      ],
+      "report": "{run}/socket-tidy.json",
+      "description": "Run clang-tidy on affected production inputs in the hosted socket transport compilation database."
+    },
+    "socket-c99": {
+      "argv": [
+        "{harness}",
+        "check",
+        "c99",
+        "--build",
+        "build/harness-socket"
+      ],
+      "needs": [
+        "socket-configure"
+      ],
+      "coverage": [
+        "socket-c99-syntax"
+      ],
+      "description": "Check C99 syntax compatibility of production C entries for hosted socket transport; no C++ coercion."
+    },
+    "curl-ast": {
+      "argv": [
+        "{harness}",
+        "check",
+        "ast",
+        "--build",
+        "build/harness-curl",
+        "--report",
+        "{run}/curl-ast.json"
+      ],
+      "needs": [
+        "curl-configure"
+      ],
+      "coverage": [
+        "affected-curl-ast-rules"
+      ],
+      "report": "{run}/curl-ast.json",
+      "description": "Enforce repository AST rules on affected production inputs for hosted curl transport."
+    },
+    "socket-ast": {
+      "argv": [
+        "{harness}",
+        "check",
+        "ast",
+        "--build",
+        "build/harness-socket",
+        "--report",
+        "{run}/socket-ast.json"
+      ],
+      "needs": [
+        "socket-configure"
+      ],
+      "coverage": [
+        "affected-socket-ast-rules"
+      ],
+      "report": "{run}/socket-ast.json",
+      "description": "Enforce repository AST rules on affected production inputs for hosted socket transport."
+    },
+    "public_surface": {
+      "argv": [
+        "bash",
+        "tools/public-surface.sh",
+        "c-header-snapshot"
+      ],
+      "needs": [
+        "socket-configure"
+      ],
+      "coverage": [],
+      "description": "Fail on removed or changed public C declarations against the baseline ref in tools/public-surface.conf; additions, including members appended at the end of a struct, pass and print a stderr notice. Uses the generated config.h of the socket lane."
+    }
+  }
+}

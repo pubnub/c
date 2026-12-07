@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:timings:1",
+  "title": "Harness timings",
+  "type": "object",
+  "properties": {
+    "runs": {
+      "type": "array",
+      "description": "Recorded runs, newest first.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "Verification run identifier."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Profile the run verified."
+          },
+          "status": {
+            "type": "string",
+            "description": "Recorded verdict of the run."
+          },
+          "wall_seconds": {
+            "type": ["number", "null"],
+            "description": "Elapsed wall time, or null when the run recorded none."
+          },
+          "stage_seconds_sum": {
+            "type": "number",
+            "description": "Sum of stage durations; parallel stages overlap, so this is not elapsed time."
+          },
+          "stages": {
+            "type": "array",
+            "description": "Per-stage durations.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stage identifier."
+                },
+                "seconds": {
+                  "type": "number",
+                  "description": "Stage duration in seconds."
+                },
+                "status": {
+                  "type": "string",
+                  "description": "Final status of the stage."
+                }
+              },
+              "required": ["id", "seconds", "status"],
+              "additionalProperties": true,
+              "description": "Duration of one stage."
+            }
+          }
+        },
+        "required": ["run_id", "profile", "status", "stage_seconds_sum", "stages"],
+        "additionalProperties": true,
+        "description": "Timing of one recorded run."
+      }
+    },
+    "note": {
+      "type": "string",
+      "description": "Caveats: stage sums are not wall time and cost is not recorded."
+    }
+  },
+  "required": ["runs"],
+  "additionalProperties": true,
+  "description": "Recorded wall and stage times of past runs; not a claim of token or dollar savings."
+}

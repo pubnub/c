@@ -1,0 +1,478 @@
+{
+  "stages": {
+    "gcc-curl-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-gcc-curl",
+        "-DPUBNUB_PROVIDER_TRANSPORT=curl",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "require_env": [
+        "CC"
+      ],
+      "coverage": [],
+      "description": "Configure gcc compiler and curl transport compatibility; prepares the build tree for this selected lane."
+    },
+    "gcc-curl-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "build/harness-gcc-curl",
+        "--parallel",
+        "{jobs}"
+      ],
+      "needs": [
+        "gcc-curl-configure"
+      ],
+      "coverage": [],
+      "description": "Compile and link gcc compiler and curl transport compatibility after configuration."
+    },
+    "gcc-curl-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-gcc-curl",
+        "--report",
+        "{run}/gcc-curl-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=curl",
+        "--expect-compiler-id",
+        "GNU"
+      ],
+      "needs": [
+        "gcc-curl-build"
+      ],
+      "coverage": [],
+      "report": "{run}/gcc-curl-effective.json",
+      "description": "Assert generated cache/compiler settings for gcc compiler and curl transport compatibility before accepting its evidence."
+    },
+    "gcc-curl-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-gcc-curl",
+        "--report",
+        "{run}/gcc-curl-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "gcc-curl-effective"
+      ],
+      "coverage": [
+        "gcc-curl-unit-tests"
+      ],
+      "report": "{run}/gcc-curl-test.json",
+      "description": "Run registered tests for gcc compiler and curl transport compatibility."
+    },
+    "gcc-socket-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-gcc-socket",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "require_env": [
+        "CC"
+      ],
+      "coverage": [],
+      "description": "Configure gcc compiler and socket transport compatibility; prepares the build tree for this selected lane."
+    },
+    "gcc-socket-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "build/harness-gcc-socket",
+        "--parallel",
+        "{jobs}"
+      ],
+      "needs": [
+        "gcc-socket-configure"
+      ],
+      "coverage": [],
+      "description": "Compile and link gcc compiler and socket transport compatibility after configuration."
+    },
+    "gcc-socket-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-gcc-socket",
+        "--report",
+        "{run}/gcc-socket-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=socket",
+        "--expect-compiler-id",
+        "GNU"
+      ],
+      "needs": [
+        "gcc-socket-build"
+      ],
+      "coverage": [],
+      "report": "{run}/gcc-socket-effective.json",
+      "description": "Assert generated cache/compiler settings for gcc compiler and socket transport compatibility before accepting its evidence."
+    },
+    "gcc-socket-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-gcc-socket",
+        "--report",
+        "{run}/gcc-socket-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "gcc-socket-effective"
+      ],
+      "coverage": [
+        "gcc-socket-unit-tests"
+      ],
+      "report": "{run}/gcc-socket-test.json",
+      "description": "Run registered tests for gcc compiler and socket transport compatibility."
+    },
+    "clang-curl-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-clang-curl",
+        "-DPUBNUB_PROVIDER_TRANSPORT=curl",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DCMAKE_C_COMPILER=clang",
+        "-DCMAKE_CXX_COMPILER=clang++",
+        "-DPUBNUB_ENABLE_TSAN=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure clang compiler and curl transport compatibility; prepares the build tree for this selected lane."
+    },
+    "clang-curl-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "build/harness-clang-curl",
+        "--parallel",
+        "{jobs}"
+      ],
+      "needs": [
+        "clang-curl-configure"
+      ],
+      "coverage": [],
+      "description": "Compile and link clang compiler and curl transport compatibility after configuration."
+    },
+    "clang-curl-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-clang-curl",
+        "--report",
+        "{run}/clang-curl-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=curl",
+        "--expect-compiler-id",
+        "Clang"
+      ],
+      "needs": [
+        "clang-curl-build"
+      ],
+      "coverage": [],
+      "report": "{run}/clang-curl-effective.json",
+      "description": "Assert generated cache/compiler settings for clang compiler and curl transport compatibility before accepting its evidence."
+    },
+    "clang-curl-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-clang-curl",
+        "--report",
+        "{run}/clang-curl-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "clang-curl-effective"
+      ],
+      "coverage": [
+        "clang-curl-unit-tests"
+      ],
+      "report": "{run}/clang-curl-test.json",
+      "description": "Run registered tests for clang compiler and curl transport compatibility."
+    },
+    "clang-socket-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-clang-socket",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DCMAKE_C_COMPILER=clang",
+        "-DCMAKE_CXX_COMPILER=clang++",
+        "-DPUBNUB_ENABLE_TSAN=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure clang compiler and socket transport compatibility; prepares the build tree for this selected lane."
+    },
+    "clang-socket-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "build/harness-clang-socket",
+        "--parallel",
+        "{jobs}"
+      ],
+      "needs": [
+        "clang-socket-configure"
+      ],
+      "coverage": [],
+      "description": "Compile and link clang compiler and socket transport compatibility after configuration."
+    },
+    "clang-socket-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-clang-socket",
+        "--report",
+        "{run}/clang-socket-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=socket",
+        "--expect-compiler-id",
+        "Clang"
+      ],
+      "needs": [
+        "clang-socket-build"
+      ],
+      "coverage": [],
+      "report": "{run}/clang-socket-effective.json",
+      "description": "Assert generated cache/compiler settings for clang compiler and socket transport compatibility before accepting its evidence."
+    },
+    "clang-socket-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-clang-socket",
+        "--report",
+        "{run}/clang-socket-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "clang-socket-effective"
+      ],
+      "coverage": [
+        "clang-socket-unit-tests"
+      ],
+      "report": "{run}/clang-socket-test.json",
+      "description": "Run registered tests for clang compiler and socket transport compatibility."
+    },
+    "appleclang-curl-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-appleclang-curl",
+        "-DPUBNUB_PROVIDER_TRANSPORT=curl",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DCMAKE_C_COMPILER=/usr/bin/clang",
+        "-DCMAKE_CXX_COMPILER=/usr/bin/clang++",
+        "-DPUBNUB_ENABLE_TSAN=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure appleclang compiler and curl transport compatibility; prepares the build tree for this selected lane."
+    },
+    "appleclang-curl-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "build/harness-appleclang-curl",
+        "--parallel",
+        "{jobs}"
+      ],
+      "needs": [
+        "appleclang-curl-configure"
+      ],
+      "coverage": [],
+      "description": "Compile and link appleclang compiler and curl transport compatibility after configuration."
+    },
+    "appleclang-curl-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-appleclang-curl",
+        "--report",
+        "{run}/appleclang-curl-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=curl",
+        "--expect-compiler-id",
+        "AppleClang"
+      ],
+      "needs": [
+        "appleclang-curl-build"
+      ],
+      "coverage": [],
+      "report": "{run}/appleclang-curl-effective.json",
+      "description": "Assert generated cache/compiler settings for appleclang compiler and curl transport compatibility before accepting its evidence."
+    },
+    "appleclang-curl-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-appleclang-curl",
+        "--report",
+        "{run}/appleclang-curl-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "appleclang-curl-effective"
+      ],
+      "coverage": [
+        "appleclang-curl-unit-tests"
+      ],
+      "report": "{run}/appleclang-curl-test.json",
+      "description": "Run registered tests for appleclang compiler and curl transport compatibility."
+    },
+    "appleclang-socket-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-appleclang-socket",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DCMAKE_C_COMPILER=/usr/bin/clang",
+        "-DCMAKE_CXX_COMPILER=/usr/bin/clang++",
+        "-DPUBNUB_ENABLE_TSAN=OFF"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure appleclang compiler and socket transport compatibility; prepares the build tree for this selected lane."
+    },
+    "appleclang-socket-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "build/harness-appleclang-socket",
+        "--parallel",
+        "{jobs}"
+      ],
+      "needs": [
+        "appleclang-socket-configure"
+      ],
+      "coverage": [],
+      "description": "Compile and link appleclang compiler and socket transport compatibility after configuration."
+    },
+    "appleclang-socket-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-appleclang-socket",
+        "--report",
+        "{run}/appleclang-socket-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_TRANSPORT=socket",
+        "--expect-compiler-id",
+        "AppleClang"
+      ],
+      "needs": [
+        "appleclang-socket-build"
+      ],
+      "coverage": [],
+      "report": "{run}/appleclang-socket-effective.json",
+      "description": "Assert generated cache/compiler settings for appleclang compiler and socket transport compatibility before accepting its evidence."
+    },
+    "appleclang-socket-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-appleclang-socket",
+        "--report",
+        "{run}/appleclang-socket-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "appleclang-socket-effective"
+      ],
+      "coverage": [
+        "appleclang-socket-unit-tests"
+      ],
+      "report": "{run}/appleclang-socket-test.json",
+      "description": "Run registered tests for appleclang compiler and socket transport compatibility."
+    }
+  }
+}
