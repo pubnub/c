@@ -86,7 +86,9 @@ fn summary(command: &str) -> &'static str {
         "review-status" => "Check profile review freshness",
         "progress" => "Inspect or block on one named verification run",
         "job" => "List task-verification jobs; inspect, wait for or cancel a named one",
-        "timings" => "Summarize recorded stage and run timings",
+        "timings" => {
+            "Summarize recorded stage and run timings; --steps lists the largest gaps between timestamped stage log lines (a gap is the time between a line and the next one; a long gap usually means the process was working silently: download, compile, link; it does not mean the line was slow)"
+        }
         "usage-report" => "Deduplicate observed transcript usage; not authoritative billing",
         "activity" => "Inspect operation receipts of this checkout and the shared store; not authenticated identity",
         "checkpoint" => "Snapshot working-tree contents without staging the user's index",
@@ -253,6 +255,7 @@ fn fields(command: &str) -> Option<Value> {
         "timings" => &[
             ("runs", "array<object>", "Newest first: run_id, profile, status, wall_seconds, stage_seconds_sum, stages"),
             ("runs[].wall_seconds", "number|null", "Elapsed time; stage_seconds_sum is not elapsed time"),
+            ("steps", "object", "With --steps --json: run_id, top, stages[] of stage, timestamps, first, last, span_seconds, gaps[] of gap_seconds, stage, stream, after"),
         ],
         "activity" => &[
             ("events", "array<object>", "Receipts oldest first: store, time_unix_ms, pid, operation, status"),
@@ -486,6 +489,12 @@ fn value_type(name: &str, command: &str) -> Value {
         }
         "--timeout" | "--offset" | "--limit" => {
             json!({"type":"integer","note":"Bounds/defaults are operation-specific; inspect runtime errors."})
+        }
+        "--top" => {
+            json!({"type":"integer","minimum":1,"maximum":200,"default":10,"note":"Largest gaps per stage; requires --steps."})
+        }
+        "--run" if command == "timings" => {
+            json!({"type":"string","note":"Run ID for --steps; default is the latest finished run."})
         }
         "--tests" => json!({"type":"regex","note":"Focused feedback is not final evidence."}),
         "--profile" => json!({"type":"string","choices_argv":["plan","--all","--summary"]}),

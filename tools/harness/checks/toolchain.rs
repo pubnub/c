@@ -10,7 +10,7 @@ use regex::Regex;
 use std::{
     collections::BTreeMap,
     io::{BufRead, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
 };
 
@@ -350,31 +350,19 @@ fn print_optional(os: Os) {
     }
 }
 
-/// Default shared FetchContent cache for `os` (`std::env::consts::OS`); None without a home.
-fn cache_default(os: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let get = |key: &str| env(key).filter(|v| !v.is_empty());
-    let base = match os {
-        "macos" => PathBuf::from(get("HOME")?).join("Library").join("Caches"),
-        "windows" => PathBuf::from(get("LOCALAPPDATA")?),
-        _ => match get("XDG_CACHE_HOME") {
-            Some(dir) => PathBuf::from(dir),
-            None => PathBuf::from(get("HOME")?).join(".cache"),
-        },
-    };
-    Some(base.join("pubnub-sdk-c").join("fetchcontent"))
-}
-
 /// Variables and directories for configure stages. A variable the caller already set, even to an
 /// empty value, is never replaced; an empty `PUBNUB_FETCHCONTENT_CACHE` disables the shared cache.
+/// The cache lives in the harness shared directory, so every worktree of the repository uses it.
 fn configure_with(
-    os: &str,
+    root: Option<&Path>,
     env: &dyn Fn(&str) -> Option<String>,
     ccache: bool,
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let mut variables = BTreeMap::new();
     let mut directories = vec![];
     if env("PUBNUB_FETCHCONTENT_CACHE").is_none() {
-        if let Some(dir) = cache_default(os, env) {
+        if let Some(root) = root {
+            let dir = harness_core::operations::shared_dir(root).join("fetchcontent");
             let dir = dir.to_string_lossy().into_owned();
             variables.insert("PUBNUB_FETCHCONTENT_CACHE".to_string(), dir.clone());
             directories.push(dir);
@@ -386,9 +374,11 @@ fn configure_with(
     (variables, directories)
 }
 
-/// Configure-stage variables and directories for this host (see `configure_with`).
+/// Configure-stage variables and directories for this host (see `configure_with`). The checks
+/// binary runs with the repository root as its working directory.
 pub fn configure_environment() -> (BTreeMap<String, String>, Vec<String>) {
-    configure_with(std::env::consts::OS, &host_env, tool_exists("ccache"))
+    let root = std::env::current_dir().ok();
+    configure_with(root.as_deref(), &host_env, tool_exists("ccache"))
 }
 
 /// One variable of the harness process environment; None when unset.

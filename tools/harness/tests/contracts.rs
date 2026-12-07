@@ -6665,12 +6665,7 @@ fn run_configure_stage(with_ccache: bool, vars: &[(&str, &str)]) -> (Repo, Strin
 #[test]
 fn configure_stage_gets_default_fetchcontent_cache_env() {
     let (r, log) = run_configure_stage(false, &[]);
-    let home = r.root().join("home");
-    let cache = if cfg!(target_os = "macos") {
-        home.join("Library/Caches/pubnub-sdk-c/fetchcontent")
-    } else {
-        home.join(".cache/pubnub-sdk-c/fetchcontent")
-    };
+    let cache = r.root().join(".git/harness-shared/fetchcontent");
     let reported = format!("PUBNUB_FETCHCONTENT_CACHE={}", cache.display());
     assert!(log_reports(&log, &reported), "{log}");
     let announced = format!("harness: configure environment {reported}");
@@ -7192,6 +7187,101 @@ fn task_reuse_requires_fresh_records_and_reports_measured_times() {
     assert!(times["runs"][0]["stage_seconds_sum"].is_number());
     fs::write(r.root().join("new.c"), "int changed;\n").unwrap();
     assert!(!r.call(&["task-verify", "--reuse-fresh"]).status.success());
+}
+
+/// Run the fixture profile, then replace the `test` stage logs with invented content so the
+/// gaps are known. Returns the repository and the run ID.
+fn steps_repo(stdout: &str, stderr: &str) -> (Repo, String) {
+    let r = Repo::new();
+    let (_, value) = r.verify();
+    let stage = stages(&value, "test");
+    fs::write(stage["stdout"].as_str().unwrap(), stdout).unwrap();
+    if let Some(path) = stage["stderr"].as_str().filter(|p| !p.is_empty()) {
+        fs::write(path, stderr).unwrap();
+    }
+    let id = value["run_id"].as_str().unwrap().to_string();
+    (r, id)
+}
+
+const STEPS_LOG: &str = "header without stamp\n\
+2026-01-01T00:00:00.000Z\tconfigure start\n\
+2026-01-01T00:00:01.500Z\tdownloading deps\n\
+2026-01-01T00:00:31.600Z\tcompiling core\n\
+2026-01-01T00:00:32.000Z\tdone\n";
+
+#[test]
+fn timings_steps_reports_largest_gap_with_opening_line() {
+    let (r, id) = steps_repo(STEPS_LOG, "");
+    let out = r.call(&[
+        "timings",
+        "--steps",
+        "--run",
+        id.as_str(),
+        "--stage",
+        "test",
+        "--top",
+        "1",
+    ]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("stage test: span 32.0 s"), "{text}");
+    let gap_line = "  30.1 s  stdout  after: downloading deps";
+    assert!(text.contains(gap_line), "{text}");
+    assert!(!text.contains("1.5 s"), "{text}");
+    let latest = r.call(&["timings", "--steps", "--stage", "test"]);
+    let latest_text = String::from_utf8(latest.stdout).unwrap();
+    assert!(latest_text.contains(gap_line), "{latest_text}");
+}
+
+#[test]
+fn timings_steps_reports_missing_timestamps_per_stage() {
+    let (r, id) = steps_repo("old style line\nanother line\n", "old error line\n");
+    let out = r.call(&[
+        "timings",
+        "--steps",
+        "--run",
+        id.as_str(),
+        "--stage",
+        "test",
+    ]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let expected = "stage test: no timestamps (run predates per-step logs)";
+    assert!(text.contains(expected), "{text}");
+}
+
+#[test]
+fn timings_steps_json_matches_text() {
+    let (r, id) = steps_repo(STEPS_LOG, "");
+    let args = [
+        "timings",
+        "--steps",
+        "--run",
+        id.as_str(),
+        "--stage",
+        "test",
+    ];
+    let text = String::from_utf8(r.call(&args).stdout).unwrap();
+    let json = json_out(&r.call(&[args.as_slice(), &["--json"]].concat()));
+    assert!(json["runs"].is_array());
+    let stage = &json["steps"]["stages"][0];
+    assert_eq!(json["steps"]["run_id"], id.as_str());
+    assert_eq!(json["steps"]["top"], 10);
+    assert_eq!(stage["stage"], "test");
+    assert_eq!(stage["span_seconds"], 32.0);
+    assert!(text.contains("stage test: span 32.0 s"), "{text}");
+    let gaps = stage["gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 3);
+    assert_eq!(gaps[0]["after"], "downloading deps");
+    for gap in gaps {
+        let line = format!(
+            "  {:.1} s  {}  after: {}",
+            gap["gap_seconds"].as_f64().unwrap(),
+            gap["stream"].as_str().unwrap(),
+            gap["after"].as_str().unwrap()
+        );
+        assert!(text.contains(&line), "{line} not in {text}");
+    }
 }
 
 #[cfg(unix)]

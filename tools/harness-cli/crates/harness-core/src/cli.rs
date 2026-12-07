@@ -67,7 +67,7 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "task-brief" => &["--split"],
         "iterate" => &["--profile", "--target", "--tests", "--jobs"],
         "job" => &["--timeout", "--limit"],
-        "timings" => &["--limit"],
+        "timings" => &["--limit", "--run", "--stage", "--top"],
         "usage-report" => &["--input"],
         "task-review" => &["--scope", "--status", "--findings", "--reviewer-report"],
         "progress" => &["--timeout"],
@@ -104,6 +104,7 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "task-brief" => &["--patch", "--json"],
         "task-history" => &["--apply", "--json"],
         "version" | "iterate" | "run" | "check" | "adapter" | "hook" => &["--json"],
+        "timings" => &["--steps", "--json"],
         c if JSON_DEFAULT_COMMANDS.contains(&c) => &["--json"],
         _ => &[],
     };
@@ -297,7 +298,8 @@ pub fn main_inner() -> Result<i32> {
     }
 
     validate_options(command, args.get(pos + 1..).unwrap_or(&[]))?;
-    if JSON_DEFAULT_COMMANDS.contains(&command) {
+    // `timings --steps` prints text unless `--json` is present, so that command keeps the flag.
+    if JSON_DEFAULT_COMMANDS.contains(&command) && command != "timings" {
         strip_json(&mut args, pos + 1);
     }
     if matches!(command, "version" | "--version") {

@@ -355,6 +355,187 @@ pub fn inspect(root: &Path, args: &[String]) -> Result<i32> {
 }
 /// Report recorded stage seconds, separately from wall time (parallel stage times cannot be added).
 pub fn timings(root: &Path, args: &[String]) -> Result<i32> {
+    if !args.iter().any(|a| a == "--steps") {
+        for name in ["--run", "--stage", "--top"] {
+            if args.iter().any(|a| a == name) {
+                return Err(format!("{name} requires --steps").into());
+            }
+        }
+        println!("{}", timing_payload(root, args)?);
+        return Ok(0);
+    }
+    let steps = timing_steps(root, args)?;
+    if !args.iter().any(|a| a == "--json") {
+        print_steps(&steps);
+        return Ok(0);
+    }
+    let mut payload = timing_payload(root, args)?;
+    payload["steps"] = steps;
+    println!("{payload}");
+    Ok(0)
+}
+/// Parse the `YYYY-MM-DDTHH:MM:SS.mmmZ<TAB>` prefix of a stage log line into epoch milliseconds
+/// and the text after the prefix. Returns None for a line without that prefix.
+fn parse_stamp(line: &str) -> Option<(i64, &str)> {
+    let b = line.as_bytes();
+    if b.len() < 25 {
+        return None;
+    }
+    let shape = b"0000-00-00T00:00:00.000Z\t";
+    for (i, want) in shape.iter().enumerate() {
+        let ok = *want == b[i] || (*want == b'0' && b[i].is_ascii_digit());
+        if !ok {
+            return None;
+        }
+    }
+    let n = |a: usize, z: usize| line[a..z].parse::<i64>().unwrap_or(0);
+    let (month, day) = (n(5, 7), n(8, 10));
+    let y = n(0, 4) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + n(11, 13) * 3600 + n(14, 16) * 60 + n(17, 19);
+    Some((secs * 1000 + n(20, 23), &line[25..]))
+}
+/// Round milliseconds to seconds with one decimal.
+fn tenths(ms: i64) -> f64 {
+    (ms as f64 / 100.0).round() / 10.0
+}
+/// Largest gaps between timestamped lines of one stage, with the stage's first and last stamps.
+fn stage_steps(stage: &StageResult, top: usize) -> Value {
+    let mut gaps: Vec<(i64, &str, String)> = vec![];
+    let mut first: Option<(i64, String)> = None;
+    let mut last: Option<(i64, String)> = None;
+    for (stream, path) in [("stdout", &stage.stdout), ("stderr", &stage.stderr)] {
+        if path.is_empty() {
+            continue;
+        }
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let mut previous: Option<(i64, &str)> = None;
+        for line in text.lines() {
+            let Some((ms, rest)) = parse_stamp(line) else {
+                continue;
+            };
+            if let Some((before, opened)) = previous {
+                gaps.push((ms - before, stream, opened.chars().take(100).collect()));
+            }
+            if first.as_ref().is_none_or(|f| ms < f.0) {
+                first = Some((ms, line[..24].to_string()));
+            }
+            if last.as_ref().is_none_or(|l| ms >= l.0) {
+                last = Some((ms, line[..24].to_string()));
+            }
+            previous = Some((ms, rest));
+        }
+    }
+    let (Some(first), Some(last)) = (first, last) else {
+        return json!({
+            "stage":stage.id,
+            "timestamps":false,
+            "first":null,
+            "last":null,
+            "span_seconds":null,
+            "gaps":[]
+        });
+    };
+    gaps.sort_by_key(|gap| std::cmp::Reverse(gap.0));
+    let rows = gaps
+        .iter()
+        .take(top)
+        .map(|(ms, stream, after)| {
+            json!({
+                "gap_seconds":tenths(*ms),
+                "stage":stage.id,
+                "stream":stream,
+                "after":after
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "stage":stage.id,
+        "timestamps":true,
+        "first":first.1,
+        "last":last.1,
+        "span_seconds":tenths(last.0 - first.0),
+        "gaps":rows
+    })
+}
+/// Per-step view of one run: stage log gaps, from the explicit run or the latest finished one.
+fn timing_steps(root: &Path, args: &[String]) -> Result<Value> {
+    let top = cli::value(args, "--top")
+        .unwrap_or_else(|| "10".into())
+        .parse::<usize>()?
+        .clamp(1, 200);
+    let runs = crate::state::directory(root).join("runs");
+    let record = match cli::value(args, "--run") {
+        Some(id) => {
+            if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err("invalid run id".into());
+            }
+            let bytes = fs::read(runs.join(&id).join("verify.json"))?;
+            serde_json::from_slice::<Record>(&bytes)?
+        }
+        None => {
+            let mut paths = fs::read_dir(&runs)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .collect::<Vec<_>>();
+            paths.sort();
+            paths.reverse();
+            let mut found = None;
+            for path in paths {
+                let Ok(bytes) = fs::read(path.join("verify.json")) else {
+                    continue;
+                };
+                if let Ok(record) = serde_json::from_slice::<Record>(&bytes) {
+                    found = Some(record);
+                    break;
+                }
+            }
+            found.ok_or("no finished run recorded")?
+        }
+    };
+    let wanted = cli::value(args, "--stage");
+    let stages = record
+        .stages
+        .iter()
+        .filter(|s| wanted.as_ref().is_none_or(|id| id == &s.id))
+        .map(|s| stage_steps(s, top))
+        .collect::<Vec<_>>();
+    if wanted.is_some() && stages.is_empty() {
+        return Err("unknown stage for run".into());
+    }
+    Ok(json!({"run_id":record.run_id,"top":top,"stages":stages}))
+}
+/// Print the `steps` data as plain text, one block per stage.
+fn print_steps(steps: &Value) {
+    println!("run {}", steps["run_id"].as_str().unwrap_or(""));
+    for stage in steps["stages"].as_array().into_iter().flatten() {
+        let id = stage["stage"].as_str().unwrap_or("");
+        if stage["timestamps"] != true {
+            println!("stage {id}: no timestamps (run predates per-step logs)");
+            continue;
+        }
+        let span = stage["span_seconds"].as_f64().unwrap_or(0.0);
+        println!("stage {id}: span {span:.1} s");
+        println!(
+            "  window {} .. {}",
+            stage["first"].as_str().unwrap_or(""),
+            stage["last"].as_str().unwrap_or("")
+        );
+        for gap in stage["gaps"].as_array().into_iter().flatten() {
+            println!(
+                "  {:.1} s  {}  after: {}",
+                gap["gap_seconds"].as_f64().unwrap_or(0.0),
+                gap["stream"].as_str().unwrap_or(""),
+                gap["after"].as_str().unwrap_or("")
+            );
+        }
+    }
+}
+/// The recorded run and stage seconds, newest run first.
+fn timing_payload(root: &Path, args: &[String]) -> Result<Value> {
     let limit = cli::value(args, "--limit")
         .unwrap_or_else(|| "20".into())
         .parse::<usize>()?
@@ -377,11 +558,10 @@ pub fn timings(root: &Path, args: &[String]) -> Result<i32> {
             break;
         }
     }
-    println!(
-        "{}",
-        json!({"runs":rows,"note":"Stage sums are not elapsed wall time. Cold/warm state, CPU/memory and provider cost are not recorded here."})
-    );
-    Ok(0)
+    Ok(json!({
+        "runs": rows,
+        "note": "Stage sums are not elapsed wall time. Cold/warm state, CPU/memory and provider cost are not recorded here."
+    }))
 }
 
 /// Test-only hook between a job snapshot read and the liveness probe, so a test can make the

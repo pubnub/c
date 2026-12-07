@@ -60,6 +60,82 @@
         "description": "Timing of one recorded run."
       }
     },
+    "steps": {
+      "type": "object",
+      "description": "Present with --steps --json: gaps between timestamped stage log lines.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "description": "Run the steps were read from."
+        },
+        "top": {
+          "type": "integer",
+          "description": "Largest gaps kept per stage."
+        },
+        "stages": {
+          "type": "array",
+          "description": "One entry per selected stage.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "stage": {
+                "type": "string",
+                "description": "Stage identifier."
+              },
+              "timestamps": {
+                "type": "boolean",
+                "description": "False when the stage logs carry no timestamps (run predates per-step logs)."
+              },
+              "first": {
+                "type": ["string", "null"],
+                "description": "Earliest log timestamp of the stage."
+              },
+              "last": {
+                "type": ["string", "null"],
+                "description": "Latest log timestamp of the stage."
+              },
+              "span_seconds": {
+                "type": ["number", "null"],
+                "description": "Last minus first timestamp, one decimal."
+              },
+              "gaps": {
+                "type": "array",
+                "description": "Largest gaps first.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "gap_seconds": {
+                      "type": "number",
+                      "description": "Time from the opening line to the next timestamped line, one decimal."
+                    },
+                    "stage": {
+                      "type": "string",
+                      "description": "Stage identifier."
+                    },
+                    "stream": {
+                      "type": "string",
+                      "description": "stdout or stderr."
+                    },
+                    "after": {
+                      "type": "string",
+                      "description": "Text of the line that opened the gap, without timestamp, at most 100 characters."
+                    }
+                  },
+                  "required": ["gap_seconds", "stage", "stream", "after"],
+                  "additionalProperties": true,
+                  "description": "One gap between two timestamped lines."
+                }
+              }
+            },
+            "required": ["stage", "timestamps", "first", "last", "span_seconds", "gaps"],
+            "additionalProperties": true,
+            "description": "Gaps of one stage."
+          }
+        }
+      },
+      "required": ["run_id", "top", "stages"],
+      "additionalProperties": true
+    },
     "note": {
       "type": "string",
       "description": "Caveats: stage sums are not wall time and cost is not recorded."

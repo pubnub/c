@@ -32,6 +32,11 @@ Workflow:
   job status|wait|cancel JOB_ID [--timeout SECONDS] [--json]
     Named task-job lifecycle; a wait timeout does not stop the worker.
   timings [--limit N] [--json]   Recorded wall/stage times; stage sums are not elapsed wall time.
+                                 With --steps [--run RUN] [--stage ID] [--top N]: largest gaps
+                                 between timestamped log lines per stage.
+    Largest gaps between timestamped stage log lines (default top 10; text unless --json). A gap
+    is the time from a line to the next one; a long gap usually means silent work (download,
+    compile, link), not a slow line.
   usage-report --input FILE [--input FILE ...] [--json]
     Deduplicated observed message usage, not billing.
   progress [--wait] [--timeout SECONDS] [--json] [RUN]
