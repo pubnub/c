@@ -6550,6 +6550,39 @@ fn doctor_fix_prints_list_and_refuses_non_interactive_without_yes() {
 
 #[cfg(unix)]
 #[test]
+fn doctor_tools_prints_optional_tool_notes_without_changing_the_verdict() {
+    let r = Repo::new();
+    let (path, log) = fix_env(&r, 0);
+    // The isolated PATH has no ccache, so its note is deterministic.
+    let out = fix_call(&r, "macos", &path, &["doctor", "--tools"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("ccache: not found (optional). Compiler cache; not used. Install to speed up rebuilds: brew install ccache"),
+        "{text}"
+    );
+    // cmocka may be installed on the host (header probe): either form is valid.
+    assert!(
+        text.contains("cmocka: not found (optional). Tests fetch cmocka 2.0.2 with FetchContent. Install to skip the download: brew install cmocka")
+            || text.contains("ok     : cmocka "),
+        "{text}"
+    );
+    // Required tools are still missing, so the verdict stays 2 and nothing is installed.
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(!text.contains("tools: all present"), "{text}");
+    assert!(!log.exists());
+    // Linux with apt-get on PATH uses the apt line.
+    let out = fix_call(&r, "linux", &path, &["doctor", "--tools"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("Install to speed up rebuilds: sudo apt-get install ccache")
+            || text.contains("see the package manager documentation for cmocka and ccache"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn doctor_fix_yes_runs_allowlisted_commands_and_reports_status() {
     let r = Repo::new();
     let (path, log) = fix_env(&r, 0);

@@ -281,6 +281,74 @@ fn manual_notes(root: &Path, os: Os, missing: &[&ToolStatus]) -> Vec<String> {
     notes
 }
 
+/// Version of cmocka from pkg-config, or "found" when only a header is present; None when absent.
+fn cmocka_version() -> Option<String> {
+    if let Ok(out) = Command::new("pkg-config")
+        .args(["--modversion", "cmocka"])
+        .output()
+    {
+        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !v.is_empty() {
+            return Some(v);
+        }
+    }
+    [
+        "/usr/include",
+        "/usr/local/include",
+        "/opt/homebrew/include",
+    ]
+    .iter()
+    .any(|d| Path::new(d).join("cmocka.h").is_file())
+    .then(|| "found".into())
+}
+
+/// Version of ccache from `ccache --version`; None when absent.
+fn ccache_version() -> Option<String> {
+    let out = Command::new("ccache").arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next()?;
+    Some(
+        first
+            .split_whitespace()
+            .nth(2)
+            .unwrap_or("found")
+            .to_string(),
+    )
+}
+
+/// Install line for an optional package on the host; package names on Windows are unverified.
+fn optional_install_line(os: Os, brew_pkg: &str, apt_pkg: &str, choco_pkg: &str) -> String {
+    let name = std::env::var("HARNESS_FIX_OS").unwrap_or_else(|_| std::env::consts::OS.into());
+    match os {
+        Os::Macos => format!("brew install {brew_pkg}"),
+        Os::Linux if tool_exists("apt-get") => format!("sudo apt-get install {apt_pkg}"),
+        Os::Other if name == "windows" => {
+            format!(
+                "choco install {choco_pkg} (suggestion; package name not verified on this host)"
+            )
+        }
+        _ => "see the package manager documentation for cmocka and ccache".into(),
+    }
+}
+
+/// Optional tools: reported as `ok` or a note, never part of the verdict, never installed.
+fn print_optional(os: Os) {
+    match cmocka_version() {
+        Some(v) => println!("ok     : cmocka {v}"),
+        None => println!(
+            "  note: cmocka: not found (optional). Tests fetch cmocka 2.0.2 with FetchContent. Install to skip the download: {}",
+            optional_install_line(os, "cmocka", "libcmocka-dev", "cmocka")
+        ),
+    }
+    match ccache_version() {
+        Some(v) => println!("ok     : ccache {v}"),
+        None => println!(
+            "  note: ccache: not found (optional). Compiler cache; not used. Install to speed up rebuilds: {}",
+            optional_install_line(os, "ccache", "ccache", "ccache")
+        ),
+    }
+}
+
 /// Read-only structured readiness and proposed installation argv; never installs tools.
 pub fn inspect_json(root: &Path) -> serde_json::Value {
     let os = detect_os();
@@ -347,6 +415,7 @@ fn run_with(root: &Path, o: &Options, interactive: bool, input: &mut dyn BufRead
             t.detail
         );
     }
+    print_optional(os);
     let missing: Vec<&ToolStatus> = all.iter().filter(|t| !t.ok).collect();
     if missing.is_empty() {
         println!("tools: all present");

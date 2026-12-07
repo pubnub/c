@@ -5,12 +5,22 @@
 #
 # cJSON, jsmn, miniz and the optional nlohmann/json adapter dependency are
 # fetched from their upstream GitHub repos at specific pinned tags.
+#
+# PUBNUB_FETCHCONTENT_CACHE (environment variable, opt-in): when set and
+# non-empty, it becomes FETCHCONTENT_BASE_DIR so several build trees share one
+# set of fetched sources (cJSON, jsmn, miniz, nlohmann/json, mbedTLS and the
+# test-only cmocka). An explicit FETCHCONTENT_BASE_DIR from the user wins.
+# When the variable is unset, nothing changes.
 
 # Keep vendored deps static even when SDK builds shared.
 set(_pn_saved_bsl ${BUILD_SHARED_LIBS})
 set(BUILD_SHARED_LIBS OFF)
 
 include(FetchContent)
+
+if(NOT "$ENV{PUBNUB_FETCHCONTENT_CACHE}" STREQUAL "" AND NOT DEFINED FETCHCONTENT_BASE_DIR)
+    set(FETCHCONTENT_BASE_DIR "$ENV{PUBNUB_FETCHCONTENT_CACHE}")
+endif()
 
 set(PUBNUB_OPENSSL_LIB_DIR
     ""
