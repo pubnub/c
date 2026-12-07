@@ -20,10 +20,10 @@ use std::{
 /// Sidecar file name inside the task directory.
 const SIDECAR: &str = "changes.json";
 
-/// Task directory for patch files: the directory of `task.json` when it is `.harness/tasks/ID`,
+/// Task directory for patch files: the directory of `task.json` when it is `<drafts root>/ID`,
 /// otherwise a stable directory derived from the task hash.
 pub(super) fn task_dir(root: &Path, input: &str, task_hash: &str) -> PathBuf {
-    let tasks = root.join(".harness/tasks");
+    let tasks = super::documents::drafts_root(root);
     let tasks = fs::canonicalize(&tasks).unwrap_or(tasks);
     let input = fs::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input));
     match input.parent() {

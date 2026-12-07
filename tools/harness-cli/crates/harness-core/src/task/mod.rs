@@ -10,6 +10,7 @@ mod contract;
 mod documents;
 mod history;
 mod init;
+mod migrate;
 mod patch;
 mod plan;
 mod proof;
@@ -20,6 +21,7 @@ use crate::{
     blocked::Blocked, cli::value, evidence::write_json, model::Config, operations, Result,
 };
 pub use completion::evaluate;
+pub(crate) use documents::drafts_root;
 pub(crate) use history::list as history;
 use serde_json::{json, Value};
 use std::{
@@ -135,7 +137,8 @@ pub fn dispatch(root: &Path, c: &Config, command: &str, args: &[String]) -> Resu
 pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Result<i32> {
     match command {
         "task-init" => init::init(root, c, args),
-        "task-approve" => approve::run(root, args),
+        "task-approve" => approve::run(root, c, args),
+        "task-migrate-drafts" => migrate::run(root, args),
         "task-archive" => history::archive(root, c, args),
         "task-verify" => init::verify_all(root, c, args),
         "task-brief" => review::brief(root, c, args),

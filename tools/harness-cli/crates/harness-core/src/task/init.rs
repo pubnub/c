@@ -6,14 +6,15 @@
 
 use super::{
     assessment::assess,
-    contract::{read, Contract, Requirement, SCHEMA_VERSION},
+    contract::{current_blob, read, Contract, Requirement, SCHEMA_VERSION},
+    documents::{drafts_root, legacy_gaps},
     plan::build as plan,
     review::active,
 };
 use crate::{
     blocked::Blocked,
     cli::value,
-    evidence::{fresh_record, write_json},
+    evidence::{base_commit, changed, fresh_record, write_json},
     model::Config,
     verification::{new_run_id, verify, VerifyOptions},
     Result,
@@ -21,10 +22,90 @@ use crate::{
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
-/// Create `.harness/tasks/ID/task.json` for a registered task kind; never overwrite.
+/// Decide what to do with changes already in the working tree when a task begins.
 ///
-/// `args`: `--kind KIND [--id ID] [--baseline REF]`. Fixed decisions are prefilled; required
-/// decision keys are empty strings and the requirement is a placeholder, all reported as gaps.
+/// Returns the files to carry out of scope (path to blob hash); empty for a clean tree and for
+/// `--preexisting adopt`, where the changes become the task's own and stay scope-checked. A dirty
+/// tree without a choice is refused with reason `dirty_tree` and the argv that adopts it. `carry`
+/// needs the HEAD baseline and prints a warning that names the carried files.
+fn preexisting_files(
+    root: &Path,
+    kind: &str,
+    id: &str,
+    baseline: &str,
+    args: &[String],
+) -> Result<BTreeMap<String, String>> {
+    let choice = value(args, "--preexisting");
+    if let Some(other) = choice
+        .as_deref()
+        .filter(|choice| !matches!(*choice, "adopt" | "carry"))
+    {
+        return Err(format!("--preexisting must be adopt or carry, not {other}").into());
+    }
+    let files = changed(root, Some(baseline), false)?;
+    if files.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    match choice.as_deref() {
+        None => Err(Blocked::new(
+            "dirty_tree",
+            format!(
+                "the working tree has changes outside .harness/ that the task does not own: {}; \
+                 pass --preexisting adopt to make them task changes, or --preexisting carry to \
+                 keep them out of scope",
+                files.join(", ")
+            ),
+        )
+        .detail("files", files)
+        .next([
+            "task-init",
+            "--kind",
+            kind,
+            "--id",
+            id,
+            "--preexisting",
+            "adopt",
+        ])
+        .into()),
+        Some("adopt") => Ok(BTreeMap::new()),
+        _ => {
+            if base_commit(root, None)? != baseline {
+                return Err(
+                    "--preexisting carry requires the HEAD baseline; omit --baseline".into(),
+                );
+            }
+            let carried: BTreeMap<String, String> = files
+                .iter()
+                .map(|path| (path.clone(), current_blob(root, path)))
+                .collect();
+            warn_carried(&files);
+            Ok(carried)
+        }
+    }
+}
+
+/// Print the carry warning to stderr; bold yellow only on a terminal when `NO_COLOR` is unset.
+fn warn_carried(files: &[String]) {
+    use std::io::IsTerminal;
+    let text = format!(
+        "WARNING: --preexisting carry keeps {} file(s) out of this task's scope: {}. They are \
+         excluded from the scope check only while their bytes stay as they are now; any edit \
+         counts as a task change.",
+        files.len(),
+        files.join(", ")
+    );
+    if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        eprintln!("\x1b[1;33m{text}\x1b[0m");
+    } else {
+        eprintln!("{text}");
+    }
+}
+
+/// Create `<drafts root>/ID/task.json` for a registered task kind; never overwrite.
+///
+/// `args`: `--kind KIND [--id ID] [--baseline REF] [--preexisting adopt|carry]`. Fixed decisions
+/// are prefilled; required decision keys are empty strings and the requirement is a placeholder,
+/// all reported as gaps. A dirty working tree is refused unless `--preexisting` says what to do.
 pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     let kind = value(args, "--kind").ok_or("task-init requires --kind")?;
     let id = match value(args, "--id") {
@@ -63,7 +144,7 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         }
         scopes = policy.required_reviews.clone();
     }
-    let file = root.join(".harness/tasks").join(&id).join("task.json");
+    let file = drafts_root(root).join(&id).join("task.json");
     if file.exists() {
         return Err(format!(
             "{} already exists; edit it or choose another id",
@@ -71,10 +152,12 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         )
         .into());
     }
+    let baseline = crate::evidence::base_commit(root, value(args, "--baseline").as_deref())?;
+    let preexisting = preexisting_files(root, &kind, &id, &baseline, args)?;
     let task = Contract {
         schema_version: SCHEMA_VERSION,
         kind,
-        baseline: crate::evidence::base_commit(root, value(args, "--baseline").as_deref())?,
+        baseline,
         profiles: vec![c.completion_profile.clone()],
         requirements: vec![Requirement {
             id: "R1".into(),
@@ -87,16 +170,26 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         unresolved: vec!["Replace placeholder requirement R1 and fill every empty decision".into()],
         review_scopes: scopes,
         approvals: None,
+        preexisting,
     };
     write_json(&file, &task)?;
-    let assessment = assess(root, c, &task, &file.to_string_lossy())?;
+    let file = fs::canonicalize(&file).unwrap_or(file);
+    let mut assessment = assess(root, c, &task, &file.to_string_lossy())?;
+    // A folder left in the old draft location is never read; report it as a gap, not silently.
+    let legacy = legacy_gaps(root);
+    if !legacy.is_empty() {
+        if let Some(gaps) = assessment["gaps"].as_array_mut() {
+            gaps.extend(legacy.into_iter().map(Value::String));
+        }
+        assessment["ready"] = json!(false);
+    }
     // Snapshot the whole working tree before any worker edits it. Failure is reported, not fatal.
     let checkpoint = crate::safeguard::checkpoint(root, c, &crate::safeguard::name_from(&id))
         .unwrap_or_else(|error| json!({"error":error.to_string()}));
     println!(
         "{}",
         serde_json::to_string_pretty(
-            &json!({"id":id,"created":file,"assessment":assessment,"checkpoint":checkpoint,"next":["Write intent.md only (problem, origin, affected users, desired outcome, scope, constraints; no requirement IDs, test names or file plans). Ask the user targeted questions, then stop.","After the user approves intent.md: task-approve --input FILE --stage intent --approver-ref REF --decision TEXT","Then run task-assess --input FILE and follow next_artifact.","delegate or start implementation only once the contract is ready, so the worker gets the acceptance criteria","give every worker the checkpoint.dirty_protected_files list: those files hold uncommitted work that Git cannot restore; recover one with checkpoint.restore","after the final change: task-plan, task-open, task-verify, task-brief (save the patch for the reviewers, who have no shell), task-review, complete"]})
+            &json!({"id":id,"created":file,"task_dir":file.parent(),"drafts_dir":drafts_root(root),"preexisting":task.preexisting,"assessment":assessment,"checkpoint":checkpoint,"next":["Write intent.md only (problem, origin, affected users, desired outcome, scope, constraints; no requirement IDs, test names or file plans). Ask the user targeted questions, then stop.","After the user approves intent.md: task-approve --input FILE --stage intent --approver-ref REF --decision TEXT","Then run task-assess --input FILE and follow next_artifact.","delegate or start implementation only once the contract is ready, so the worker gets the acceptance criteria","give every worker the checkpoint.dirty_protected_files list: those files hold uncommitted work that Git cannot restore; recover one with checkpoint.restore","after the final change: task-plan, task-open, task-verify, task-brief (save the patch for the reviewers, who have no shell), task-review, complete"]})
         )?
     );
     Ok(0)

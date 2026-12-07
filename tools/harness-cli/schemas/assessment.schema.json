@@ -56,6 +56,15 @@
         "description": "One cited test name without a static match."
       }
     },
+    "drafts_dir": {
+      "type": "string",
+      "description": "Absolute drafts root (task-assess only): the folder that holds every task folder."
+    },
+    "preexisting_unchanged": {
+      "type": "array",
+      "description": "Paths exempt from the Edit paths check because task-init --preexisting carry recorded them and their bytes still match (task-assess only; informational).",
+      "items": {"type": "string", "description": "One exempt changed path."}
+    },
     "note": {
       "type": "string",
       "minLength": 1,

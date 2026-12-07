@@ -145,6 +145,11 @@
       },
       "description": "Unmet conditions preventing task completion. Includes assessment gaps (missing approvals, placeholders, red targets) and 'changed outside plan edit paths: PATH' entries; resolve each named item and rerun task-plan, task-open and task-verify as the entry says."
     },
+    "preexisting_unchanged": {
+      "type": "array",
+      "description": "Informational. Paths exempt from the Edit paths check because task-init --preexisting carry recorded them and their bytes still match.",
+      "items": {"type": "string", "description": "One exempt changed path."}
+    },
     "note": {
       "type": "string",
       "minLength": 1,

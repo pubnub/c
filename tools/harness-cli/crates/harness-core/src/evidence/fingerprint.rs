@@ -242,10 +242,24 @@ pub fn changed(root: &Path, since: Option<&str>, staged: bool) -> Result<Vec<Str
     };
     let mut files = paths(bytes);
     if !staged {
-        files.extend(paths(git(
-            root,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-        )?));
+        let base = since.unwrap_or("HEAD");
+        // An untracked file whose bytes equal the baseline's copy was not changed by the task
+        // (it was untracked before the task began); it is no change relative to the baseline.
+        let unchanged_untracked = |path: &str| {
+            git(root, &["rev-parse", "--verify", &format!("{base}:{path}")])
+                .ok()
+                .is_some_and(|in_base| {
+                    git(root, &["hash-object", "--no-filters", "--", path]).ok() == Some(in_base)
+                })
+        };
+        files.extend(
+            paths(git(
+                root,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+            )?)
+            .into_iter()
+            .filter(|path| !unchanged_untracked(path)),
+        );
     }
     files.retain(|p| !ignored(p));
     files.sort();

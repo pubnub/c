@@ -89,6 +89,20 @@ impl Repo {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
     }
+    /// Commit every current file so the working tree is clean again.
+    fn commit_all(&self) {
+        self.git(&["add", "-A"]);
+        self.git(&[
+            "-c",
+            "user.name=Harness Test",
+            "-c",
+            "user.email=harness@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+            "--allow-empty",
+        ]);
+    }
     fn call(&self, args: &[&str]) -> Output {
         let output = Command::new(BIN)
             .env_remove("HARNESS_LAUNCHER")
@@ -261,6 +275,75 @@ fn public_surface_gate_accepts_appended_struct_members_and_rejects_other_changes
     let removed = gate();
     assert_eq!(removed.status.code(), Some(1), "{removed:?}");
     assert!(String::from_utf8_lossy(&removed.stdout).contains("break found"));
+}
+
+#[test]
+fn public_surface_gate_ignores_inline_bodies_but_not_declarations() {
+    let dir = tempfile::Builder::new()
+        .prefix("surface inline ")
+        .tempdir()
+        .unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(root.join("tools")).unwrap();
+    fs::create_dir_all(root.join("include/pubnub")).unwrap();
+    fs::copy(
+        sdk_root().join("tools/public-surface.sh"),
+        root.join("tools/public-surface.sh"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("tools/public-surface.conf"),
+        "baseline=HEAD\npublic_headers=include\nexcluded_headers=\n",
+    )
+    .unwrap();
+    let header = root.join("include/pubnub/inl.h");
+    let write = |ext: &str, one: &str, body: &str| {
+        fs::write(
+            &header,
+            format!(
+                "extern int api_call({ext});\n\
+                 static inline int one({one}) {{ return 1; }}\n\
+                 static inline const char* two(int x,\n                              int y)\n\
+                 {{\n    const char* s = \"{body}\";\n    char c = '}}';\n    if (x) {{ return s; }}\n    return s + c;\n}}\n"
+            ),
+        )
+        .unwrap();
+    };
+    write("int a", "int x", "}{ \\\" }");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=Harness Test",
+                "-c",
+                "user.email=harness@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "baseline"]);
+    let gate = || {
+        std::process::Command::new("bash")
+            .arg(root.join("tools/public-surface.sh"))
+            .arg("c-header-snapshot")
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    write("int a", "int x", "{{{ \\\" ");
+    let body_only = gate();
+    assert_eq!(body_only.status.code(), Some(0), "{body_only:?}");
+    write("int a", "long x", "}{ \\\" }");
+    let signature = gate();
+    assert_eq!(signature.status.code(), Some(1), "{signature:?}");
+    write("long a", "int x", "}{ \\\" }");
+    let declaration = gate();
+    assert_eq!(declaration.status.code(), Some(1), "{declaration:?}");
 }
 
 #[test]
@@ -3679,6 +3762,67 @@ fn harness_controls_are_separate_from_sdk_implementation_paths() {
 }
 
 #[test]
+fn pre_tool_allows_edit_of_git_dir_task_drafts_only() {
+    let mut r = Repo::new();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    r.save();
+    fs::write(r.root().join("tools/harness/git-state"), "").unwrap();
+    fs::create_dir_all(r.root().join(".git/harness/tasks")).unwrap();
+    let decision = |role: &str, tool: &str, path: PathBuf| -> String {
+        let out = r.hook(
+            "pre-tool",
+            &json!({"tool_name":tool,"agent_type":role,"tool_input":{"file_path":path}}),
+        );
+        assert!(out.status.success());
+        if out.stdout.is_empty() {
+            return "allow".into();
+        }
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
+            ["permissionDecision"]
+            .as_str()
+            .unwrap_or("allow")
+            .to_owned()
+    };
+    let draft = r.root().join(".git/harness/tasks/T-1/spec.md");
+    // The coordinator (no role) and the task editing roles write drafts, with either edit tool.
+    for role in ["", "main-codegen-architect", "noncode-editor"] {
+        for tool in ["Edit", "Write"] {
+            assert_eq!(
+                decision(role, tool, draft.clone()),
+                "allow",
+                "{role} {tool}"
+            );
+        }
+    }
+    // Every other role is refused, drafts included.
+    for role in [
+        "mechanical-editor",
+        "repo-investigator",
+        "sdk-contract-reviewer",
+    ] {
+        assert_eq!(decision(role, "Edit", draft.clone()), "deny", "{role}");
+    }
+    // Every other Git path stays denied for every role, including paths that climb out of drafts.
+    for role in ["", "main-codegen-architect"] {
+        for other in [
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".git/harness/active-task.json",
+            ".git/harness/tasks",
+            ".git/harness/tasks/../../config",
+            ".git/harness/tasksx/T-1/spec.md",
+        ] {
+            assert_eq!(
+                decision(role, "Edit", r.root().join(other)),
+                "deny",
+                "{role}: {other}"
+            );
+        }
+    }
+}
+
+#[test]
 fn shell_guard_checks_commands_not_commit_message_substrings() {
     let mut r = Repo::new();
     let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
@@ -4285,7 +4429,16 @@ fn task_init_checkpoints_the_tree_and_lists_dirty_protected_files() {
     r.save();
     fs::create_dir_all(r.root().join("src")).unwrap();
     fs::write(r.root().join("src/dirty.c"), "x\n").unwrap();
-    let out = r.call(&["task-init", "--kind", "sdk", "--id", "T-9"]);
+    // The dirty file is the point of this test: adopt it as the task's own change.
+    let out = r.call(&[
+        "task-init",
+        "--kind",
+        "sdk",
+        "--id",
+        "T-9",
+        "--preexisting",
+        "adopt",
+    ]);
     assert!(
         out.status.success(),
         "{}",
@@ -4886,6 +5039,7 @@ fn task_init_scaffolds_gaps_and_never_overwrites() {
     let mut r = Repo::new();
     r.config["task_types"] = json!({"sdk":{"required_decisions":["ownership"],"fixed_decisions":{"minimum_cpp_standard":"c++11"},"required_coverage":[],"required_reviews":["review-scope-a","embedded-compatibility"]}});
     r.save();
+    r.commit_all();
     let out = r.call(&["task-init", "--kind", "sdk", "--id", "T-1"]);
     assert!(out.status.success());
     let report = json_out(&out);
@@ -7906,6 +8060,8 @@ fn approval_repo() -> Repo {
     r.config["task_types"] = json!({"sdk":{"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["sdk-contract","embedded-compatibility"],"required_approvals":["intent","spec","plan"]}});
     r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
     r.save();
+    // A task begins on a clean tree: task-init refuses a tree with changes outside .harness/.
+    r.commit_all();
     r
 }
 
@@ -7986,6 +8142,7 @@ fn assessment_flags_every_unreplaced_placeholder() {
     let mut r = Repo::new();
     r.config["task_types"] = json!({"sdk":{"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["review-scope-a"]}});
     r.save();
+    r.commit_all();
     assert!(r
         .call(&["task-init", "--kind", "sdk", "--id", "P-1"])
         .status
@@ -8117,7 +8274,7 @@ fn task_approve_records_ordered_digests_and_refuses_bad_input() {
         .to_owned()
     };
     assert_eq!(first["stage"], "intent");
-    assert_eq!(first["path"], ".harness/tasks/A-2/intent.md");
+    assert_eq!(first["path"], "A-2/intent.md");
     assert_eq!(first["digest"], blob("intent.md"));
     assert_eq!(first["prerequisites"], json!([]));
     assert_eq!(first["decision_recorded"], true);
@@ -8164,6 +8321,250 @@ fn legacy_approval_without_decision_still_parses() {
     assert!(!gaps.iter().any(|g| g.contains("intent")), "{gaps:?}");
 }
 
+/// Stderr of `out` as text.
+fn stderr_text(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// `plan.md` with Edit paths limited to `tools/` and a waived R1, for scope tests.
+const SCOPED_PLAN: &str = "# Plan\n\n## Edit paths\n\n- tools/\n\n## Red targets\n\n| Requirement | CTest test | Expected failure |\n|---|---|---|\n\n## Reviewed-only exceptions\n\n| Requirement | Reason |\n|---|---|\n| R1 | fixture exercises the workflow |\n";
+
+/// Initialize task `id` of kind `sdk` with `extra` arguments; returns its task.json path.
+fn init_task(r: &Repo, id: &str, extra: &[&str]) -> (Output, PathBuf) {
+    let mut args = vec!["task-init", "--kind", "sdk", "--id", id];
+    args.extend_from_slice(extra);
+    let out = r.call(&args);
+    let path = r.root().join(".harness/tasks").join(id).join("task.json");
+    (out, path)
+}
+
+#[test]
+fn task_init_refuses_dirty_tree_without_preexisting_choice() {
+    let r = approval_repo();
+    fs::create_dir_all(r.root().join("notes")).unwrap();
+    fs::write(r.root().join("notes/pre.txt"), "left over\n").unwrap();
+    let (out, file) = init_task(&r, "D-1", &["--json"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr_text(&out));
+    let error = &json_out(&out)["error"];
+    assert_eq!(error["reason"], "dirty_tree");
+    assert_eq!(error["files"], json!(["notes/pre.txt"]));
+    assert_eq!(
+        error["next_argv"],
+        json!([
+            "task-init",
+            "--kind",
+            "sdk",
+            "--id",
+            "D-1",
+            "--preexisting",
+            "adopt"
+        ])
+    );
+    assert!(!file.exists(), "a refused init must write nothing");
+    let (out, file) = init_task(&r, "D-1", &["--preexisting", "adopt"]);
+    assert!(out.status.success(), "{}", stderr_text(&out));
+    assert!(file.is_file());
+    let doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(doc.get("preexisting").is_none(), "adopt records nothing");
+    let (out, _) = init_task(&r, "D-2", &["--preexisting", "sideways"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn task_init_carry_hides_untouched_preexisting_files_from_scope() {
+    let r = approval_repo();
+    fs::create_dir_all(r.root().join("notes")).unwrap();
+    fs::write(r.root().join("notes/pre.txt"), "left over\n").unwrap();
+    let (out, file) = init_task(&r, "C-1", &["--preexisting", "carry"]);
+    assert!(out.status.success(), "{}", stderr_text(&out));
+    let warning = stderr_text(&out);
+    assert!(
+        warning.contains("WARNING") && warning.contains("notes/pre.txt"),
+        "{warning}"
+    );
+    assert!(
+        !warning.contains('\u{1b}'),
+        "no color off a terminal: {warning:?}"
+    );
+    let doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let blob = r.git(&["hash-object", "--no-filters", "--", "notes/pre.txt"]);
+    assert_eq!(doc["preexisting"], json!({"notes/pre.txt": blob.trim()}));
+    assert_eq!(doc["baseline"], r.git(&["rev-parse", "HEAD"]).trim());
+    fs::write(file.parent().unwrap().join("plan.md"), SCOPED_PLAN).unwrap();
+    let assessed = json_out(&r.call(&["task-assess", "--input", file.to_str().unwrap()]));
+    let gaps = assessed["gaps"].to_string();
+    assert!(!gaps.contains("changed outside plan edit paths"), "{gaps}");
+    assert_eq!(assessed["preexisting_unchanged"], json!(["notes/pre.txt"]));
+    // The same file under adopt is the task's own change and must be inside the Edit paths.
+    let (adopted, adopted_file) = init_task(&r, "C-2", &["--preexisting", "adopt"]);
+    assert!(adopted.status.success());
+    fs::write(adopted_file.parent().unwrap().join("plan.md"), SCOPED_PLAN).unwrap();
+    let adopted = json_out(&r.call(&["task-assess", "--input", adopted_file.to_str().unwrap()]));
+    assert!(adopted["gaps"]
+        .to_string()
+        .contains("changed outside plan edit paths: notes/pre.txt"));
+    // Carry needs the HEAD baseline.
+    r.git(&[
+        "-c",
+        "user.name=Harness Test",
+        "-c",
+        "user.email=harness@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "later",
+    ]);
+    let (out, _) = init_task(
+        &r,
+        "C-3",
+        &["--preexisting", "carry", "--baseline", "HEAD~1"],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", stderr_text(&out));
+}
+
+#[test]
+fn task_init_carry_still_scopes_an_edited_preexisting_file() {
+    let r = approval_repo();
+    fs::create_dir_all(r.root().join("notes")).unwrap();
+    fs::write(r.root().join("notes/pre.txt"), "left over\n").unwrap();
+    let (out, file) = init_task(&r, "E-1", &["--preexisting", "carry"]);
+    assert!(out.status.success(), "{}", stderr_text(&out));
+    fs::write(file.parent().unwrap().join("plan.md"), SCOPED_PLAN).unwrap();
+    let assess = || json_out(&r.call(&["task-assess", "--input", file.to_str().unwrap()]));
+    assert_eq!(assess()["preexisting_unchanged"], json!(["notes/pre.txt"]));
+    fs::write(
+        r.root().join("notes/pre.txt"),
+        "left over\nedited by the task\n",
+    )
+    .unwrap();
+    let after = assess();
+    assert!(
+        after["gaps"]
+            .to_string()
+            .contains("changed outside plan edit paths: notes/pre.txt"),
+        "{after}"
+    );
+    assert_eq!(after["preexisting_unchanged"], json!([]));
+}
+
+#[test]
+fn task_approve_plan_refuses_changes_outside_edit_paths() {
+    let r = approval_repo();
+    let task = tasks_task(&r, "S-1");
+    assert!(approve(&r, &task, "intent", "r").status.success());
+    write_stage(&task, "spec");
+    assert!(approve(&r, &task, "spec", "r").status.success());
+    fs::write(task.parent().unwrap().join("plan.md"), SCOPED_PLAN).unwrap();
+    fs::create_dir_all(r.root().join("src")).unwrap();
+    fs::write(r.root().join("src/oops.c"), "int x;\n").unwrap();
+    let refused = approve(&r, &task, "plan", "r");
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        stderr_text(&refused)
+            .contains("cannot approve plan: changed outside plan edit paths: src/oops.c"),
+        "{}",
+        stderr_text(&refused)
+    );
+    let doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
+    assert!(doc["approvals"].get("plan").is_none());
+    fs::remove_file(r.root().join("src/oops.c")).unwrap();
+    assert!(approve(&r, &task, "plan", "r").status.success());
+}
+
+#[test]
+fn task_approve_plan_refuses_unverifiable_red_row() {
+    let r = approval_repo();
+    let task = tasks_task(&r, "S-2");
+    assert!(approve(&r, &task, "intent", "r").status.success());
+    write_stage(&task, "spec");
+    assert!(approve(&r, &task, "spec", "r").status.success());
+    let dir = task.parent().unwrap();
+    let plan = SCOPED_PLAN.replace(
+        "|---|---|---|\n\n",
+        "|---|---|---|\n| R1 | t_one | fails before the change |\n\n",
+    );
+    fs::write(
+        dir.join("plan.md"),
+        plan.replace("| R1 | fixture exercises the workflow |\n", ""),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("red-baseline.md"),
+        "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n| R1 | t_one | failed | iteration-missing | some_case |\n",
+    )
+    .unwrap();
+    let refused = approve(&r, &task, "plan", "r");
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr_text(&refused));
+    assert!(
+        stderr_text(&refused).contains(
+            "cannot approve plan: red baseline not verifiable: R1: red-baseline run iteration-missing not found"
+        ),
+        "{}",
+        stderr_text(&refused)
+    );
+}
+
+#[test]
+fn task_migrate_drafts_moves_and_rewrites_approval_paths() {
+    let r = approval_repo();
+    let task = tasks_task(&r, "M-1");
+    assert!(approve(&r, &task, "intent", "r").status.success());
+    // Record the old checkout-relative form, as an earlier runner wrote it.
+    let mut doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
+    let digest = doc["approvals"]["intent"]["digest"].clone();
+    doc["approvals"]["intent"]["path"] = json!(".harness/tasks/M-1/intent.md");
+    fs::write(&task, doc.to_string()).unwrap();
+    // The drafts root moves into the Git directory.
+    fs::write(r.root().join("tools/harness/git-state"), "").unwrap();
+    let drafts = r.root().join(".git/harness/tasks");
+    let moved_task = drafts.join("M-1/task.json");
+    // Nothing is read from the legacy location any more: it is a reported gap.
+    let probe = tasks_task(&r, "M-0");
+    let gaps = assess_gaps(&r, &probe);
+    assert!(
+        gaps.iter()
+            .any(|g| g.starts_with("legacy draft location:")
+                && g.ends_with("run task-migrate-drafts")),
+        "{gaps:?}"
+    );
+    // A name collision refuses the whole move.
+    fs::create_dir_all(drafts.join("M-1")).unwrap();
+    let refused = r.call(&["task-migrate-drafts"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(r.root().join(".harness/tasks/M-1/task.json").is_file());
+    fs::remove_dir_all(drafts.join("M-1")).unwrap();
+    let out = r.call(&["task-migrate-drafts"]);
+    assert!(out.status.success(), "{}", stderr_text(&out));
+    let moved = json_out(&out);
+    let rows = moved["moved"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["next"] == "rerun task-plan"));
+    assert_eq!(rows[0]["id"], "M-0");
+    assert_eq!(rows[0]["approvals_rewritten"], json!([]));
+    assert_eq!(rows[1]["id"], "M-1");
+    assert_eq!(rows[1]["approvals_rewritten"], json!(["intent"]));
+    assert!(moved_task.is_file());
+    assert!(!r.root().join(".harness/tasks/M-1").exists());
+    let doc: Value = serde_json::from_slice(&fs::read(&moved_task).unwrap()).unwrap();
+    assert_eq!(doc["approvals"]["intent"]["path"], "M-1/intent.md");
+    assert_eq!(
+        doc["approvals"]["intent"]["digest"], digest,
+        "digests are untouched"
+    );
+    let gaps = assess_gaps(&r, &moved_task);
+    assert!(
+        !gaps
+            .iter()
+            .any(|g| g.contains("intent") || g.starts_with("legacy")),
+        "{gaps:?}"
+    );
+    // Nothing left to move is a success.
+    let again = r.call(&["task-migrate-drafts"]);
+    assert!(again.status.success());
+    assert_eq!(json_out(&again)["moved"], json!([]));
+}
+
 #[test]
 fn plan_needs_edit_paths_red_targets_and_a_red_baseline() {
     let r = approval_repo();
@@ -8202,7 +8603,14 @@ fn plan_needs_edit_paths_red_targets_and_a_red_baseline() {
         gaps.contains(&"R1: red-baseline run iteration-missing not found".to_owned()),
         "{gaps:?}"
     );
-    // Recording the baseline never stales an approval: approve, then rewrite it.
+    // A plan with an unverifiable red row cannot be approved (task_approve_plan_refuses_...), so
+    // record a verifiable row first. Recording the baseline never stales an approval: approve,
+    // then rewrite it.
+    fs::write(
+        dir.join("red-baseline.md"),
+        "| R1 | case_one | FAILED as expected | iteration-fixture | case_that_failed |\n",
+    )
+    .unwrap();
     approve_all(&r, &task);
     fs::write(
         dir.join("red-baseline.md"),
@@ -8278,12 +8686,13 @@ fn task_open_names_the_changed_document_and_the_replan_command() {
 #[test]
 fn brief_and_complete_flag_paths_outside_edit_paths_and_changed_approvals() {
     let r = approval_repo();
-    fs::create_dir_all(r.root().join("other")).unwrap();
-    fs::write(r.root().join("other/x.txt"), "x\n").unwrap();
     let task = tasks_task(&r, "A-7");
     let dir = task.parent().unwrap().to_path_buf();
     fs::write(dir.join("deviations.md"), "none\n").unwrap();
     approve_all(&r, &task);
+    // The stray file appears after the plan was approved; approving it earlier is refused.
+    fs::create_dir_all(r.root().join("other")).unwrap();
+    fs::write(r.root().join("other/x.txt"), "x\n").unwrap();
     let plan = dir.join("plan.json");
     let (task_s, plan_s) = (task.to_str().unwrap(), plan.to_str().unwrap());
     assert!(r
@@ -8325,13 +8734,13 @@ fn brief_and_complete_flag_paths_outside_edit_paths_and_changed_approvals() {
         let row = artifacts.iter().find(|a| a["stage"] == stage).unwrap();
         assert_eq!(row["matches"], true);
         assert_eq!(row["recorded_digest"], row["current_digest"]);
-        assert_eq!(row["path"], format!(".harness/tasks/A-7/{stage}.md"));
+        assert_eq!(row["path"], format!("A-7/{stage}.md"));
     }
     let deviations = artifacts
         .iter()
         .find(|a| a["stage"] == "deviations")
         .unwrap();
-    assert_eq!(deviations["path"], ".harness/tasks/A-7/deviations.md");
+    assert_eq!(deviations["path"], "A-7/deviations.md");
     assert!(deviations["current_digest"].is_string());
     let done = json_out(&r.call(&["complete"]));
     assert!(done["missing"]
@@ -8359,6 +8768,7 @@ fn init_scaffold_points_at_the_approved_spec_and_task_approve() {
     let mut r = Repo::new();
     r.config["task_types"] = json!({"sdk":{"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["review-scope-a"]}});
     r.save();
+    r.commit_all();
     let out = json_out(&r.call(&["task-init", "--kind", "sdk", "--id", "I-1"]));
     let file = r.root().join(".harness/tasks/I-1/task.json");
     let doc: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();

@@ -120,14 +120,42 @@ extract_base() { # PATHSPEC: unpack the baseline's PATHSPEC into $SCRATCH/base, 
 
 # Reduces preprocessed text to one declaration per line. Keeps text whose file marker starts
 # with PREFIX, prints top-level #define/#undef, and joins a block (struct, enum) onto one
-# line with its members in order. Braces inside literals would miscount; headers do not use them.
+# line with its members in order. Braces inside struct/enum text would miscount; headers do not
+# use literals there. A top-level "static inline" function is reduced to its signature (text before
+# the opening brace): the body is skipped by a character scan that ignores braces inside string and
+# character literals (comments are already removed by the preprocessor). Only the declaration is
+# public surface; a body-only change is not a break.
 REDUCE='
+function scan_body(s,   i, n, ch) {
+  n = length(s)
+  for (i = 1; i <= n && body; i++) {
+    ch = substr(s, i, 1)
+    if (q != "") {
+      if (ch == "\\") i++
+      else if (ch == q) q = ""
+    } else if (ch == "\"" || ch == "\047") q = ch
+    else if (ch == "{") bdepth++
+    else if (ch == "}") { bdepth--; if (bdepth == 0) body = 0 }
+  }
+  q = ""
+}
 /^# [0-9]+ "/ { f = $0; sub(/^# [0-9]+ "/, "", f); sub(/".*$/, "", f)
                 keep = (index(f, PREFIX) == 1); next }
-/^#/ { if (keep && depth == 0 && $0 ~ /^#(define|undef) /) print $0; next }
+/^#/ { if (keep && !body && depth == 0 && $0 ~ /^#(define|undef) /) print $0; next }
 keep {
   l = $0; gsub(/[ \t]+/, " ", l); sub(/^ /, "", l); sub(/ $/, "", l)
   if (l == "") next
+  if (body) { scan_body(l); if (!body) { print sig; sig = "" } next }
+  p = index(l, "{")
+  if (depth == 0 && p > 0) {
+    pre = (buf == "" ? "" : buf " ") substr(l, 1, p - 1); sub(/ $/, "", pre)
+    if (pre ~ /^static inline / && pre ~ /[)]$/) {
+      sig = pre; buf = ""; body = 1; bdepth = 0
+      scan_body(substr(l, p))
+      if (!body) { print sig; sig = "" }
+      next
+    }
+  }
   t = l; o = gsub(/[{]/, "", t); t = l; c = gsub(/[}]/, "", t)
   buf = (buf == "" ? l : buf " " l)
   depth += o - c; if (depth < 0) depth = 0

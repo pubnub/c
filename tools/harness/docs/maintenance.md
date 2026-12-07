@@ -52,7 +52,7 @@ require compiling Rust. Documentation-only changes do not inherently require the
 | tools/harness/checks/                                        | SDK lint/AST rules, C++ mapping/drift and wrapper selection          |
 | tools/harness/tests/                                         | This repository's integration contracts                              |
 | tools/harness.sh                                             | Stable SDK launcher and independent bootstrap builds                 |
-| .harness/tasks/                                              | Checkout-local task drafts and handoff files                         |
+| <drafts>/                                                    | Checkout-local task drafts and handoff files                         |
 | Runtime and shared directories                               | Run `paths --json` to locate logs, jobs and shared records           |
 
 Choose the code to change by the behavior:

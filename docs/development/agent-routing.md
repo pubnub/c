@@ -185,24 +185,24 @@ or any command, so the coordinator supplies everything they would otherwise coll
 a review, after verification passes on the final state:
 
 1. Run `bash tools/harness.sh task-brief --patch` after the last edit; the coordinator is the single
-   owner. It prints the brief and writes `.harness/tasks/ID/changes.diff` and `changes.json`
-   (sha256, byte counts, source fingerprint) in the task directory. The diff runs from the task
-   baseline to the worktree through a private git index, so the real index stays untouched, and it
-   includes untracked files that are not ignored. `task-review` records the patch sha256 as
-   `patch_sha256` and `complete` reports a mismatch with the current patch or fingerprint; after any
-   later edit, rerun `task-brief --patch` and review again. When the patch is too large for one
-   seat, add `--split top-level`: it also writes `changes-GROUP.diff` per top-level directory (root
-   files are `_root`), listed in `changes.json`, so each reviewer seat gets one group.
+   owner. It prints the brief and writes `<drafts>/ID/changes.diff` and `changes.json` (sha256, byte
+   counts, source fingerprint) in the task directory. The diff runs from the task baseline to the
+   worktree through a private git index, so the real index stays untouched, and it includes
+   untracked files that are not ignored. `task-review` records the patch sha256 as `patch_sha256`
+   and `complete` reports a mismatch with the current patch or fingerprint; after any later edit,
+   rerun `task-brief --patch` and review again. When the patch is too large for one seat, add
+   `--split top-level`: it also writes `changes-GROUP.diff` per top-level directory (root files are
+   `_root`), listed in `changes.json`, so each reviewer seat gets one group.
 
    Manual fallback when the runner cannot write the patch: build the same file through a temporary
    git index. From the repository root, with BASELINE the commit hash recorded by `task-init`:
 
    ```sh
-   GIT_INDEX_FILE=.harness/tasks/ID/review.index git read-tree HEAD
-   GIT_INDEX_FILE=.harness/tasks/ID/review.index git add -A
-   GIT_INDEX_FILE=.harness/tasks/ID/review.index git diff --cached --binary BASELINE \
-     > .harness/tasks/ID/changes.diff
-   rm .harness/tasks/ID/review.index
+   GIT_INDEX_FILE=<drafts>/ID/review.index git read-tree HEAD
+   GIT_INDEX_FILE=<drafts>/ID/review.index git add -A
+   GIT_INDEX_FILE=<drafts>/ID/review.index git diff --cached --binary BASELINE \
+     > <drafts>/ID/changes.diff
+   rm <drafts>/ID/review.index
    ```
 
    `git add -A` skips ignored files, so the patch lists exactly the tracked and untracked

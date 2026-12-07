@@ -389,7 +389,10 @@ fn approved_artifacts(root: &Path, task: &Contract, input: &str) -> (Vec<Value>,
         let Some(approval) = task.approvals.as_ref().and_then(|a| a.get(stage)) else {
             continue;
         };
-        let current = file_digest(root, &approval.path);
+        let current = file_digest(
+            root,
+            &documents::draft_path(root, &approval.path).to_string_lossy(),
+        );
         let matches = current.as_deref() == Some(approval.digest.as_str());
         if !matches {
             gaps.push(format!(
@@ -401,19 +404,22 @@ fn approved_artifacts(root: &Path, task: &Contract, input: &str) -> (Vec<Value>,
         rows.push(json!({"stage":stage,"path":approval.path,"recorded_digest":approval.digest,"current_digest":current,"matches":matches}));
     }
     let dir = documents::task_directory(root, input);
-    let plan = documents::plan_file(root, task, input).map(|p| documents::relative(root, &p));
+    let plan = documents::plan_file(root, task, input);
     let files = [
         ("plan_file", plan),
-        (
-            "deviations",
-            dir.map(|d| documents::relative(root, &d.join("deviations.md"))),
-        ),
+        ("deviations", dir.map(|d| d.join("deviations.md"))),
     ];
-    for (name, path) in files {
-        let Some(path) = path.filter(|p| !listed.contains(p) && root.join(p).is_file()) else {
+    for (name, absolute) in files {
+        // Shown relative to the drafts root, like an approval path; a file elsewhere keeps its
+        // checkout-relative path.
+        let Some((path, absolute)) = absolute
+            .filter(|p| p.is_file())
+            .map(|p| (documents::drafts_relative(root, &p), p))
+            .filter(|(path, _)| !listed.contains(path))
+        else {
             continue;
         };
-        rows.push(json!({"stage":name,"path":path,"recorded_digest":null,"current_digest":file_digest(root, &path),"matches":null}));
+        rows.push(json!({"stage":name,"path":path,"recorded_digest":null,"current_digest":file_digest(root, &absolute.to_string_lossy()),"matches":null}));
     }
     (rows, gaps)
 }
@@ -494,13 +500,16 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
             .filter_map(Value::as_str)
             .map(str::to_owned),
     );
+    let mut preexisting_unchanged = vec![];
     if let Some(entries) = current["edit_paths"].as_array() {
         let entries: Vec<String> = entries
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        gaps.extend(documents::outside_scope(&entries, &changed));
+        let scope = documents::outside_scope(root, &entries, &changed, &task.preexisting);
+        gaps.extend(scope.gaps);
+        preexisting_unchanged = scope.preexisting_unchanged;
     }
     let mut brief = json!({
             "schema_version":1,
@@ -515,6 +524,7 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
             "decisions":task.decisions,
             "runs":runs,
             "changed":changed,
+            "preexisting_unchanged":preexisting_unchanged,
             "large_deletions":deletions,
             "review_scopes":scopes,
             "instruction":"Give each reviewer this brief with full acceptance criteria, the files named in approved_artifacts and a patch file (reviewers have no shell). Resolve every entry in gaps first; a reviewer must not approve around one. Reviewers inspect surrounding code; the brief does not limit reads. Every entry in large_deletions must be confirmed as intended by the requirements; an unrequested large deletion is a blocking finding."

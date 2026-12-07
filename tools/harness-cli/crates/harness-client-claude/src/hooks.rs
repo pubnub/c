@@ -315,6 +315,14 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                 return Ok(0);
             }
             if metadata_path(&path, root)? {
+                // Task drafts live in the Git directory (`<git-dir>/harness/tasks`); the
+                // coordinator and the task editing roles may write them, nothing else there.
+                let task_role = role.is_empty()
+                    || c.hooks.editing_roles.iter().any(|r| r == role)
+                    || c.hooks.test_editing_roles.iter().any(|r| r == role);
+                if task_role && task_draft_path(&path, root)? {
+                    return Ok(0);
+                }
                 deny_rule(
                     root,
                     "git-metadata",
@@ -1004,6 +1012,21 @@ fn metadata_path(path: &Path, root: &Path) -> Result<bool> {
             .next()
             .is_some_and(|n| n.as_os_str() == ".git")
     }))
+}
+
+/// Whether `path` is a regular file location strictly inside the task drafts root
+/// (`<runtime dir>/tasks`). A symlink at the final component is refused so a draft path cannot
+/// redirect a write elsewhere in the Git directory.
+fn task_draft_path(path: &Path, root: &Path) -> Result<bool> {
+    let drafts = harness_core::state::directory(root).join("tasks");
+    // Resolve aliases (such as /var on macOS) even before the drafts folder exists.
+    let drafts = normalized_parent(&drafts.join("x"))
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or(drafts);
+    let resolved = normalized_parent(path)?;
+    let linked = fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
+    Ok(resolved.starts_with(&drafts) && resolved != drafts && !linked)
 }
 
 /// Best-effort check for an interpreter running inline code (`-c`, `-e`, stdin or a heredoc) that

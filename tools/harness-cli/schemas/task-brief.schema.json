@@ -112,6 +112,11 @@
         "description": "One changed path."
       }
     },
+    "preexisting_unchanged": {
+      "type": "array",
+      "description": "Informational. Paths exempt from the Edit paths check because task-init --preexisting carry recorded them and their bytes still match.",
+      "items": {"type": "string", "description": "One exempt changed path."}
+    },
     "large_deletions": {
       "type": "array",
       "description": "Large deletions each reviewer must confirm as intended.",

@@ -43,7 +43,7 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
         .as_str()
         .filter(|id| valid_entry(id))
         .ok_or("completion missing a valid plan hash")?;
-    if fs::read(pointer)? != active || plan["plan_hash"] != plan_hash {
+    if fs::read(&pointer)? != active || plan["plan_hash"] != plan_hash {
         return Err("active task changed while archiving; retry from the current checkout".into());
     }
 
@@ -71,6 +71,13 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
 
             }),
         )?;
+    }
+    // The archived task is finished: drop the pointer so `complete` no longer reads its plan.
+    // The pointer was verified above to be the bytes this call evaluated.
+    match fs::remove_file(&pointer) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     println!("{}", json!({"entry": entry, "created": created}));
     Ok(0)

@@ -92,6 +92,14 @@ pub(super) fn file_digest(root: &std::path::Path, path: &str) -> Option<String> 
     }
 }
 
+/// Recorded value for a file that did not exist when its blob hash was taken.
+pub(super) const DELETED: &str = "deleted";
+
+/// Current Git blob hash of a checkout-relative file, or [`DELETED`] when it cannot be read.
+pub(super) fn current_blob(root: &std::path::Path, path: &str) -> String {
+    file_digest(root, path).unwrap_or_else(|| DELETED.to_owned())
+}
+
 impl Approvals {
     /// The record of one stage, or None when it is absent.
     pub(super) fn get(&self, stage: &str) -> Option<&ArtifactApproval> {
@@ -112,7 +120,10 @@ impl Approvals {
         prerequisites: &[String],
     ) -> Option<String> {
         let relative = std::path::Path::new(&approval.path);
-        let resolved = fs::canonicalize(root.join(relative));
+        // The path is relative to the drafts root; the document must stay inside it.
+        let drafts = super::documents::drafts_root(root);
+        let drafts = fs::canonicalize(&drafts).unwrap_or(drafts);
+        let resolved = fs::canonicalize(drafts.join(relative));
         let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         if approval.approver_ref.trim().is_empty()
             || relative.file_name().and_then(|name| name.to_str())
@@ -124,14 +135,17 @@ impl Approvals {
             || !relative
                 .components()
                 .all(|c| matches!(c, std::path::Component::Normal(_)))
-            || !resolved.is_ok_and(|path| path.starts_with(&root) && path.is_file())
+            || !resolved
+                .as_ref()
+                .is_ok_and(|path| path.starts_with(&drafts) && path.is_file())
         {
             return Some(format!("invalid human approval record: {stage}"));
         }
         if approval.prerequisites != prerequisites {
             return Some(format!("stale human approval prerequisites: {stage}"));
         }
-        if file_digest(&root, &approval.path).as_deref() != Some(approval.digest.as_str()) {
+        let document = resolved.ok()?.to_string_lossy().into_owned();
+        if file_digest(&root, &document).as_deref() != Some(approval.digest.as_str()) {
             return Some(format!(
                 "stale human approval: {stage}; review it and its dependents again"
             ));
@@ -184,6 +198,10 @@ pub struct Contract {
     pub review_scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approvals: Option<Approvals>,
+    /// Files that were already changed when the task began and were kept out of its scope with
+    /// `task-init --preexisting carry`: path to the Git blob hash recorded at init.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub preexisting: BTreeMap<String, String>,
 }
 /// Refuse a document that still carries a removed requirement key.
 ///

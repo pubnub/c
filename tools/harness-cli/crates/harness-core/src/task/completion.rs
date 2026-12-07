@@ -4,6 +4,7 @@
 //! launch agents or authenticate approvals. The CLI and Stop adapter share this evaluator.
 
 use super::{
+    assessment,
     contract::read,
     documents, patch,
     plan::build as plan,
@@ -82,6 +83,7 @@ pub fn evaluate(
         }
     }
     // Every path changed since the baseline must lie inside the plan's Edit paths, when it has any.
+    let mut preexisting_unchanged = vec![];
     if let Some(entries) = current["edit_paths"].as_array() {
         let entries: Vec<String> = entries
             .iter()
@@ -89,8 +91,16 @@ pub fn evaluate(
             .map(str::to_owned)
             .collect();
         let changed: BTreeSet<&String> = records.iter().flat_map(|r| r.changed.iter()).collect();
-        missing.extend(documents::outside_scope(&entries, changed));
+        let scope = documents::outside_scope(root, &entries, changed, &task.preexisting);
+        missing.extend(scope.gaps);
+        preexisting_unchanged = scope.preexisting_unchanged;
     }
+    // A red row whose recorded run does not show the planned test failing cannot pass.
+    let red: Vec<String> = assessment::red_run_gaps(root, c, &task, input)
+        .into_iter()
+        .map(|gap| format!("red baseline not verifiable: {gap}"))
+        .collect();
+    missing.extend(red);
     let evidence: BTreeSet<_> = records
         .iter()
         .flat_map(|r| r.stages.iter())
@@ -241,7 +251,7 @@ pub fn evaluate(
     }
     let complete = missing.is_empty();
     Ok(
-        json!({"schema_version":1,"complete":complete,"plan_hash":current["plan_hash"],"task_hash":current["task_hash"],"requirements":requirements,"reviews":review_report,"routing_audit":routing_audit(root,c,&records),"missing":missing,"note":"Local evidence is not an authenticated attestation; review independence and user approvals are coordinator responsibilities."}),
+        json!({"schema_version":1,"complete":complete,"plan_hash":current["plan_hash"],"task_hash":current["task_hash"],"requirements":requirements,"reviews":review_report,"routing_audit":routing_audit(root,c,&records),"missing":missing,"preexisting_unchanged":preexisting_unchanged,"note":"Local evidence is not an authenticated attestation; review independence and user approvals are coordinator responsibilities."}),
     )
 }
 

@@ -203,11 +203,11 @@ requires an unsupplied label.
 ## Review patch handoff
 
 task-brief is read-only. task-brief --patch writes the handoff for reviewers, who have no shell:
-changes.diff and changes.json in the task directory, which is .harness/tasks/ID when the task file
-lives there, otherwise .harness/tasks/adhoc-HASH. The diff runs from the task baseline to the
-worktree through a private Git index, so the checkout's index is never touched. Untracked files that
-are not ignored are included; .harness is excluded. The brief gains a patch object: written,
-sidecar, sha256, bytes, path_count, source_fingerprint and fresh_verification.
+changes.diff and changes.json in the task directory, which is <drafts>/ID when the task file lives
+there, otherwise <drafts>/adhoc-HASH. The diff runs from the task baseline to the worktree through a
+private Git index, so the checkout's index is never touched. Untracked files that are not ignored
+are included; .harness is excluded. The brief gains a patch object: written, sidecar, sha256, bytes,
+path_count, source_fingerprint and fresh_verification.
 
 changes.json holds schema_version, task_hash, plan_hash, baseline, source_fingerprint (null without
 a fresh completion-profile record), sha256, bytes, paths ([{path, bytes}]) and split. --split

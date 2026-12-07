@@ -59,7 +59,7 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "task-assess" => &["--input"],
         "task-plan" => &["--input", "--output"],
         "task-status" => &["--input", "--plan", "--review"],
-        "task-init" => &["--kind", "--id", "--baseline"],
+        "task-init" => &["--kind", "--id", "--baseline", "--preexisting"],
         "task-approve" => &["--input", "--stage", "--approver-ref", "--decision"],
         "restore" => &["--apply", "--checkpoint"],
         "checkpoint" => &["--id"],
@@ -116,6 +116,7 @@ pub const JSON_DEFAULT_COMMANDS: &[&str] = &[
     "status",
     "task-init",
     "task-approve",
+    "task-migrate-drafts",
     "paths",
     "task-history",
     "task-archive",
@@ -207,7 +208,7 @@ pub fn main_inner() -> Result<i32> {
         validate_options(command, &args[pos + 1..])?;
         println!(
             "{}",
-            json!({"runtime":crate::state::directory(&root),"drafts":root.join(".harness/tasks"),"shared":operations::shared_dir(&root)})
+            json!({"runtime":crate::state::directory(&root),"drafts":task::drafts_root(&root),"shared":operations::shared_dir(&root)})
         );
         return Ok(0);
     }
@@ -483,6 +484,7 @@ pub fn main_inner() -> Result<i32> {
         command,
         "task-init"
             | "task-approve"
+            | "task-migrate-drafts"
             | "task-verify"
             | "task-brief"
             | "task-review"

@@ -16,7 +16,7 @@ old active task or dirty checkout is not authorization to expand the current req
 1. Run `bash tools/harness.sh self-check` if installation/hook use is uncertain. Bootstrap
    explicitly when needed. Use plan/recommend/doctor to identify profiles, gaps and prerequisites.
    Before the first task operation: MUST read docs/development/task-workflow.md § Before editing.
-2. Establish observable acceptance criteria under `.harness/tasks/TASK/`. Scaffold with
+2. Establish observable acceptance criteria under `<drafts>/TASK/`. Scaffold with
    `task-init --kind KIND` or supply `--id TASK` for an external ticket; `REPLACE` placeholders and
    empty decisions stay assessment gaps until replaced. Select baseline, profiles, decisions and
    required review scopes. Run task-assess; resolve gaps while continuing independent work. Record
@@ -60,11 +60,11 @@ old active task or dirty checkout is not authorization to expand the current req
       capability expected, why existing operations cannot do it). Never run the raw tool and do not
       change the harness unless the task authorizes it (owner: AGENTS.md § Validation).
 5. Review.
-   1. After verification passes, run `task-brief --patch`. It writes
-      `.harness/tasks/TASK/changes.diff` and `changes.json` (untracked files included, real index
-      untouched) and `task-review` records its sha256. Add `--split top-level` when one patch is too
-      large for a single reviewer seat. Before running it: MUST read
-      docs/development/agent-routing.md § Review handoff (it also holds the manual fallback).
+   1. After verification passes, run `task-brief --patch`. It writes `<drafts>/TASK/changes.diff`
+      and `changes.json` (untracked files included, real index untouched) and `task-review` records
+      its sha256. Add `--split top-level` when one patch is too large for a single reviewer seat.
+      Before running it: MUST read docs/development/agent-routing.md § Review handoff (it also holds
+      the manual fallback).
    2. Give the brief, the patch path and the reference revisions to sdk-contract-reviewer and
       embedded-arch-reviewer. Reviewers have no shell and are read-only; they read the files named
       in the brief's `approved_artifacts` and the surrounding code. They get paths, not contents.

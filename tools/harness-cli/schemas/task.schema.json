@@ -10,7 +10,7 @@
       "additionalProperties": false,
       "required": ["path", "digest", "approver_ref", "prerequisites"],
       "properties": {
-        "path": {"type": "string", "minLength": 1, "description": "Worktree-relative Markdown path."},
+        "path": {"type": "string", "minLength": 1, "description": "Markdown path relative to the drafts root, for example ID/spec.md."},
         "digest": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$", "description": "Git blob digest from hash-object --no-filters."},
         "approver_ref": {"type": "string", "minLength": 1, "description": "Reference to explicit human approval."},
         "prerequisites": {"type": "array", "description": "Earlier approved digests in intent, spec order.", "items": {"type": "string", "description": "One upstream approval digest."}},
@@ -114,6 +114,11 @@
         "description": "Value for each named entry. Task decision answers keyed by decision name."
       },
       "description": "Task decision answers keyed by decision name."
+    },
+    "preexisting": {
+      "type": "object",
+      "description": "Files already changed when the task began, kept out of its scope by task-init --preexisting carry: path to the Git blob hash recorded then. A file is exempt only while its current blob hash equals the recorded one.",
+      "additionalProperties": {"type": "string", "minLength": 1, "description": "Git blob hash, or deleted for a file that was removed."}
     },
     "unresolved": {
       "type": "array",

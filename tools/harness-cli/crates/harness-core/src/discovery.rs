@@ -60,13 +60,20 @@ Task operations:
   task-history [--limit N] [--task ID] [--json]
     To preview retention use --prune-keep N; add --apply to prune.
     List archived completions. Use --entry ENTRY by itself to read the full handoff.
-  task-init --kind KIND [--id ID] [--baseline REF] [--json]
-    Scaffold .harness/tasks/ID/task.json; placeholders stay assessment gaps. Also checkpoints the
-    working tree and lists protected files holding uncommitted work.
+  task-init --kind KIND [--id ID] [--baseline REF] [--preexisting adopt|carry] [--json]
+    Scaffold DRAFTS/ID/task.json (DRAFTS is the drafts root from `paths`); placeholders stay
+    assessment gaps. Also checkpoints the working tree and lists protected files holding
+    uncommitted work. A tree with changes outside .harness/ is refused (reason dirty_tree) unless
+    --preexisting adopt (they become task changes) or carry (they stay out of scope while their
+    bytes are unchanged; needs the HEAD baseline) is given.
   task-approve --input TASK.json --stage intent|spec|plan --approver-ref REF --decision TEXT [--json]
-    Record the human's approval of .harness/tasks/ID/STAGE.md in task.json (path, digest,
-    prerequisites, decision). Run it only after the human approved that exact file; earlier stages
-    must be recorded and current. It never approves anything by itself.
+    Record the human's approval of DRAFTS/ID/STAGE.md in task.json (path relative to DRAFTS,
+    digest, prerequisites, decision). Run it only after the human approved that exact file; earlier
+    stages must be recorded and current. The plan stage also refuses changes outside the plan's
+    Edit paths and a red baseline that cannot be verified. It never approves anything by itself.
+  task-migrate-drafts [--json]
+    Move task folders from .harness/tasks into the drafts root and rewrite approval paths; refuses
+    a name collision. Rerun task-plan for each moved task.
   checkpoint [--id NAME | --list | --dirty] [--json]
     Commit the whole working tree to refs/harness/checkpoint/NAME. A name is create-only: an
     existing one is refused (exit 2). --dirty only lists the protected files holding uncommitted

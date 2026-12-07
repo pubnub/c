@@ -339,7 +339,10 @@ fn git_runtime_is_worktree_private_and_drafts_remain_editable() {
         .call(&["task-init", "--kind", "change", "--id", "fixture"])
         .status
         .success());
-    assert!(r.root.join(".harness/tasks/fixture/task.json").is_file());
+    // Drafts live per worktree beside the runtime state, not in the checkout.
+    assert_eq!(main["drafts"], json!(state.join("tasks")));
+    assert!(state.join("tasks/fixture/task.json").is_file());
+    assert!(!r.root.join(".harness/tasks").exists());
     r.prepare();
     assert!(r.call(&["task-verify"]).status.success());
     assert!(state.join("active-task.json").is_file());
@@ -358,6 +361,7 @@ fn git_runtime_is_worktree_private_and_drafts_remain_editable() {
     assert!(result.status.success());
     let other = json_out(&result);
     assert_ne!(other["runtime"], main["runtime"]);
+    assert_ne!(other["drafts"], main["drafts"]);
     assert_eq!(other["shared"], main["shared"]);
     assert!(!PathBuf::from(other["runtime"].as_str().unwrap())
         .join("active-task.json")
@@ -448,7 +452,8 @@ fn full_two_review_task_completion_is_available_without_sdk() {
     let entry = json_out(&written);
     let id = entry["entry"].as_str().unwrap();
     assert_eq!(entry["created"], true);
-    assert_eq!(json_out(&archive())["created"], false);
+    // The pointer is gone, so a second archive has no active task to read.
+    assert!(!archive().status.success());
     let list = json_out(&r.call(&["task-history", "--task", "LOCAL-fixture"]));
     assert_eq!(list["entries"].as_array().unwrap().len(), 1);
     assert_eq!(list["entries"][0]["task_id"], "LOCAL-fixture");
@@ -481,11 +486,50 @@ fn full_two_review_task_completion_is_available_without_sdk() {
             .code(),
         Some(2)
     );
-    assert!(r.call(&["task-brief"]).status.success());
     assert!(r.call(&["self-check"]).status.success());
+    // Selecting the task again and then changing its source blocks the archive.
+    r.replan();
     fs::write(r.root.join("src/example.py"), "changed source").unwrap();
     assert_eq!(archive().status.code(), Some(1));
 }
+#[test]
+fn task_archive_clears_active_pointer() {
+    let r = Repo::new();
+    r.prepare();
+    let summary = r.root.join(".harness/outcome.md");
+    fs::write(&summary, "# Fixed fixture").unwrap();
+    assert!(r.call(&["task-verify"]).status.success());
+    assert!(r.call(&["task-brief", "--patch"]).status.success());
+    r.approve("general");
+    r.approve("compatibility");
+    assert!(r.call(&["complete"]).status.success());
+    let pointer = r.root.join(".harness/active-task.json");
+    assert!(pointer.is_file());
+    let archived = r.call(&[
+        "task-archive",
+        "--id",
+        "LOCAL-fixture",
+        "--summary",
+        summary.to_str().unwrap(),
+    ]);
+    assert!(
+        archived.status.success(),
+        "{}",
+        String::from_utf8_lossy(&archived.stderr)
+    );
+    assert!(!pointer.exists(), "archive left the active-task pointer");
+    // No stale plan is read any more: complete reports no active task instead.
+    let after = r.call(&["complete"]);
+    assert!(!after.status.success());
+    assert_eq!(
+        json_out(&r.call(&["task-history", "--task", "LOCAL-fixture"]))["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[test]
 fn task_history_pruning_previews_and_keeps_newest_handoffs() {
     let r = Repo::new();
@@ -515,9 +559,12 @@ fn task_approval_digests_and_prerequisites_gate_completion() {
     r.prepare();
     let mut task: Value = serde_json::from_slice(&fs::read(r.task()).unwrap()).unwrap();
     let review = |stage: &str, body: &str, prerequisites: Vec<Value>| {
-        let path = format!(".harness/{stage}.md");
-        fs::write(r.root.join(&path), body).unwrap();
-        let digest = r.git(&["hash-object", "--no-filters", "--", &path]);
+        // Approval paths are relative to the drafts root (`.harness/tasks` in this fixture).
+        let path = format!("fixture/{stage}.md");
+        let file = r.root.join(".harness/tasks").join(&path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, body).unwrap();
+        let digest = r.git(&["hash-object", "--no-filters", "--", file.to_str().unwrap()]);
         json!({"path": path, "digest": digest.trim(), "approver_ref": "fixture approval",
                "prerequisites": prerequisites})
     };
@@ -1601,6 +1648,7 @@ fn every_command_accepts_json_and_prints_one_json_value() {
                 "probe",
             ]),
         ),
+        ("task-migrate-drafts", strings(&["task-migrate-drafts"])),
         ("task-assess", strings(&["task-assess", "--input", &task])),
         (
             "task-plan",
@@ -2582,32 +2630,34 @@ fn tested_plan(name: &str) -> String {
 /// A fixture task with R1 tested by CTest target `name`, its red baseline and approvals of
 /// intent, spec and plan recorded over the current files.
 fn approved_tested_task(r: &Repo, name: &str) {
-    fs::create_dir_all(r.root.join(".harness")).unwrap();
+    // Approved documents live in the drafts folder `.harness/tasks/fixture`, as `task-approve`
+    // records them; the unapproved plan the task is first planned from sits in `.harness`.
+    let folder = r.root.join(".harness/tasks/fixture");
+    fs::create_dir_all(&folder).unwrap();
     red_iteration(r, "iteration-fixture", name, true);
-    fs::write(
-        r.root.join(".harness/red-baseline.md"),
-        format!("| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n| R1 | {name} | failed as expected | iteration-fixture | test_case_rejects_moved_member |\n"),
-    )
-    .unwrap();
+    let baseline = format!("| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n| R1 | {name} | failed as expected | iteration-fixture | test_case_rejects_moved_member |\n");
+    fs::write(r.root.join(".harness/red-baseline.md"), &baseline).unwrap();
+    fs::write(folder.join("red-baseline.md"), &baseline).unwrap();
     r.prepare_with(
         &tested_plan(name),
         json!([{"id":"R1","outcome":"Selected behavior passes","evidence_required":["unit-tests"]}]),
     );
-    fs::write(r.root.join(".harness/intent.md"), "intent").unwrap();
-    fs::write(r.root.join(".harness/spec.md"), SPEC_MD).unwrap();
+    fs::write(folder.join("intent.md"), "intent").unwrap();
+    fs::write(folder.join("spec.md"), SPEC_MD).unwrap();
+    fs::write(folder.join("plan.md"), tested_plan(name)).unwrap();
     let digest = |file: &str| {
         r.git(&[
             "hash-object",
             "--no-filters",
             "--",
-            &format!(".harness/{file}"),
+            folder.join(file).to_str().unwrap(),
         ])
         .trim()
         .to_owned()
     };
     let (intent, spec, plan) = (digest("intent.md"), digest("spec.md"), digest("plan.md"));
     let record = |file: &str, digest: &str, prerequisites: Vec<&str>| {
-        json!({"path": format!(".harness/{file}"), "digest": digest, "approver_ref": "fixture approval",
+        json!({"path": format!("fixture/{file}"), "digest": digest, "approver_ref": "fixture approval",
                "prerequisites": prerequisites})
     };
     let mut task: Value = serde_json::from_slice(&fs::read(r.task()).unwrap()).unwrap();
@@ -2691,7 +2741,11 @@ fn planned_name_binds_completion() {
         "{missing}"
     );
     // A renamed CTest target is a plan.md edit: the approved plan goes stale first.
-    fs::write(r.root.join(".harness/plan.md"), tested_plan("t_new")).unwrap();
+    fs::write(
+        r.root.join(".harness/tasks/fixture/plan.md"),
+        tested_plan("t_new"),
+    )
+    .unwrap();
     let stale = missing_of(&r);
     assert!(stale.contains("plan is stale or modified"), "{stale}");
     // Replanning cannot hide that the approval predates the edit.
@@ -2709,6 +2763,29 @@ fn planned_name_binds_completion() {
 }
 
 #[test]
+fn complete_reports_unverifiable_red_baseline() {
+    let r = Repo::new();
+    approved_tested_task(&r, "t_old");
+    assert!(r.call(&["task-verify"]).status.success());
+    let before = missing_of(&r);
+    assert!(!before.contains("red baseline not verifiable"), "{before}");
+    // The red row now cites a run that does not exist; the plan itself is unchanged.
+    fs::write(
+        r.root.join(".harness/tasks/fixture/red-baseline.md"),
+        "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n| R1 | t_old | failed as expected | iteration-missing | some_case |\n",
+    )
+    .unwrap();
+    let after = missing_of(&r);
+    assert!(
+        after.contains(
+            "red baseline not verifiable: R1: red-baseline run iteration-missing not found"
+        ),
+        "{after}"
+    );
+    assert!(!r.call(&["complete"]).status.success());
+}
+
+#[test]
 fn rename_after_approval_stales_plan_and_reviews() {
     let r = Repo::new();
     approved_tested_task(&r, "t_old");
@@ -2718,7 +2795,11 @@ fn rename_after_approval_stales_plan_and_reviews() {
     let assess =
         |r: &Repo| json_out(&r.call(&["task-assess", "--input", r.task().to_str().unwrap()]));
     assert_eq!(assess(&r)["ready"], true);
-    fs::write(r.root.join(".harness/plan.md"), tested_plan("t_new")).unwrap();
+    fs::write(
+        r.root.join(".harness/tasks/fixture/plan.md"),
+        tested_plan("t_new"),
+    )
+    .unwrap();
     let after = assess(&r);
     assert_eq!(
         after["gaps"][0],

@@ -10,7 +10,7 @@
     },
     "path": {
       "type": "string",
-      "description": "Checkout-relative path of the approved Markdown file; editing it afterwards makes the approval stale and the plan must be approved again."
+      "description": "Path of the approved Markdown file relative to the drafts root, for example ID/spec.md; editing it afterwards makes the approval stale and the plan must be approved again."
     },
     "digest": {
       "type": "string",

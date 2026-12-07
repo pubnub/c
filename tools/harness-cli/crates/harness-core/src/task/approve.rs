@@ -5,16 +5,22 @@
 //! document bytes with the digest the assessment re-checks, so a later edit of the file is a gap.
 
 use super::contract::{file_digest, read, Approvals, STAGES};
-use crate::{cli::value, evidence::write_json, Result};
+use crate::{
+    cli::value,
+    evidence::{changed, write_json},
+    model::Config,
+    Result,
+};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
 /// Record `approvals.STAGE` in task.json. `args`: `--input TASK --stage intent|spec|plan
 /// --approver-ref REF --decision TEXT`; prints the recorded stage, path, digest, prerequisites.
 ///
-/// Errors (exit 2): empty reference or decision, task.json outside `.harness/tasks/ID`, a missing
-/// document, or an earlier stage that is absent or no longer current.
-pub(super) fn run(root: &Path, args: &[String]) -> Result<i32> {
+/// Errors (exit 2): empty reference or decision, task.json outside the drafts root, a missing
+/// document, or an earlier stage that is absent or no longer current. The plan stage also refuses
+/// files changed outside the plan's Edit paths and a red baseline that cannot be verified.
+pub(super) fn run(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     let input = value(args, "--input").ok_or("task-approve requires --input TASK.json")?;
     let stage = value(args, "--stage").ok_or("task-approve requires --stage")?;
     let reference = value(args, "--approver-ref").ok_or("task-approve requires --approver-ref")?;
@@ -27,14 +33,21 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32> {
     }
     let task = read(&input)?;
     let root = fs::canonicalize(root)?;
-    let dir = super::documents::task_directory(&root, &input)
-        .ok_or("task-approve needs task.json at .harness/tasks/ID/task.json")?;
+    let dir = super::documents::task_directory(&root, &input).ok_or_else(|| {
+        format!(
+            "task-approve needs task.json at {}/ID/task.json",
+            super::documents::drafts_root(&root).display()
+        )
+    })?;
+    let drafts = super::documents::drafts_root(&root);
+    let drafts = fs::canonicalize(&drafts).unwrap_or(drafts);
     let artifact = dir.join(format!("{stage}.md"));
     let resolved = fs::canonicalize(&artifact)
         .ok()
-        .filter(|p| p.is_file() && p.starts_with(&root))
+        .filter(|p| p.is_file() && p.starts_with(&drafts))
         .ok_or_else(|| format!("{} is missing; write it first", artifact.display()))?;
-    let relative = super::documents::relative(&root, &resolved);
+    // Approvals store the path relative to the drafts root, e.g. `ID/spec.md`.
+    let relative = super::documents::drafts_relative(&root, &resolved);
     // Earlier stages must be present and current, in order; their digests become prerequisites.
     let mut prerequisites = Vec::new();
     for earlier in &STAGES[..position] {
@@ -66,7 +79,38 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32> {
             .into());
         }
     }
-    let digest = file_digest(&root, &relative).ok_or("cannot hash the document")?;
+    if stage == "plan" {
+        // The plan fixes what the task may change and how its failing baseline is proved; both
+        // must already hold, so the engineer never approves a plan the worktree contradicts.
+        let text = fs::read_to_string(&resolved)?;
+        if let Some(lines) = super::documents::section(&text, "Edit paths") {
+            let (entries, _) = super::documents::edit_paths(&lines);
+            let files = changed(&root, Some(&task.baseline), false)?;
+            let scope = super::documents::outside_scope(&root, &entries, &files, &task.preexisting);
+            if !scope.gaps.is_empty() {
+                let paths: Vec<_> = scope
+                    .gaps
+                    .iter()
+                    .filter_map(|gap| gap.strip_prefix("changed outside plan edit paths: "))
+                    .collect();
+                return Err(format!(
+                    "cannot approve plan: changed outside plan edit paths: {}",
+                    paths.join(", ")
+                )
+                .into());
+            }
+        }
+        let red = super::assessment::red_run_gaps(&root, c, &task, &input);
+        if !red.is_empty() {
+            return Err(format!(
+                "cannot approve plan: red baseline not verifiable: {}",
+                red.join("; ")
+            )
+            .into());
+        }
+    }
+    let digest =
+        file_digest(&root, &resolved.to_string_lossy()).ok_or("cannot hash the document")?;
     let mut doc: Value = serde_json::from_slice(&fs::read(&input)?)?;
     let approvals = doc
         .as_object_mut()

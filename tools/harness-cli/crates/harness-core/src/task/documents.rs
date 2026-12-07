@@ -14,11 +14,12 @@
 //! spec.md owns each requirement's ID (`### ID` under `## Requirements`) and outcome (the body).
 //!
 //! plan.md is located at `approvals.plan.path` when recorded, else `<task dir>/plan.md`, where the
-//! task dir is the directory of task.json (`.harness/tasks/ID` for a task kept there). Evaluating
+//! task dir is the directory of task.json (`<drafts root>/ID` for a task kept there; the drafts
+//! root is `<runtime dir>/tasks`, see `drafts_root`, and approval paths are relative to it). Evaluating
 //! a task contract requires it; operations that read no contract never look for it. spec.md is
 //! located the same way from `approvals.spec.path`.
 
-use super::contract::{file_digest, Contract};
+use super::contract::{current_blob, file_digest, Contract};
 use crate::evidence::lower_hex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -28,9 +29,68 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Directory of `input` when it is `.harness/tasks/ID/task.json`; None for any other location.
+/// Where task drafts live: `<runtime dir>/tasks`, which is `<git-dir>/harness/tasks` for a
+/// repository that opts into worktree-private state (one folder per worktree) and
+/// `.harness/tasks` otherwise.
+pub(crate) fn drafts_root(root: &Path) -> PathBuf {
+    crate::state::directory(root).join("tasks")
+}
+
+/// Absolute path of a draft stored relative to the drafts root, as approvals record it.
+pub(super) fn draft_path(root: &Path, stored: &str) -> PathBuf {
+    drafts_root(root).join(stored)
+}
+
+/// Form of `path` relative to the drafts root with `/` separators; the checkout-relative form
+/// when `path` lies elsewhere.
+pub(super) fn drafts_relative(root: &Path, path: &Path) -> String {
+    let drafts = drafts_root(root);
+    let drafts = fs::canonicalize(&drafts).unwrap_or(drafts);
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    match path.strip_prefix(&drafts) {
+        Ok(inside) => inside.to_string_lossy().replace('\\', "/"),
+        Err(_) => relative(root, &path),
+    }
+}
+
+/// Task folders under `.harness/tasks` of the checkout that the drafts root no longer reads.
+/// Empty when both locations are the same directory.
+pub(crate) fn legacy_drafts(root: &Path) -> Vec<PathBuf> {
+    let legacy = root.join(".harness/tasks");
+    let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    if same(&legacy, &drafts_root(root)) {
+        return vec![];
+    }
+    let mut found: Vec<PathBuf> = fs::read_dir(&legacy)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.join("task.json").is_file())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Gaps that name each task folder still left in the legacy draft location.
+pub(crate) fn legacy_gaps(root: &Path) -> Vec<String> {
+    legacy_drafts(root)
+        .iter()
+        .map(|path| {
+            format!(
+                "legacy draft location: {}; run task-migrate-drafts",
+                path.display()
+            )
+        })
+        .collect()
+}
+
+/// Directory of `input` when it is `<drafts root>/ID/task.json`; None for any other location.
 pub(super) fn task_directory(root: &Path, input: &str) -> Option<PathBuf> {
-    let tasks = root.join(".harness/tasks");
+    let tasks = drafts_root(root);
     let tasks = fs::canonicalize(&tasks).unwrap_or(tasks);
     let input = fs::canonicalize(input).ok()?;
     let parent = input.parent()?;
@@ -61,7 +121,7 @@ pub(super) fn relative(root: &Path, path: &Path) -> String {
 /// Existing plan.md of the task: the approved path when recorded, else `<task dir>/plan.md`.
 pub(super) fn plan_file(root: &Path, task: &Contract, input: &str) -> Option<PathBuf> {
     if let Some(approval) = task.approvals.as_ref().and_then(|a| a.plan.as_ref()) {
-        let path = root.join(&approval.path);
+        let path = draft_path(root, &approval.path);
         if path.is_file() {
             return Some(path);
         }
@@ -73,7 +133,7 @@ pub(super) fn plan_file(root: &Path, task: &Contract, input: &str) -> Option<Pat
 /// Existing spec.md of the task: the approved path when recorded, else `<task dir>/spec.md`.
 pub(super) fn spec_file(root: &Path, task: &Contract, input: &str) -> Option<PathBuf> {
     if let Some(approval) = task.approvals.as_ref().and_then(|a| a.spec.as_ref()) {
-        let path = root.join(&approval.path);
+        let path = draft_path(root, &approval.path);
         if path.is_file() {
             return Some(path);
         }
@@ -139,16 +199,42 @@ pub(super) fn covered(entries: &[String], path: &str) -> bool {
         .any(|e| e == path || (e.ends_with('/') && path.starts_with(e.as_str())))
 }
 
-/// Gaps for changed paths no edit path covers. Harness state under `.harness/` is never scope.
+/// Result of a scope check: gaps for paths outside the edit paths, and the paths exempted
+/// because they were already changed when the task began and still hold those bytes.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct ScopeCheck {
+    pub gaps: Vec<String>,
+    pub preexisting_unchanged: Vec<String>,
+}
+
+/// Check changed paths against the edit paths. Harness state under `.harness/` is never scope.
+///
+/// A path in `preexisting` (path to the Git blob hash recorded at task-init) is exempt only while
+/// its current blob hash still equals the recorded one; a file the task edited counts again.
 pub(super) fn outside_scope<'a>(
+    root: &Path,
     entries: &[String],
     changed: impl IntoIterator<Item = &'a String>,
-) -> Vec<String> {
-    changed
-        .into_iter()
-        .filter(|p| !p.starts_with(".harness/") && !covered(entries, p))
-        .map(|p| format!("changed outside plan edit paths: {p}"))
-        .collect()
+    preexisting: &BTreeMap<String, String>,
+) -> ScopeCheck {
+    let mut check = ScopeCheck::default();
+    for p in changed {
+        if p.starts_with(".harness/") {
+            continue;
+        }
+        if let Some(recorded) = preexisting.get(p.as_str()) {
+            if &current_blob(root, p) == recorded {
+                check.preexisting_unchanged.push(p.clone());
+                continue;
+            }
+        }
+        if !covered(entries, p) {
+            check
+                .gaps
+                .push(format!("changed outside plan edit paths: {p}"));
+        }
+    }
+    check
 }
 
 /// Cells of every table row in `lines`; the header and separator rows are included as cells.
@@ -481,8 +567,9 @@ mod tests {
         assert!(!covered(&entries, "srcx/y.c"));
         assert!(!covered(&entries, "a.c.orig"));
         let changed = vec!["a.c".to_owned(), "b.c".to_owned(), ".harness/t".to_owned()];
+        let none = BTreeMap::new();
         assert_eq!(
-            outside_scope(&entries, &changed),
+            outside_scope(Path::new("."), &entries, &changed, &none).gaps,
             ["changed outside plan edit paths: b.c"]
         );
     }

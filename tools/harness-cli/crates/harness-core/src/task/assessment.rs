@@ -6,14 +6,15 @@
 use super::{
     contract::{Approvals, Contract, STAGES},
     documents::{
-        cmake_corpus, edit_paths, has_row, literal_present, plan_file, section, table_rows,
+        cmake_corpus, drafts_root, edit_paths, has_row, legacy_gaps, literal_present,
+        outside_scope, plan_edit_paths, plan_file, section, table_rows,
     },
     proof::{resolve, Resolved},
 };
 use crate::{
     config::select,
     coverage_lines::{REPORT_KIND, UNAVAILABLE, UNKNOWN_TOOLCHAIN},
-    evidence::fresh_record,
+    evidence::{changed, fresh_record},
     model::Config,
     Result,
 };
@@ -32,10 +33,21 @@ pub(super) fn assess_with_evidence(
     input: &str,
 ) -> Result<Value> {
     let mut value = assess(root, c, task, input)?;
-    let red = red_run_gaps(root, c, task, input);
-    if !red.is_empty() {
+    // Evidence that depends on the worktree or on where drafts live; `assess` must not read it,
+    // because the plan embeds `assess`.
+    let mut extra = red_run_gaps(root, c, task, input);
+    extra.extend(legacy_gaps(root));
+    if let Some(entries) = plan_edit_paths(root, task, input) {
+        if let Ok(files) = changed(root, Some(&task.baseline), false) {
+            let scope = outside_scope(root, &entries, &files, &task.preexisting);
+            extra.extend(scope.gaps);
+            value["preexisting_unchanged"] = json!(scope.preexisting_unchanged);
+        }
+    }
+    value["drafts_dir"] = json!(drafts_root(root));
+    if !extra.is_empty() {
         if let Some(gaps) = value["gaps"].as_array_mut() {
-            gaps.extend(red.into_iter().map(Value::String));
+            gaps.extend(extra.into_iter().map(Value::String));
         }
         mark_not_ready(&mut value);
     }
@@ -101,7 +113,7 @@ fn mark_not_ready(value: &mut Value) {
 /// the JUnit files in that directory must report the planned CTest test as failed, and the failing
 /// case must be named and, when the run kept logs, appear in them. The check only reads the report;
 /// it never runs a test. A requirement without any row is already reported by `assess`.
-fn red_run_gaps(root: &Path, c: &Config, task: &Contract, input: &str) -> Vec<String> {
+pub(super) fn red_run_gaps(root: &Path, c: &Config, task: &Contract, input: &str) -> Vec<String> {
     let mut gaps = vec![];
     let (resolved, _) = resolve(root, c.task_types.get(&task.kind), task, input);
     let Some(plan) = plan_file(root, task, input) else {

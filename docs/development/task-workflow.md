@@ -20,13 +20,21 @@ the wrapper: a `cpp-wrapper` task requires the `cpp*` coverage labels.
 ### Before editing
 
 For every SDK implementation task, create and review these documents in order under
-`.harness/tasks/<id>/`. Use a few lines per file for a small fix.
+`<drafts>/<id>/`. Use a few lines per file for a small fix.
 
 | Checkpoint     | Record      | What the engineer approves                                                             |
 | -------------- | ----------- | -------------------------------------------------------------------------------------- |
 | Intent         | `intent.md` | Problem, origin, affected users, desired outcome, scope and constraints                |
 | Specification  | `spec.md`   | Requirement IDs and observable outcomes, interfaces, assumptions, unresolved decisions |
 | Implementation | `plan.md`   | File and work order, applicable skills, risks, Edit paths, Red targets and waivers     |
+
+Before drafting `intent.md`, run `bash tools/harness.sh checkpoint --dirty`. If it lists files, stop
+and ask the engineer which pre-existing mode to use (§ Pre-existing changes). Do not draft until
+that is answered.
+
+Before presenting `plan.md` for approval, list the files changed since the baseline, including
+untracked ones, and check that `## Edit paths` covers each one. A changed path that the plan does
+not cover means the plan is not ready.
 
 Draft only the current artifact. Each stage runs a question loop: ask targeted questions where an
 answer can change an observable requirement, constraint or implementation decision, and present the
@@ -122,7 +130,7 @@ tools/harness/harness.json § task_types). Kinds `sdk` and `cpp-wrapper` require
 Record each approval after the engineer has approved that exact file:
 
 ```sh
-bash tools/harness.sh task-approve --input .harness/tasks/TICKET/task.json --stage intent \
+bash tools/harness.sh task-approve --input <drafts>/TICKET/task.json --stage intent \
   --approver-ref REF --decision "TEXT"
 ```
 
@@ -154,9 +162,9 @@ does not establish the red case.
 The test designer returns, per test, the requirement ID, the CTest target name and the expected
 failure. The coordinator writes them into `## Red targets` of `plan.md` before plan approval, runs
 each target through the harness and records the actual results and case names in
-`.harness/tasks/TASK/red-baseline.md`. `red-baseline.md` is evidence for review, not an approval
-artifact, and editing it does not stale the plan. A target name that differs from the plan is a plan
-edit, not a deviation entry.
+`<drafts>/TASK/red-baseline.md`. `red-baseline.md` is evidence for review, not an approval artifact,
+and editing it does not stale the plan. A target name that differs from the plan is a plan edit, not
+a deviation entry.
 
 Each row reads `requirement | CTest target | observed result | run | failing case`. The run is a
 verify run ID or an `iterate` report path under `.git/harness/iterations/`. `task-assess` reads that
@@ -164,6 +172,15 @@ run's JUnit report and reports a gap when the run is missing, does not show the 
 the row names no failing case that appears in the run's logs. A target that failed to build counts
 as failed when the run's logs contain its make error line (`{target}] Error`); the failing case is
 then the linker or compiler symbol named in the logs.
+
+A red run made outside the harness, for example in a container, is recorded as an external run: a
+folder inside the task folder with an `external-run.json` manifest (image, commands, target, exit
+codes, logs). The row names that folder. `task-assess` checks the manifest, the target, the failing
+case and the target failure in the logs. The manifest is written by the coordinator, so the harness
+cannot prove the commands ran; say so in the deviation record.
+
+`task-approve --stage plan` refuses a plan whose tested red rows are not verifiable. `complete`
+checks the same rows again, so a red row cannot pass only at plan time.
 
 Hand the test and its baseline evidence back before the implementer changes production code. Keep
 the agreed assertions fixed while repairing the implementation. The coordinator checks the test diff
@@ -245,17 +262,17 @@ into implementation when requested. Connector reads do not authorize issue, PR o
 # Scaffold task.json for a registered kind (also checkpoints the tree and lists protected files
 # with uncommitted work: pass that list to every worker). Leave task.json unedited until plan approval.
 bash tools/harness.sh task-init --kind sdk --id TICKET
-bash tools/harness.sh task-assess --input .harness/tasks/TICKET/task.json
+bash tools/harness.sh task-assess --input <drafts>/TICKET/task.json
 # Record each stage the engineer approved (intent, spec, plan; § Approvals).
-bash tools/harness.sh task-approve --input .harness/tasks/TICKET/task.json --stage intent --approver-ref REF --decision "TEXT"
+bash tools/harness.sh task-approve --input <drafts>/TICKET/task.json --stage intent --approver-ref REF --decision "TEXT"
 # Refresh the dirty-file list just before each implementer handoff (read-only; writes no ref).
 bash tools/harness.sh checkpoint --dirty
 # While implementing, run the focused loop.
 bash tools/harness.sh iterate --profile P --target T --tests REGEX
 # After the final changes, bind verification to the checkout. Editing task.json, plan.md or an
 # approved file afterwards makes the plan stale: task-open refuses until task-plan is rerun.
-bash tools/harness.sh task-plan --input .harness/tasks/TICKET/task.json --output .harness/tasks/TICKET/plan.json
-bash tools/harness.sh task-open --input .harness/tasks/TICKET/task.json --plan .harness/tasks/TICKET/plan.json --reviews-dir .harness/tasks/TICKET
+bash tools/harness.sh task-plan --input <drafts>/TICKET/task.json --output <drafts>/TICKET/plan.json
+bash tools/harness.sh task-open --input <drafts>/TICKET/task.json --plan <drafts>/TICKET/plan.json --reviews-dir <drafts>/TICKET
 # Run EVERY profile in the contract with its declared baseline.
 bash tools/harness.sh task-verify --reuse-fresh --jobs 4 --detach
 # Use the printed JOB_ID; run this one waiter through host background completion if needed.
@@ -288,6 +305,20 @@ Review fields: `reviews[]` and `routing_audit` in `schema --name completion`, `r
 - **Integration.** The `integration` profile builds curl and socket and runs tests against live
   services. Add it to a contract or run it only with explicit approval (owner: AGENTS.md § Ask
   first).
+
+### Pre-existing changes
+
+`task-init` stops when the working tree holds uncommitted files outside `.harness/` that the task
+does not own. It exits 2 with reason `dirty_tree` and lists the files. Choose one of:
+
+- `--preexisting adopt`: the files become task changes. They must be in `## Edit paths` and are
+  scope-checked.
+- `--preexisting carry`: the baseline becomes HEAD, and the files are recorded with their blob
+  hashes. Untouched carried files are excluded from scope. An edit to one of them is checked again.
+  Carry needs the baseline at HEAD, and it prints a yellow warning naming the carried files.
+
+Commit or stash unrelated work first when you can. The scope check runs again at plan approval, so a
+change outside `## Edit paths` stops approval before implementation starts.
 
 ### The final gate
 
@@ -364,7 +395,7 @@ override or authentication of a user's approval in local JSON.
 After `complete` passes, write the human handoff to Markdown and archive it explicitly:
 
 ```sh
-bash tools/harness.sh task-archive --id TASK --summary .harness/tasks/TASK/outcome.md
+bash tools/harness.sh task-archive --id TASK --summary <drafts>/TASK/outcome.md
 bash tools/harness.sh task-history --limit 10
 bash tools/harness.sh task-history --task TASK
 bash tools/harness.sh task-history --entry ENTRY
@@ -395,10 +426,17 @@ This operates on archive records only and does not remove reviewer receipts or r
 ## Locate harness files
 
 Run `bash tools/harness.sh paths --json` to locate the checkout's runtime files, editable drafts and
-shared history. Runtime state uses the checkout's private Git directory. Drafts remain in
-`.harness/tasks/` for normal editing. Shared receipts and completion history use the common Git
-directory. Worktree removal discards private runtime state and checkout-local drafts. Archive
-outcomes that should survive, and save any unfinished drafts you want to keep.
+shared history. `<drafts>` in this document means the `drafts` value from that output: the
+checkout's private Git directory plus `harness/tasks`, for example `.git/harness/tasks` in the main
+checkout and `.git/worktrees/NAME/harness/tasks` in a linked worktree. Runtime state and drafts both
+use the private Git directory. Shared receipts and completion history use the common Git directory.
+Worktree removal discards private runtime state and drafts. Archive outcomes that should survive,
+and save any unfinished drafts you want to keep.
+
+Drafts from before this location are found under `.harness/tasks/`. `task-init` and `task-assess`
+report each one as a gap, `legacy draft location`. Run `bash tools/harness.sh task-migrate-drafts`
+once: it moves each folder, rewrites its approval paths, and asks you to rerun `task-plan` for each
+moved task, because the plan binds the task file.
 
 ## Feedback and repair loops
 
@@ -406,8 +444,8 @@ During implementation, diagnose and repair ordinary failures without asking the 
 the smallest failure, state the hypothesis, make a focused correction and rerun `iterate`. Run
 `task-verify` and obtain fresh reviewer verdicts on the integrated result.
 
-After each unresolved cycle, append an attempt entry to `.harness/tasks/<id>/attempts.md`: cycle,
-run ID, stage ID, hypothesis, change and result. Attempts are not decisions.
+After each unresolved cycle, append an attempt entry to `<drafts>/<id>/attempts.md`: cycle, run ID,
+stage ID, hypothesis, change and result. Attempts are not decisions.
 
 Record each successful decision that departs from the approved intent, spec or plan in
 `deviations.md`, with its reason, justification and pros and cons. Inside this automatic loop, a

@@ -134,7 +134,7 @@ evaluates acceptance and required reviews. Job status is not review approval.
 
 If no harness operation does what you need, STOP. Do not run the raw tool and do not change the
 harness unless the task explicitly authorizes harness work (owner: AGENTS.md § Validation). Put this
-block in the report; inside a task the same text goes to `.harness/tasks/ID/tooling-gap.md`:
+block in the report; inside a task the same text goes to `<drafts>/ID/tooling-gap.md`:
 
 ```text
 Tooling gap
