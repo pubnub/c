@@ -29,6 +29,10 @@ struct Descriptor {
     #[serde(default)]
     environment: BTreeMap<String, String>,
     #[serde(default)]
+    configure_environment: BTreeMap<String, String>,
+    #[serde(default)]
+    configure_directories: Vec<String>,
+    #[serde(default)]
     extra_inputs: Vec<String>,
 }
 fn default_operations() -> Vec<String> {
@@ -322,6 +326,22 @@ impl extensions::RepositoryAdapter for External {
             .expect("active context")
             .descriptor
             .environment
+            .clone()
+    }
+    fn configure_environment(&self) -> BTreeMap<String, String> {
+        CONTEXT
+            .get()
+            .expect("active context")
+            .descriptor
+            .configure_environment
+            .clone()
+    }
+    fn configure_directories(&self) -> Vec<String> {
+        CONTEXT
+            .get()
+            .expect("active context")
+            .descriptor
+            .configure_directories
             .clone()
     }
     fn extra_inputs(&self, _: &Path) -> Vec<String> {

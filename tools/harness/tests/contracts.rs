@@ -195,6 +195,14 @@ fn subprocess_fixture() {
             std::io::stdout().write_all(&vec![b'x'; 2_000_000]).unwrap();
             std::io::stderr().write_all(&vec![b'y'; 2_000_000]).unwrap();
         }
+        "env_report" => {
+            for key in ["PUBNUB_FETCHCONTENT_CACHE", "PUBNUB_CCACHE"] {
+                match std::env::var(key) {
+                    Ok(value) => println!("{key}={value}"),
+                    Err(_) => println!("{key}=<unset>"),
+                }
+            }
+        }
         "wait" => thread::sleep(Duration::from_secs(60)),
         "nap" => thread::sleep(Duration::from_secs(2)),
         "child" => {
@@ -6579,6 +6587,153 @@ fn doctor_tools_prints_optional_tool_notes_without_changing_the_verdict() {
             || text.contains("see the package manager documentation for cmocka and ccache"),
         "{text}"
     );
+}
+
+/// True when `line` starts with an ISO-8601 UTC timestamp with milliseconds and a tab.
+fn has_log_timestamp(line: &str) -> bool {
+    let shape = b"dddd-dd-ddTdd:dd:dd.dddZ\t";
+    let bytes = line.as_bytes();
+    if bytes.len() < shape.len() {
+        return false;
+    }
+    for (expected, byte) in shape.iter().zip(bytes) {
+        let matches = if *expected == b'd' {
+            byte.is_ascii_digit()
+        } else {
+            byte == expected
+        };
+        if !matches {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when some log line, after its timestamp, is exactly `text`.
+fn log_reports(log: &str, text: &str) -> bool {
+    let suffix = format!("\t{text}");
+    for line in log.lines() {
+        if has_log_timestamp(line) && line.ends_with(&suffix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run a stage named `sdk-configure` that prints its cache variables, under an isolated HOME and
+/// PATH. Return the repository (it owns the temporary directory) and the stage stdout log.
+#[cfg(unix)]
+fn run_configure_stage(with_ccache: bool, vars: &[(&str, &str)]) -> (Repo, String) {
+    let mut r = Repo::new();
+    r.config["stages"]["sdk-configure"] = fixture_args("env_report");
+    r.config["profiles"]["phase"] = json!(["test", "sdk-configure"]);
+    r.save();
+    let bin = r.root().join("configure-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let paths = std::env::var_os("PATH").unwrap();
+    let git = std::env::split_paths(&paths)
+        .map(|dir| dir.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git on PATH");
+    std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+    if with_ccache {
+        write_exec(&bin.join("ccache"), "#!/bin/sh\nexit 0\n");
+    }
+    let mut cmd = Command::new(BIN);
+    cmd.env_remove("HARNESS_LAUNCHER");
+    cmd.env_remove("HARNESS_CONFIG");
+    cmd.env_remove("PUBNUB_FETCHCONTENT_CACHE");
+    cmd.env_remove("PUBNUB_CCACHE");
+    cmd.env_remove("XDG_CACHE_HOME");
+    cmd.env("HOME", r.root().join("home"));
+    cmd.env("PATH", &bin);
+    for (key, value) in vars {
+        cmd.env(key, value);
+    }
+    cmd.arg("--root").arg(r.root());
+    cmd.args(["verify", "--json"]);
+    let output = cmd.output().unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
+    let stage = stages(&value, "sdk-configure");
+    assert_eq!(stage["status"], "passed", "{value}");
+    let log = fs::read_to_string(stage["stdout"].as_str().unwrap()).unwrap();
+    (r, log)
+}
+
+#[cfg(unix)]
+#[test]
+fn configure_stage_gets_default_fetchcontent_cache_env() {
+    let (r, log) = run_configure_stage(false, &[]);
+    let home = r.root().join("home");
+    let cache = if cfg!(target_os = "macos") {
+        home.join("Library/Caches/pubnub-sdk-c/fetchcontent")
+    } else {
+        home.join(".cache/pubnub-sdk-c/fetchcontent")
+    };
+    let reported = format!("PUBNUB_FETCHCONTENT_CACHE={}", cache.display());
+    assert!(log_reports(&log, &reported), "{log}");
+    let announced = format!("harness: configure environment {reported}");
+    assert!(log_reports(&log, &announced), "{log}");
+    assert!(cache.is_dir(), "the harness creates the cache directory");
+    assert!(log_reports(&log, "PUBNUB_CCACHE=<unset>"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn configure_stage_respects_explicit_empty_cache_env() {
+    let (r, log) = run_configure_stage(false, &[("PUBNUB_FETCHCONTENT_CACHE", "")]);
+    assert!(log_reports(&log, "PUBNUB_FETCHCONTENT_CACHE="), "{log}");
+    assert!(
+        !log.contains("configure environment PUBNUB_FETCHCONTENT_CACHE"),
+        "{log}"
+    );
+    assert!(
+        !r.root().join("home").exists(),
+        "no cache directory is created"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ccache_opt_in_is_injected_only_when_ccache_found() {
+    let (_found, log) = run_configure_stage(true, &[]);
+    assert!(log_reports(&log, "PUBNUB_CCACHE=1"), "{log}");
+    let (_missing, log) = run_configure_stage(false, &[]);
+    assert!(log_reports(&log, "PUBNUB_CCACHE=<unset>"), "{log}");
+    // A value the caller chose is kept even when ccache is available.
+    let (_chosen, log) = run_configure_stage(true, &[("PUBNUB_CCACHE", "0")]);
+    assert!(log_reports(&log, "PUBNUB_CCACHE=0"), "{log}");
+}
+
+#[test]
+fn stage_log_lines_carry_timestamp_prefix() {
+    let mut r = Repo::new();
+    r.config["stages"]["build"] = fixture_args("fail");
+    r.save();
+    let (_, value) = r.verify();
+    let build = stages(&value, "build");
+    assert_eq!(build["status"], "failed", "{value}");
+    let stderr = fs::read_to_string(build["stderr"].as_str().unwrap()).unwrap();
+    assert!(
+        log_reports(&stderr, "error: deliberate fixture failure"),
+        "{stderr}"
+    );
+    let diagnostics = build["diagnostics"].to_string();
+    assert!(
+        !diagnostics.contains("Z\\t"),
+        "timestamp in diagnostics: {diagnostics}"
+    );
+    r.config["stages"]["build"] = fixture_args("pass");
+    r.save();
+    let (_, value) = r.verify();
+    let build = stages(&value, "build");
+    let stdout = fs::read_to_string(build["stdout"].as_str().unwrap()).unwrap();
+    assert!(!stdout.is_empty());
+    for line in stdout.lines() {
+        assert!(has_log_timestamp(line), "line without timestamp: {line:?}");
+    }
+    assert!(log_reports(&stdout, "complete"), "{stdout}");
 }
 
 #[cfg(unix)]

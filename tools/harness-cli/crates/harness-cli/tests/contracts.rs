@@ -3104,10 +3104,14 @@ fn explain_prints_diagnostics_first_and_reads_the_end_of_a_log_with_tail() {
         .iter()
         .find(|l| l["stream"] == "stdout")
         .unwrap();
-    assert_eq!(
-        stdout["lines"],
-        json!(["line1", "line2", "line3", "line4", "line5"])
-    );
+    // Raw stage lines keep the timestamp prefix; the text after the tab is the log line.
+    let body: Vec<&str> = stdout["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap().split_once('\t').unwrap().1)
+        .collect();
+    assert_eq!(body, ["line1", "line2", "line3", "line4", "line5"]);
     assert_eq!(stdout["total_lines"], 30);
     assert_eq!(stdout["tail"], false);
     assert_eq!(stdout["more"], true);
@@ -3121,9 +3125,16 @@ fn explain_prints_diagnostics_first_and_reads_the_end_of_a_log_with_tail() {
         .find(|l| l["stream"] == "stdout")
         .unwrap()
         .clone();
+    // Raw stage lines keep the timestamp prefix; compare the text after the tab.
+    let tail_body: Vec<&str> = log["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap().split_once('\t').unwrap().1)
+        .collect();
     assert_eq!(
-        log["lines"],
-        json!(["line26", "line27", "line28", "line29", "line30"])
+        tail_body,
+        ["line26", "line27", "line28", "line29", "line30"]
     );
     assert_eq!(
         (log["offset"].clone(), log["limit"].clone()),
@@ -3148,7 +3159,7 @@ fn explain_prints_diagnostics_first_and_reads_the_end_of_a_log_with_tail() {
     let text = r.call(&["explain", run, "--stage", "test"]);
     let text = String::from_utf8(text.stdout).unwrap();
     let diagnostic = text.find("diagnostic: ").expect("diagnostics are printed");
-    let first_log_line = text.find("\nline1\n").expect("log excerpt is printed");
+    let first_log_line = text.find("\tline1\n").expect("log excerpt is printed");
     assert!(diagnostic < first_log_line, "{text}");
     assert!(
         text.starts_with("test failed\n"),
@@ -3157,8 +3168,11 @@ fn explain_prints_diagnostics_first_and_reads_the_end_of_a_log_with_tail() {
     let tailed = r.call(&["explain", run, "--stage", "test", "--tail", "3"]);
     let tailed = String::from_utf8(tailed.stdout).unwrap();
     assert!(tailed.contains("diagnostic: "));
-    assert!(tailed.ends_with("line28\nline29\nline30\n"), "{tailed}");
-    assert!(!tailed.contains("\nline1\n"));
+    // Each raw line carries its timestamp prefix, so match the tab-separated text.
+    assert!(tailed.contains("\tline28\n"), "{tailed}");
+    assert!(tailed.contains("\tline29\n"), "{tailed}");
+    assert!(tailed.ends_with("\tline30\n"), "{tailed}");
+    assert!(!tailed.contains("\tline1\n"));
     // --tail and --offset cannot be combined.
     let both = r.call(&["explain", run, "--tail", "3", "--offset", "1"]);
     assert_eq!(both.status.code(), Some(2));

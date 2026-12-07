@@ -329,7 +329,7 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
                                 }
                                 configured.coverage.clear();
                             }
-                            process::run(id, &configured, root, run, stage_jobs)
+                            process::run_stamped(id, &configured, root, run, stage_jobs)
                         }
                     }));
                 }

@@ -4,6 +4,26 @@
 # Compiler configuration: C standard selection, warning flags, sanitizers.
 
 # ---------------------------------------------------------------------------
+# Compiler cache (opt-in): PUBNUB_CCACHE=1 in the environment and ccache on
+# PATH. Launchers the user already set are kept; nothing changes otherwise.
+# ---------------------------------------------------------------------------
+if("$ENV{PUBNUB_CCACHE}" STREQUAL "1")
+    find_program(PUBNUB_CCACHE_PROGRAM ccache)
+    if(PUBNUB_CCACHE_PROGRAM)
+        foreach(_pn_lang C CXX)
+            if(NOT DEFINED CMAKE_${_pn_lang}_COMPILER_LAUNCHER)
+                set(CMAKE_${_pn_lang}_COMPILER_LAUNCHER
+                    "${PUBNUB_CCACHE_PROGRAM}"
+                    CACHE STRING
+                    "${_pn_lang} compiler launcher"
+                )
+                message(STATUS "[PubNub] ${_pn_lang} compiler launcher: ccache")
+            endif()
+        endforeach()
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # C standard
 # ---------------------------------------------------------------------------
 option(PUBNUB_CFG_C99_COMPAT "Build in C99 compatibility mode instead of C11" OFF)

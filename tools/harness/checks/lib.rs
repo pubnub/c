@@ -44,6 +44,12 @@ impl extensions::RepositoryAdapter for Pubnub {
             .map(|v| BTreeMap::from([("SDKROOT".into(), v.into())]))
             .unwrap_or_default()
     }
+    fn configure_environment(&self) -> BTreeMap<String, String> {
+        toolchain::configure_environment().0
+    }
+    fn configure_directories(&self) -> Vec<String> {
+        toolchain::configure_environment().1
+    }
     fn extra_inputs(&self, r: &Path) -> Vec<String> {
         if r.join("CMakeUserPresets.json").exists() {
             vec!["CMakeUserPresets.json".into()]

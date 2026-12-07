@@ -35,7 +35,7 @@ fn run() -> Result<i32> {
         }
         let result = match query.as_str() {
             "describe" => {
-                json!({"protocol_version":1,"name":PUBNUB.name(),"help":PUBNUB.help(),"commands":pubnub_checks::checks::capabilities(),"operations":["check","doctor","iterate"],"queries":["prerequisites","focused"],"environment":PUBNUB.stage_environment(),"extra_inputs":PUBNUB.extra_inputs(&root)})
+                json!({"protocol_version":1,"name":PUBNUB.name(),"help":PUBNUB.help(),"commands":pubnub_checks::checks::capabilities(),"operations":["check","doctor","iterate"],"queries":["prerequisites","focused"],"environment":PUBNUB.stage_environment(),"configure_environment":PUBNUB.configure_environment(),"configure_directories":PUBNUB.configure_directories(),"extra_inputs":PUBNUB.extra_inputs(&root)})
             }
             "prerequisites" => {
                 let stage: Stage = serde_json::from_value(payload["stage"].clone())?;

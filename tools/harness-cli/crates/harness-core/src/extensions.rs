@@ -60,6 +60,14 @@ pub trait RepositoryAdapter: Sync + Send {
     fn stage_environment(&self) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
+    /// Variables added to configure stages only; a variable the caller already set is kept.
+    fn configure_environment(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+    /// Directories created before a configure stage that receives `configure_environment`.
+    fn configure_directories(&self) -> Vec<String> {
+        vec![]
+    }
     fn extra_inputs(&self, _: &Path) -> Vec<String> {
         vec![]
     }

@@ -39,6 +39,22 @@
       },
       "description": "Environment values the repository adapter supplies for stage execution."
     },
+    "configure_environment": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Value for each named entry. Environment values added to configure stages when the caller has not set them."
+      },
+      "description": "Environment values the repository adapter supplies for configure stages only."
+    },
+    "configure_directories": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Directory created before a configure stage that receives configure_environment."
+      },
+      "description": "Directories the engine creates before configure stages run."
+    },
     "extra_inputs": {
       "type": "array",
       "items": {

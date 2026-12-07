@@ -10,13 +10,115 @@ use crate::model::{Stage, StageResult};
 use serde_json::json;
 use std::{
     fs::{self, File},
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 pub static CANCELLED: AtomicBool = AtomicBool::new(false);
+/// Set once the configure environment has been written to a stage log in this process.
+static CONFIGURE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Shape of the log-line prefix: an ISO-8601 UTC time (`d` is a digit) and a tab.
+const STAMP_SHAPE: &[u8; 25] = b"dddd-dd-ddTdd:dd:dd.dddZ\t";
+
+/// Current UTC time as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+fn utc_timestamp() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (proleptic Gregorian calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        now.subsec_millis()
+    )
+}
+
+/// Remove the timestamp prefix written to stage logs; return other lines unchanged.
+pub fn strip_log_timestamp(line: &str) -> &str {
+    if has_stamp(line.as_bytes()) {
+        &line[STAMP_SHAPE.len()..]
+    } else {
+        line
+    }
+}
+
+/// True when the bytes start with a log timestamp prefix.
+fn has_stamp(bytes: &[u8]) -> bool {
+    if bytes.len() < STAMP_SHAPE.len() {
+        return false;
+    }
+    for (shape, byte) in STAMP_SHAPE.iter().zip(bytes) {
+        let matches = if *shape == b'd' {
+            byte.is_ascii_digit()
+        } else {
+            byte == shape
+        };
+        if !matches {
+            return false;
+        }
+    }
+    true
+}
+
+/// Copy a child stream into a log file, starting every line with a timestamp and a tab.
+/// The stream is drained to the end even when the log cannot be written.
+fn copy_stamped<R: Read, W: Write>(mut source: R, mut log: W) {
+    let mut buffer = [0u8; 8192];
+    let mut at_line_start = true;
+    let mut writable = true;
+    loop {
+        let count = match source.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => count,
+        };
+        let mut out = Vec::with_capacity(count + 64);
+        for piece in buffer[..count].split_inclusive(|byte| *byte == b'\n') {
+            if at_line_start {
+                out.extend_from_slice(utc_timestamp().as_bytes());
+                out.push(b'\t');
+            }
+            out.extend_from_slice(piece);
+            at_line_start = piece.last() == Some(&b'\n');
+        }
+        if writable && log.write_all(&out).is_err() {
+            writable = false;
+        }
+    }
+}
+
+/// Wait briefly for a log copier; a descendant that kept the pipe open must not hang the run.
+fn finish_copier(handle: thread::JoinHandle<()>) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+    }
+}
+
+/// True for a configure stage: id ending in `-configure`, or a `cmake` command with `-B`.
+fn is_configure_stage(id: &str, args: &[String]) -> bool {
+    id.ends_with("-configure")
+        || (args.first().is_some_and(|a| a == "cmake") && args.iter().any(|a| a.starts_with("-B")))
+}
 
 /// Repository-local Git variables that hooks export and that must not reach stage commands.
 const REPO_LOCAL_GIT_ENV: &[&str] = &[
@@ -109,6 +211,60 @@ fn terminate(child: &mut std::process::Child, grouped: bool) {
 /// A result containing real process status and log paths. Missing reports block otherwise
 /// successful stages; diagnostics never turn a failed command into a pass.
 pub fn run(id: &str, stage: &Stage, root: &Path, run: &Path, jobs: usize) -> StageResult {
+    run_with(id, stage, root, run, jobs, false)
+}
+
+/// Like `run`, but every line of the stage logs starts with an ISO-8601 UTC timestamp and a tab,
+/// so per-step durations can be read from the logs. Use it for logs people read, never for
+/// output that another program parses.
+pub fn run_stamped(id: &str, stage: &Stage, root: &Path, run: &Path, jobs: usize) -> StageResult {
+    run_with(id, stage, root, run, jobs, true)
+}
+
+/// Add the repository's configure-stage variables, create their directories and record them once
+/// in the stage log. A variable the caller already set, even to an empty value, is kept.
+fn configure_stage_environment(
+    cmd: &mut Command,
+    repo: &dyn crate::extensions::RepositoryAdapter,
+    log: &mut Option<File>,
+    stamped: bool,
+) {
+    let mut lines = vec![];
+    for (key, value) in repo.configure_environment() {
+        if std::env::var_os(&key).is_none() {
+            lines.push(format!("harness: configure environment {key}={value}"));
+            cmd.env(key, value);
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    for dir in repo.configure_directories() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if CONFIGURE_LOGGED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(file) = log {
+        for line in lines {
+            let prefix = if stamped {
+                format!("{}\t", utc_timestamp())
+            } else {
+                String::new()
+            };
+            let _ = writeln!(file, "{prefix}{line}");
+        }
+    }
+}
+
+fn run_with(
+    id: &str,
+    stage: &Stage,
+    root: &Path,
+    run: &Path,
+    jobs: usize,
+    stamped: bool,
+) -> StageResult {
     let start = Instant::now();
     let stdout = run.join(format!("{id}.stdout.log"));
     let stderr = run.join(format!("{id}.stderr.log"));
@@ -136,15 +292,11 @@ pub fn run(id: &str, stage: &Stage, root: &Path, run: &Path, jobs: usize) -> Sta
             .map(|s| expand(s, root, run, jobs))
             .collect();
         let mut cmd = Command::new(&args[0]);
-        cmd.args(&args[1..])
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(
-                File::create(&stdout).map_err(|e| e.to_string())?,
-            ))
-            .stderr(Stdio::from(
-                File::create(&stderr).map_err(|e| e.to_string())?,
-            ));
+        let mut out_log = Some(File::create(&stdout).map_err(|e| e.to_string())?);
+        let err_log = File::create(&stderr).map_err(|e| e.to_string())?;
+        cmd.args(&args[1..]);
+        cmd.current_dir(root);
+        cmd.stdin(Stdio::null());
         // A Git hook (pre-commit) exports repository-local variables. A stage that runs Git in
         // another repository (CMake FetchContent clones) would otherwise use this checkout's index.
         for key in REPO_LOCAL_GIT_ENV {
@@ -153,6 +305,9 @@ pub fn run(id: &str, stage: &Stage, root: &Path, run: &Path, jobs: usize) -> Sta
         if let Some(repo) = crate::extensions::repository() {
             for (key, value) in repo.stage_environment() {
                 cmd.env(key, value);
+            }
+            if is_configure_stage(id, &args) {
+                configure_stage_environment(&mut cmd, repo, &mut out_log, stamped);
             }
         }
         for (key, value) in &stage.env {
@@ -167,17 +322,33 @@ pub fn run(id: &str, stage: &Stage, root: &Path, run: &Path, jobs: usize) -> Sta
             cmd.process_group(0);
         }
 
+        let out_file = out_log.take().ok_or("stage log missing")?;
+        if stamped {
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        } else {
+            let out_pipe = out_file.try_clone().map_err(|e| e.to_string())?;
+            let err_pipe = err_log.try_clone().map_err(|e| e.to_string())?;
+            cmd.stdout(Stdio::from(out_pipe));
+            cmd.stderr(Stdio::from(err_pipe));
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", args[0]))?;
-        loop {
+        let mut copiers = vec![];
+        if let Some(pipe) = child.stdout.take() {
+            copiers.push(thread::spawn(move || copy_stamped(pipe, out_file)));
+        }
+        if let Some(pipe) = child.stderr.take() {
+            copiers.push(thread::spawn(move || copy_stamped(pipe, err_log)));
+        }
+        let outcome = loop {
             if CANCELLED.load(Ordering::SeqCst) {
                 terminate(&mut child, grouped);
-                return Ok(("cancelled".into(), None));
+                break ("cancelled".into(), None);
             }
             if start.elapsed() > Duration::from_secs(stage.timeout_seconds) {
                 terminate(&mut child, grouped);
-                return Ok(("timed_out".into(), None));
+                break ("timed_out".into(), None);
             }
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 // Reap any descendants left behind by a terminated parent.
@@ -187,13 +358,17 @@ pub fn run(id: &str, stage: &Stage, root: &Path, run: &Path, jobs: usize) -> Sta
                         libc::kill(-(child.id() as i32), libc::SIGKILL);
                     }
                 }
-                return Ok((
+                break (
                     if status.success() { "passed" } else { "failed" }.into(),
                     status.code(),
-                ));
+                );
             }
             thread::sleep(Duration::from_millis(25));
+        };
+        for copier in copiers {
+            finish_copier(copier);
         }
+        Ok(outcome)
     };
     match execute() {
         Ok((status, code)) => {
