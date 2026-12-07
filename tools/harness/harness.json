@@ -83,6 +83,7 @@
         "embedded-host-build",
         "no-retry-test",
         "no-resstr-test",
+        "crypto-mbedtls-test",
         "cpp-off-c-only",
         "curl-c99",
         "socket-c99"
@@ -276,7 +277,7 @@
         "coverage-report"
       ],
       "limitations": [
-        "Advisory by default: the report stage always exits 0 and supplies no coverage label. A requirement with coverage_mode gate makes complete read this profile's fresh report (see docs/coverage.md).",
+        "Advisory by default: the report stage always exits 0 and supplies no coverage label. A requirement with coverage_mode gate makes complete read this profile's fresh report (see tools/harness/docs/coverage.md).",
         "Clang source-based coverage: Apple clang uses llvm-profdata and llvm-cov on PATH or via xcrun; upstream clang needs llvm tools of the same major version (plain or -N suffixed), else unavailable. For gcc use profile coverage-gcc.",
         "The pilot cites two core unit tests only; a changed line in any other file reports reason not covered.",
         "A missing tool, failing test or unreadable diff reports unavailable."
@@ -408,6 +409,7 @@
     "build/harness-cpp-features-off",
     "build/harness-cpp-off",
     "build/harness-cpp-tsan",
+    "build/harness-crypto-mbedtls",
     "build/harness-curl",
     "build/harness-embedded-host",
     "build/harness-gcc-curl",
@@ -719,7 +721,8 @@
       "names": [
         "CMakeLists.txt",
         "CMakePresets.json",
-        "CMakeUserPresets.json"
+        "CMakeUserPresets.json",
+        "Kconfig"
       ],
       "intents": [
         "portability",
@@ -958,6 +961,16 @@
         ]
       },
       "description": "Compile and link full feature profile with retry disabled after configuration."
+    },
+    "crypto-mbedtls-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "crypto-mbedtls",
+        "coverage": [
+          "crypto-mbedtls-compile-link"
+        ]
+      },
+      "description": "Compile and link full feature profile with the MbedTLS crypto provider after configuration."
     },
     "cpp-off-build": {
       "template": "cmake-build",

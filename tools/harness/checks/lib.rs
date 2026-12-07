@@ -2,6 +2,7 @@
 use harness_core::*;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
+pub mod abi;
 pub mod ast;
 pub mod checks;
 pub mod coverage;
@@ -17,7 +18,7 @@ impl extensions::RepositoryAdapter for Pubnub {
         "pubnub"
     }
     fn help(&self) -> &str {
-        "\nPubNub repository extension:\n  check format|lint|cmake-format [--file F ...]\n  check test --build DIR --report FILE [--tests REGEX]\n  check tidy|ast|c99|effective|comment-only|cpp-drift|cpp-tidy\n  check coverage --report FILE (--requirement ID=REGEX --build DIR | --lcov ID=FILE) [--base REF]  (advisory)\n  doctor --tools; doctor --fix (explicit SDK package recipe)\n  iterate --profile P --target TARGET --tests REGEX\n  SDK profiles/task kinds/review roles are declared by the repository, not the core.\n"
+        "\nPubNub repository extension:\n  check format|lint|cmake-format [--file F ...]\n  check test --build DIR --report FILE [--tests REGEX]\n  check tidy|ast|c99|effective|comment-only|cpp-drift|cpp-tidy\n  check abi-layout [--report FILE] [--fail-on-break] [--current-version V]  (report-only)\n  check coverage --report FILE (--requirement ID=REGEX --build DIR | --lcov ID=FILE) [--base REF]  (advisory)\n  doctor --tools; doctor --fix (explicit SDK package recipe)\n  iterate --profile P --target TARGET --tests REGEX\n  SDK profiles/task kinds/review roles are declared by the repository, not the core.\n"
     }
 
     fn check(&self, r: &Path, a: &[String], s: &[String]) -> Result<i32> {
@@ -88,7 +89,7 @@ impl extensions::RepositoryAdapter for Pubnub {
                             .unwrap_or(json!({"path":null,"major":null})),
                     );
                 }
-                Some("ast" | "cpp-drift") => {
+                Some("ast" | "cpp-drift" | "abi-layout") => {
                     checks.insert("libclang runtime".into(), clang::Clang::new().is_ok());
                 }
                 Some("test") => {

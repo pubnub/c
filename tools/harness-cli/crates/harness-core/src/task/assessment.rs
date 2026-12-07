@@ -4,7 +4,7 @@
 //! describe configured checks; they are not proof that tests cover the requirement semantics.
 
 use super::{
-    contract::{Contract, STAGES},
+    contract::{Approvals, Contract, STAGES},
     documents::{
         cmake_corpus, edit_paths, has_row, literal_present, plan_file, section, table_rows,
     },
@@ -37,7 +37,7 @@ pub(super) fn assess_with_evidence(
         if let Some(gaps) = value["gaps"].as_array_mut() {
             gaps.extend(red.into_iter().map(Value::String));
         }
-        value["ready"] = json!(false);
+        mark_not_ready(&mut value);
     }
     let mut reports = vec![];
     if task.requirements.iter().any(|r| r.is_gate()) {
@@ -76,11 +76,22 @@ pub(super) fn assess_with_evidence(
                 if let Some(gaps) = value["gaps"].as_array_mut() {
                     gaps.push(json!(gap));
                 }
-                value["ready"] = json!(false);
+                mark_not_ready(&mut value);
             }
         }
     }
     Ok(value)
+}
+
+/// Set `ready` false after evidence gaps were appended; keep `next_artifact` consistent with them.
+fn mark_not_ready(value: &mut Value) {
+    value["ready"] = json!(false);
+    if value["next_artifact"].is_null() {
+        value["next_artifact"] = json!("task.json");
+        value["next"] = json!(
+            "Resolve the remaining gaps in task.json and the files they name, then rerun task-assess."
+        );
+    }
 }
 
 /// Gaps for red-baseline rows whose recorded run does not show the planned test failing.
@@ -125,7 +136,11 @@ fn red_run_gaps(root: &Path, c: &Config, task: &Contract, input: &str) -> Vec<St
             }
             Some(dir) => {
                 let failed = failed_tests(dir);
-                if !r.tests.iter().any(|t| failed.iter().any(|f| f == t)) {
+                let reported = r.tests.iter().any(|t| failed.iter().any(|f| f == t));
+                let build_failed = !reported
+                    && run_logs(dir)
+                        .is_some_and(|logs| r.tests.iter().any(|t| target_build_failed(&logs, t)));
+                if !reported && !build_failed {
                     gaps.push(format!(
                         "{id}: red-baseline run {run} does not report {} failed",
                         r.tests.join(", ")
@@ -144,6 +159,22 @@ fn red_run_gaps(root: &Path, c: &Config, task: &Contract, input: &str) -> Vec<St
         }
     }
     gaps
+}
+
+/// True when `logs` hold a make failure line for `target`, such as
+/// `make[2]: *** [tests/features/x/target] Error 1`.
+///
+/// A target that fails to build (a link error) leaves no JUnit result, so this line is the only
+/// red evidence. The name must start at a path or bracket boundary so `bar` does not match
+/// `foo_bar`. The logs of a stale run are not detected; the run ID in the row binds the evidence.
+fn target_build_failed(logs: &str, target: &str) -> bool {
+    let needle = format!("{target}] Error");
+    logs.match_indices(&needle).any(|(at, _)| {
+        logs[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c == '/' || c == '[')
+    })
 }
 
 /// Directory of the run or iteration a red-baseline cell names; None for an empty or unsafe cell.
@@ -235,7 +266,12 @@ pub(super) fn assess(root: &Path, c: &Config, task: &Contract, input: &str) -> R
     // Evaluating a task contract always needs its plan.md.
     let plan_text = plan_file(root, task, input)
         .map(|path| (path.clone(), fs::read_to_string(path).unwrap_or_default()));
+    let stage = Approvals::open_stage(task.approvals.as_ref(), root);
     match &plan_text {
+        None if matches!(stage, "intent" | "spec") => gaps.push(
+            "plan.md missing (write after spec approval): Edit paths, Red targets and Reviewed-only exceptions sections"
+                .to_owned(),
+        ),
         None => gaps.push(
             "plan.md missing: write it with Edit paths, Red targets and Reviewed-only exceptions sections"
                 .to_owned(),
@@ -331,8 +367,27 @@ pub(super) fn assess(root: &Path, c: &Config, task: &Contract, input: &str) -> R
             }
         }
     }
+    let (next_artifact, next) = match stage {
+        "intent" => (
+            Some("intent.md"),
+            "Write intent.md; ask the user targeted questions; stop for approval.",
+        ),
+        "spec" => (
+            Some("spec.md"),
+            "Write spec.md from the approved intent.md; ask questions; stop for approval.",
+        ),
+        "plan" => (
+            Some("plan.md"),
+            "Write plan.md from the approved spec.md; ask questions; stop for approval.",
+        ),
+        _ if !gaps.is_empty() => (
+            Some("task.json"),
+            "Resolve the remaining gaps in task.json and the files they name, then rerun task-assess.",
+        ),
+        _ => (None, "Contract is ready; delegate or start implementation."),
+    };
     Ok(
-        json!({"ready":gaps.is_empty(),"gaps":gaps,"available_coverage":coverage,"unverified_static":unverified,"note":"Readiness checks explicit fields and labels; coordinator and reviewers must assess semantic completeness. Continue independent work while resolving gaps."}),
+        json!({"ready":gaps.is_empty(),"stage":stage,"next_artifact":next_artifact,"next":next,"gaps":gaps,"available_coverage":coverage,"unverified_static":unverified,"note":"Readiness checks explicit fields and labels; coordinator and reviewers must assess semantic completeness. Continue independent work while resolving gaps."}),
     )
 }
 

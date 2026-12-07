@@ -179,6 +179,6 @@ coordinator delegates any investigation to repo-investigator. Treat investigatio
 coordinator hands you as evidence, not architectural approval. Accept mechanical-editor changes only
 as applications of an already defined specification. Retain semantic judgment about source, public
 contracts and verification policy. Architecture rationale lives in the Why lines of
-docs/engineering; do not cite or recreate decision records. The coordinator decides when a deep-tier
-seat runs (owner: docs/development/agent-routing.md § Deep-tier seats); you apply its result to SDK
-code and harness Rust.
+docs/engineering; do not cite or recreate decision records. A deep-tier seat runs only when the user
+explicitly requests it (owner: docs/development/agent-routing.md § Deep-tier seats); you apply its
+result to SDK code and harness Rust.

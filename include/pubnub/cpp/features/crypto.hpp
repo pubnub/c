@@ -284,8 +284,8 @@ class CryptoRef {
 class CryptoModule {
   public:
     /**
-     * @brief Module with AES-CBC (identifier @c ACRH) as default and a legacy
-     * fallback (C @c pubnub_crypto_module_aes_cbc).
+     * @brief Module with AES-CBC (identifier @c ACRH) as default and legacy and AES-256-GCM
+     * (@c ACGM, decrypt only) fallbacks (C @c pubnub_crypto_module_aes_cbc).
      *
      * @p key is read as a C string: a non-empty view must be NUL-terminated and
      * text after an embedded NUL is ignored. @p random_iv selects the IV mode
@@ -296,8 +296,8 @@ class CryptoModule {
     static Result<CryptoModule> aes_cbc(StringView key, bool random_iv);
 
     /**
-     * @brief Module with the legacy cryptor as default and an AES-CBC fallback
-     *        (C @c pubnub_crypto_module_legacy). Arguments and errors as for @c aes_cbc, where
+     * @brief Module with the legacy cryptor as default and AES-CBC and AES-256-GCM (@c ACGM,
+     *        decrypt only) fallbacks (C @c pubnub_crypto_module_legacy). Arguments and errors as for @c aes_cbc, where
      *        @p random_iv selects the legacy IV mode for encrypting too.
      */
     static Result<CryptoModule> legacy(StringView key, bool random_iv);

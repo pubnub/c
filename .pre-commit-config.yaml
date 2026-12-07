@@ -1,5 +1,5 @@
 # Single entry point for fast checks. CI runs the same command as developers:
-#   SKIP=harness-commit,harness-staged-lint pre-commit run --all-files
+#   SKIP=harness-commit,harness-staged-lint,abi-layout-note pre-commit run --all-files
 # Install the git hook with: bash tools/install-hooks.sh
 # Both harness hooks need the Rust harness binary (bash tools/harness.sh bootstrap), so CI skips it.
 minimum_pre_commit_version: "3.5.0"
@@ -37,6 +37,14 @@ repos:
         language: system
         pass_filenames: false
         files: ^(CLAUDE\.md|AGENTS\.md|\.claude/|docs/|tools/harness/.*\.md|tools/harness/harness\.json|tools/harness-cli/(.*\.md|schemas/)|tools/check-agent-docs\.|tools/clang-format\.sh|\.github/workflows/|\.github/pull_request_template\.md)
+      - id: abi-layout-note
+        name: public header ABI layout reminder
+        entry: bash tools/abi-layout-note.sh
+        language: system
+        files: ^include/pubnub/(features/|providers/)?[^/]+\.(h|h\.in)$
+        pass_filenames: false
+        verbose: true
+        stages: [ pre-commit ]
       - id: harness-commit
         name: staged-index guard
         entry: env HARNESS_STALE_OK=1 bash tools/harness.sh check index

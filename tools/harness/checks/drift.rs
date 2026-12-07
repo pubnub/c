@@ -173,7 +173,7 @@ fn compare(surface: &Surface, manifest: &Manifest) -> Vec<String> {
 }
 
 /// Collect every header under `dir`, skipping the wrapper subdirectory, in sorted order.
-fn headers(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+pub(crate) fn headers(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<_>>()?;

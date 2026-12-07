@@ -48,6 +48,24 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32> {
         }
         prerequisites.push(approval.digest.clone());
     }
+    // A first approval must come before any later artifact is drafted: each document is derived
+    // from the approved one before it. Re-approving a recorded stage stays allowed.
+    let recorded = task
+        .approvals
+        .as_ref()
+        .and_then(|a| a.get(&stage))
+        .is_some();
+    if !recorded {
+        if let Some(later) = STAGES[position + 1..]
+            .iter()
+            .find(|later| dir.join(format!("{later}.md")).exists())
+        {
+            return Err(format!(
+                "cannot approve {stage}: {later}.md was drafted before {stage} approval; delete it and derive it from the approved {stage}"
+            )
+            .into());
+        }
+    }
     let digest = file_digest(&root, &relative).ok_or("cannot hash the document")?;
     let mut doc: Value = serde_json::from_slice(&fs::read(&input)?)?;
     let approvals = doc

@@ -139,6 +139,77 @@
       "report": "{run}/no-retry-test.json",
       "description": "Run registered tests for full feature profile with retry disabled."
     },
+    "crypto-mbedtls-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "full",
+        "-B",
+        "build/harness-crypto-mbedtls",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_PROVIDER_CRYPTO=mbedtls"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure full feature profile with the MbedTLS crypto provider; prepares the build tree for this selected lane."
+    },
+    "crypto-mbedtls-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-crypto-mbedtls",
+        "--report",
+        "{run}/crypto-mbedtls-effective.json",
+        "--expect",
+        "PUBNUB_PROVIDER_CRYPTO=mbedtls"
+      ],
+      "needs": [
+        "crypto-mbedtls-build"
+      ],
+      "report": "{run}/crypto-mbedtls-effective.json",
+      "description": "Assert generated cache/compiler settings for full feature profile with the MbedTLS crypto provider before accepting its evidence."
+    },
+    "crypto-mbedtls-registered": {
+      "argv": [
+        "cmake",
+        "-DPN_BUILD_DIR=build/harness-crypto-mbedtls",
+        "-P",
+        "tools/harness/checks/check-crypto-registered.cmake"
+      ],
+      "needs": [
+        "crypto-mbedtls-effective"
+      ],
+      "coverage": [],
+      "description": "Fail when the MbedTLS provider unit test or the cross-provider AES-GCM test is not registered in the MbedTLS crypto lane (the cross test is registered only when OpenSSL and MbedTLS are both found)."
+    },
+    "crypto-mbedtls-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-crypto-mbedtls",
+        "--report",
+        "{run}/crypto-mbedtls-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "crypto-mbedtls-registered"
+      ],
+      "coverage": [
+        "crypto-mbedtls-unit-tests"
+      ],
+      "report": "{run}/crypto-mbedtls-test.json",
+      "description": "Run registered tests for full feature profile with the MbedTLS crypto provider, including the cross-provider AES-GCM test."
+    },
     "no-resstr-configure": {
       "argv": [
         "cmake",

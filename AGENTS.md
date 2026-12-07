@@ -118,12 +118,15 @@ Skills and docs name capability tiers, not products. Map them to what your tool 
 | -------- | ------------------------------------------------------------------ | ------------------- |
 | fast     | lookups, evidence gathering, exact mechanical edits, comment edits | haiku               |
 | standard | code changes, tests, contract and compatibility reviews            | sonnet              |
-| deep     | design-choice drafting, diagnosis after repeated repair failure    | opus or stronger    |
+| deep     | design-choice drafting, diagnosis after repeated repair failure    | opus                |
 
 The coordinator runs on the session model the engineer selects; no tier is required for it. The deep
-tier designs and diagnoses but never edits, and `complete` exiting 0 is the final acceptance. The
-coordinator edits policy JSON and Markdown; main-codegen-architect edits SDK code and harness Rust.
-Before dispatching a deep-tier seat: MUST read docs/development/agent-routing.md § Deep-tier seats.
+tier designs and diagnoses but never edits. Opus is the only deep-tier model; no other model, such
+as fable, is used for it. It runs only when the user explicitly asks for Opus or deep-tier analysis
+in the prompt, or for the cycle-3 repair diagnosis; agents never pick it on their own. `complete`
+exiting 0 is the final acceptance. The coordinator edits policy JSON and Markdown;
+main-codegen-architect edits SDK code and harness Rust. Before dispatching a deep-tier seat: MUST
+read docs/development/agent-routing.md § Deep-tier seats.
 
 ## Conventions
 

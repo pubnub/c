@@ -746,7 +746,7 @@ jobs:
         run: command -v pre-commit >/dev/null 2>&1 || python -m pip install pre-commit==4.3.0
       - name: Run pre-commit (same command as local; harness hooks skipped in CI)
         env:
-          SKIP: harness-commit,harness-staged-lint
+          SKIP: harness-commit,harness-staged-lint,abi-layout-note
         run: pre-commit run --all-files --show-diff-on-failure
       - if: ${{ failure() }}
         uses: ./.github/actions/fail-fast-cancel
@@ -944,6 +944,58 @@ jobs:
             | grep -E '/(src/cpp|tests/cpp)/' \
             | sort -u \
             | xargs clang-tidy-22 -p build/cpp-tidy --warnings-as-errors='*'
+
+  # Report only: compares public struct layouts with the last release tag. It is not listed in an
+  # aggregator, always exits 0 and uses no secrets (owner: tools/harness/docs/coverage.md § ABI
+  # layout report).
+  abi-layout:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: ABI layout report (non-blocking)
+    runs-on:
+      group: organization/Default
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install build dependencies
+        run: bash tools/ci/apt-install.sh cmake libclang-dev jq
+      - name: Harness build (cached)
+        uses: ./.github/actions/harness
+      - name: Compare struct layouts with the last release
+        run: |
+          mkdir -p .harness
+          rc=0
+          bash tools/harness.sh check abi-layout --report .harness/abi-layout.json || rc=$?
+          if [ "$rc" -ne 0 ] || [ ! -s .harness/abi-layout.json ]; then
+            echo "::warning::abi-layout could not run (exit $rc); no layout comparison"
+            echo "ABI layout comparison did not run (exit $rc)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -r '.findings[] | select(.classification == "BREAK")
+                 | "::warning::ABI layout break in \(.struct)\(if .member then "." + .member else "" end): \(.kind), old \(.old), new \(.new)"' \
+            .harness/abi-layout.json
+          {
+            echo "### ABI layout vs release $(jq -r .previous_version .harness/abi-layout.json)"
+            echo
+            jq -r 'if .status == "skipped" then "Comparison skipped: \(.reason)."
+                   else "Compared \(.structs_previous) structs (previous) with \(.structs_current) (current); \(.findings | length) findings, \(.breaks) breaking."
+                   end' .harness/abi-layout.json
+            echo
+            if [ "$(jq '.findings | length' .harness/abi-layout.json)" -gt 0 ]; then
+              echo "| Struct | Member | Kind | Old | New | Classification |"
+              echo "| --- | --- | --- | --- | --- | --- |"
+              jq -r '.findings[] | "| \(.struct) | \(.member // "") | \(.kind) | \(.old) | \(.new) | \(.classification) |"' \
+                .harness/abi-layout.json
+            fi
+            if [ "$(jq '(.layout_toggles // []) | length' .harness/abi-layout.json)" -gt 0 ]; then
+              echo
+              echo "Toggles whose default changed the layout:"
+              jq -r '.layout_toggles[] | "- `\(.macro)`: \(.old) -> \(.new)"' .harness/abi-layout.json
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
 
   # ---------------------------------------------------------------------------------------------
   # Aggregators: the two required checks. Each reads every need. A job passes if it succeeded, or

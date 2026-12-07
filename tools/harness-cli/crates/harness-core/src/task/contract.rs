@@ -139,6 +139,21 @@ impl Approvals {
         None
     }
 
+    /// First stage whose approval is absent or stale, or `ready` when all three are current.
+    pub(super) fn open_stage(approvals: Option<&Self>, root: &std::path::Path) -> &'static str {
+        let mut prerequisites = Vec::new();
+        for stage in STAGES {
+            let Some(approval) = approvals.and_then(|a| a.get(stage)) else {
+                return stage;
+            };
+            if Self::record_problem(root, stage, approval, &prerequisites).is_some() {
+                return stage;
+            }
+            prerequisites.push(approval.digest.clone());
+        }
+        "ready"
+    }
+
     /// Report the first absent or stale checkpoint. Its dependents must be reviewed again.
     pub(super) fn gap(&self, root: &std::path::Path) -> Option<String> {
         let mut prerequisites = Vec::new();

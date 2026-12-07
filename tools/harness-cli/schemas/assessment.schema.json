@@ -8,6 +8,21 @@
       "type": "boolean",
       "description": "Whether structural assessment found no outstanding gaps; not proof that verification ran."
     },
+    "stage": {
+      "type": "string",
+      "enum": ["intent", "spec", "plan", "ready"],
+      "description": "First approval stage that is missing or stale, in order intent, spec, plan; ready when all three are current. ready does not mean the ready boolean is true."
+    },
+    "next_artifact": {
+      "type": ["string", "null"],
+      "enum": ["intent.md", "spec.md", "plan.md", "task.json", null],
+      "description": "Artifact to write next: the stage document, task.json when stage is ready and gaps remain, else null."
+    },
+    "next": {
+      "type": "string",
+      "minLength": 1,
+      "description": "One-line plain instruction for the next step."
+    },
     "gaps": {
       "type": "array",
       "items": {
@@ -49,6 +64,9 @@
   },
   "required": [
     "ready",
+    "stage",
+    "next_artifact",
+    "next",
     "gaps",
     "available_coverage",
     "note"

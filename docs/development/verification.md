@@ -151,7 +151,9 @@ Follow [task-workflow.md](task-workflow.md) for requirements, plans and review o
 checks separately from CI-pending checks. A sanitizer failure is retained evidence; a clean rerun
 never erases an unresolved race. Reviewers inspect the final source or an explicitly reviewed delta.
 
-Detailed SDK lane coverage: [coverage](../../tools/harness/docs/coverage.md). Only when changing
+Detailed SDK lane coverage: [coverage](../../tools/harness/docs/coverage.md). After a public header
+change, the optional report-only ABI layout comparison is described in
+[ABI layout report](../../tools/harness/docs/coverage.md#abi-layout-report). Only when changing
 harness policy, checks, hooks or implementation, read
 [harness maintenance](../../tools/harness/docs/maintenance.md). Running SDK verification does not
 require verifying the CLI implementation.

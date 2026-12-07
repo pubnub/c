@@ -129,6 +129,43 @@ build directory.
   push, time, compression) OFF, builds the wrapper and runs the `cpp` cases. Publish and subscribe
   stay ON (core protocol); a build without them is not covered.
 
+## ABI layout report
+
+`bash tools/harness.sh check abi-layout [--report FILE] [--fail-on-break] [--current-version V]`
+compares the layout of every public struct with the last release. It is report-only and standalone:
+no profile, task or approval includes it, and `complete` never reads it.
+
+- **Previous release.** The `version` key of `.pubnub.yml` committed at HEAD names a git tag. The
+  tag is extracted with `git archive` into a scratch directory. With no such tag the operation
+  prints `no release tag VERSION; comparison skipped` and exits 0.
+- **Configuration.** The tag and the working tree are configured with CMake using the same toggles
+  (tests, examples and fuzz tests off, FetchContent disconnected), so each tree gets its own
+  generated `config.h`. Output names the `PUBNUB_CFG_*` macros whose generated value differs, and a
+  `TOGGLE` line for each one whose old value changes a struct layout of the working tree.
+- **Structs.** Every complete struct defined under `include/pubnub/**` (wrapper headers excluded)
+  and typedef'd or tagged, found with libclang in each tree. Opaque types are excluded. A generated
+  C99 program per tree, compiled with the host `cc` (`CC` overrides), prints `sizeof` and every
+  named member's offset and size. Bit-fields and unnamed members are not dumped; a flexible array
+  member has size 0.
+- **Classification.** `size-changed`, `member-offset-changed`, `member-size-changed`, `member-added`
+  (also into tail padding), `member-removed` and `struct-removed` are breaks; `struct-added` is not.
+  Each finding names the struct, the old and new value and its classification.
+- **Semver.** In the same major a break is `BREAK`; with a higher major (`--current-version`, which
+  defaults to the working-tree `.pubnub.yml` version) it is `ALLOWED-BY-MAJOR`. The operation never
+  edits `.pubnub.yml`.
+- **Exit codes.** 0 for any findings. `--fail-on-break` exits 1 on a same-major break; CI and the
+  commit hook do not use it. Exit 2 (BLOCKED) means a broken environment: no `cc`, no `cmake`, a
+  failed configure, unparsable headers, or a host that is not LP64.
+- **Report.** `--report FILE` writes JSON: `status`, `previous_version`, `current_version`,
+  `same_major`, `breaks`, `findings`, `config_differences` and `layout_toggles`.
+- **CI.** Job `abi-layout` in `pr-gate.yml` runs it with full tag history, writes a Markdown summary
+  to the job summary and one `::warning::` per `BREAK`, and always exits 0. No aggregator needs it
+  and it uses no secrets or PR comment. The harness lane (`harness.yml`) is manual-dispatch only.
+- **Commit hook.** Hook `abi-layout-note` prints one reminder line (`tools/abi-layout-note.sh`) when
+  a staged public header under `include/pubnub/` (not `cpp/`) changes. It does not run the check.
+- **Limits.** One configuration per tree (the CMake defaults); a layout that differs only under
+  another toggle or on a non-LP64 target is not seen. Only the host compiler's layout is compared.
+
 ## Advisory changed-line coverage
 
 - **Profile `coverage`.** Optional and outside every task matrix unless a requirement gates on it.

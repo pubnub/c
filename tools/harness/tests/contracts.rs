@@ -7916,13 +7916,12 @@ const PLAN_WAIVER: &str =
 /// spec.md of the `tasks_task` fixture: one requirement whose body equals the task outcome.
 const SPEC_TEXT: &str = "# Spec\n\n## Requirements\n\n### R1\n\nUnit suite passes\n";
 
-/// Write `.harness/tasks/ID/` with a ready reviewed-only `sdk` task and the three documents.
+/// Write `.harness/tasks/ID/` with a reviewed-only `sdk` task and intent.md only; spec.md and
+/// plan.md follow their earlier approval (see `write_stage`, `approve_all`).
 fn tasks_task(r: &Repo, id: &str) -> PathBuf {
     let dir = r.root().join(".harness/tasks").join(id);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("intent.md"), "intent\n").unwrap();
-    fs::write(dir.join("spec.md"), SPEC_TEXT).unwrap();
-    fs::write(dir.join("plan.md"), format!("{PLAN_TEXT}{PLAN_WAIVER}")).unwrap();
     let path = dir.join("task.json");
     fs::write(&path,json!({"schema_version":1,"kind":"sdk","baseline":"HEAD","profiles":["phase"],"requirements":[{"id":"R1","outcome":"Unit suite passes","evidence_required":["unit"]}],"decisions":{},"unresolved":[],"review_scopes":["sdk-contract","embedded-compatibility"]}).to_string()).unwrap();
     path
@@ -7952,8 +7951,32 @@ fn assess_gaps(r: &Repo, task: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Write the default spec.md or plan.md of the `tasks_task` fixture.
+fn write_stage(task: &Path, stage: &str) {
+    let dir = task.parent().unwrap();
+    match stage {
+        "spec" => fs::write(dir.join("spec.md"), SPEC_TEXT).unwrap(),
+        "plan" => fs::write(dir.join("plan.md"), format!("{PLAN_TEXT}{PLAN_WAIVER}")).unwrap(),
+        _ => {}
+    }
+}
+
+/// Approve intent, spec and plan in order, writing each later document only after the earlier
+/// approval. An existing spec.md or plan.md keeps its content but is set aside until its turn.
 fn approve_all(r: &Repo, task: &Path) {
+    let dir = task.parent().unwrap();
+    let keep = |name: &str| {
+        let text = fs::read_to_string(dir.join(name)).ok();
+        let _ = fs::remove_file(dir.join(name));
+        text
+    };
+    let (spec, plan) = (keep("spec.md"), keep("plan.md"));
     for stage in ["intent", "spec", "plan"] {
+        match (stage, &spec, &plan) {
+            ("spec", Some(text), _) => fs::write(dir.join("spec.md"), text).unwrap(),
+            ("plan", _, Some(text)) => fs::write(dir.join("plan.md"), text).unwrap(),
+            _ => write_stage(task, stage),
+        }
         assert!(approve(r, task, stage, "ref-1").status.success(), "{stage}");
     }
 }
@@ -8050,9 +8073,11 @@ fn task_approve_records_ordered_digests_and_refuses_bad_input() {
     let r = approval_repo();
     let task = tasks_task(&r, "A-2");
     // Order: spec needs intent first.
+    write_stage(&task, "spec");
     let early = approve(&r, &task, "spec", "ref-1");
     assert_eq!(early.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&early.stderr).contains("intent"));
+    fs::remove_file(task.parent().unwrap().join("spec.md")).unwrap();
     for (reference, decision) in [(" ", "ok"), ("ref", "  ")] {
         let out = r.call(&[
             "task-approve",
@@ -8096,8 +8121,10 @@ fn task_approve_records_ordered_digests_and_refuses_bad_input() {
     assert_eq!(first["digest"], blob("intent.md"));
     assert_eq!(first["prerequisites"], json!([]));
     assert_eq!(first["decision_recorded"], true);
+    write_stage(&task, "spec");
     let spec = json_out(&approve(&r, &task, "spec", "ref-2"));
     assert_eq!(spec["prerequisites"], json!([blob("intent.md")]));
+    write_stage(&task, "plan");
     let plan = json_out(&approve(&r, &task, "plan", "ref-3"));
     assert_eq!(
         plan["prerequisites"],
@@ -8340,6 +8367,95 @@ fn init_scaffold_points_at_the_approved_spec_and_task_approve() {
         "REPLACE: observable behavior from the approved spec"
     );
     assert!(out["next"].to_string().contains("task-approve"));
+    // Stage by stage: only intent.md is asked for before intent approval.
+    assert!(out["next"][0].as_str().unwrap().contains("intent.md"));
+    assert!(!out["next"].to_string().contains("spec.md"));
+    assert!(!out["next"].to_string().contains("plan.md"));
+    assert_eq!(out["assessment"]["stage"], "intent");
+    assert_eq!(out["assessment"]["next_artifact"], "intent.md");
+}
+
+#[test]
+fn assessment_reports_stage_and_next_artifact() {
+    let r = approval_repo();
+    let task = tasks_task(&r, "S-1");
+    let dir = task.parent().unwrap().to_path_buf();
+    let assess = || json_out(&r.call(&["task-assess", "--input", task.to_str().unwrap()]));
+    let report = assess();
+    assert_eq!(report["stage"], "intent");
+    assert_eq!(report["next_artifact"], "intent.md");
+    assert!(report["next"].as_str().unwrap().contains("intent.md"));
+    assert!(report["gaps"]
+        .to_string()
+        .contains("plan.md missing (write after spec approval)"));
+    assert!(approve(&r, &task, "intent", "ref-1").status.success());
+    let report = assess();
+    assert_eq!(report["stage"], "spec");
+    assert_eq!(report["next_artifact"], "spec.md");
+    assert!(report["gaps"]
+        .to_string()
+        .contains("plan.md missing (write after spec approval)"));
+    write_stage(&task, "spec");
+    assert!(approve(&r, &task, "spec", "ref-1").status.success());
+    let report = assess();
+    assert_eq!(report["stage"], "plan");
+    assert_eq!(report["next_artifact"], "plan.md");
+    assert!(!report["gaps"]
+        .to_string()
+        .contains("write after spec approval"));
+    write_stage(&task, "plan");
+    assert!(approve(&r, &task, "plan", "ref-1").status.success());
+    let report = assess();
+    assert_eq!(report["stage"], "ready");
+    assert_eq!(report["ready"], true, "{report}");
+    assert!(report["next_artifact"].is_null());
+    // Ready stage with a remaining gap points at task.json and the boolean stays false.
+    let mut doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
+    doc["requirements"][0]["outcome"] = json!("REPLACE: outcome");
+    fs::write(&task, doc.to_string()).unwrap();
+    let report = assess();
+    assert_eq!(report["stage"], "ready");
+    assert_eq!(report["ready"], false);
+    assert_eq!(report["next_artifact"], "task.json");
+    // Editing an approved intent.md makes the stage intent again.
+    fs::write(dir.join("intent.md"), "intent changed\n").unwrap();
+    let report = assess();
+    assert_eq!(report["stage"], "intent");
+    assert_eq!(report["next_artifact"], "intent.md");
+}
+
+#[test]
+fn task_approve_refuses_first_approval_when_a_later_artifact_exists() {
+    let r = approval_repo();
+    let task = tasks_task(&r, "G-1");
+    let dir = task.parent().unwrap().to_path_buf();
+    write_stage(&task, "spec");
+    let refused = approve(&r, &task, "intent", "ref-1");
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(
+        "cannot approve intent: spec.md was drafted before intent approval; delete it and derive it from the approved intent"
+    ));
+    let doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
+    assert!(doc.get("approvals").is_none());
+    // plan.md alone also blocks intent.
+    fs::remove_file(dir.join("spec.md")).unwrap();
+    write_stage(&task, "plan");
+    assert_eq!(approve(&r, &task, "intent", "ref-1").status.code(), Some(2));
+    fs::remove_file(dir.join("plan.md")).unwrap();
+    assert!(approve(&r, &task, "intent", "ref-1").status.success());
+    // spec is refused while plan.md exists.
+    write_stage(&task, "spec");
+    write_stage(&task, "plan");
+    let refused = approve(&r, &task, "spec", "ref-1");
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr)
+        .contains("cannot approve spec: plan.md was drafted before spec approval"));
+    fs::remove_file(dir.join("plan.md")).unwrap();
+    assert!(approve(&r, &task, "spec", "ref-1").status.success());
+    // Re-approving a recorded stage stays allowed even though later files exist.
+    write_stage(&task, "plan");
+    assert!(approve(&r, &task, "intent", "ref-2").status.success());
+    assert!(approve(&r, &task, "spec", "ref-2").status.success());
 }
 
 #[test]
@@ -8367,4 +8483,224 @@ fn task_approve_is_discoverable_with_schema_and_field_help() {
         .call(&["schema", "--name", "task-approve"])
         .status
         .success());
+}
+
+// ---- abi-layout: report-only struct layout comparison against the previous release tag ----
+
+/// Commit everything in the fixture repository.
+fn abi_commit(r: &Repo, message: &str) {
+    r.git(&["add", "."]);
+    r.git(&[
+        "-c",
+        "user.name=Harness Test",
+        "-c",
+        "user.email=harness@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        message,
+    ]);
+}
+/// Write a one-header SDK fixture: `demo_t` with `slots` bytes of array and an optional appended
+/// member, plus an opaque type that must be ignored. The tree's own CMake generates `config.h`.
+fn abi_write(r: &Repo, version: &str, slots: u32, appended: bool) {
+    let root = r.root();
+    fs::create_dir_all(root.join("include/pubnub")).unwrap();
+    fs::write(
+        root.join(".pubnub.yml"),
+        format!("name: c\nversion: \"{version}\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("CMakeLists.txt"),
+        format!(
+            "cmake_minimum_required(VERSION 3.16)\nproject(fixture C)\nset(PUBNUB_CFG_SLOTS {slots})\nconfigure_file(${{CMAKE_CURRENT_SOURCE_DIR}}/include/pubnub/config.h.in ${{CMAKE_CURRENT_BINARY_DIR}}/include/pubnub/config.h @ONLY)\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("include/pubnub/config.h.in"),
+        "#ifndef FX_CONFIG_H\n#define FX_CONFIG_H\n#define PUBNUB_CFG_SLOTS @PUBNUB_CFG_SLOTS@\n#endif\n",
+    )
+    .unwrap();
+    let tail = if appended { "    long c;\n" } else { "" };
+    fs::write(
+        root.join("include/pubnub/demo.h"),
+        format!(
+            "#include \"pubnub/config.h\"\ntypedef struct hidden hidden_t;\ntypedef struct demo {{\n    int a;\n    long b;\n    char s[PUBNUB_CFG_SLOTS];\n{tail}}} demo_t;\n"
+        ),
+    )
+    .unwrap();
+}
+/// Repository whose tag 1.0.0 holds the old layout; HEAD holds `appended`/`slots` and carries a
+/// second tag 1.1.0 that the comparison must not use (`.pubnub.yml` names `version`).
+fn abi_repo(version: &str, slots: u32, appended: bool) -> Repo {
+    let r = Repo::new();
+    abi_write(&r, "1.0.0", 2, false);
+    abi_commit(&r, "release 1.0.0");
+    r.git(&["tag", "1.0.0"]);
+    abi_write(&r, version, slots, appended);
+    abi_commit(&r, "change");
+    r.git(&["tag", "1.1.0"]);
+    r
+}
+fn tool_exists(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+/// Run `check abi-layout`; None when libclang, cmake or cc is missing and libclang is not required.
+fn abi_run(r: &Repo, extra: &[&str]) -> Option<(i32, String)> {
+    if !tool_exists("cmake") || !tool_exists("cc") {
+        eprintln!("cmake or cc unavailable: abi-layout contract not run");
+        return None;
+    }
+    let mut args = vec!["check", "abi-layout"];
+    args.extend_from_slice(extra);
+    let o = r.call(&args);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    if text.contains("libclang unavailable")
+        && std::env::var_os("HARNESS_REQUIRE_LIBCLANG").is_none()
+    {
+        eprintln!("libclang unavailable: abi-layout contract not run");
+        return None;
+    }
+    Some((o.status.code().unwrap_or(-1), text))
+}
+
+#[test]
+fn abi_layout_appended_member_is_a_same_major_break_and_only_fails_on_request() {
+    let r = abi_repo("1.0.0", 4, true);
+    let Some((code, text)) = abi_run(&r, &[]) else {
+        return;
+    };
+    // Report-only: findings never fail the operation.
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("BREAK demo_t member c: member-added: old absent -> new offset 24 size 8"),
+        "{text}"
+    );
+    assert!(text.contains("member-size-changed"), "{text}");
+    assert!(!text.contains("hidden_t"), "{text}");
+    assert!(
+        text.contains("TOGGLE PUBNUB_CFG_SLOTS: old 2 -> new 4 changes the layout of"),
+        "{text}"
+    );
+    assert!(
+        text.contains("toggles that differ: PUBNUB_CFG_SLOTS"),
+        "{text}"
+    );
+    let (code, text) = abi_run(&r, &["--fail-on-break"]).unwrap();
+    assert_eq!(code, 1, "{text}");
+    let (code, text) = abi_run(&r, &["--fail-on-break", "--current-version", "2.0.0"]).unwrap();
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("ALLOWED-BY-MAJOR demo_t member c"), "{text}");
+    assert!(!text.contains("BREAK demo_t"), "{text}");
+    let report = r.root().join(".harness/abi-layout-report.json");
+    let (code, text) = abi_run(&r, &["--report", report.to_str().unwrap()]).unwrap();
+    assert_eq!(code, 0, "{text}");
+    let value: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(value["status"], "compared");
+    assert_eq!(value["previous_version"], "1.0.0");
+    let finding = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "member-added")
+        .unwrap();
+    assert_eq!(finding["struct"], "demo_t");
+    assert_eq!(finding["classification"], "BREAK");
+}
+
+#[test]
+fn abi_layout_unchanged_tree_has_no_findings() {
+    let r = abi_repo("1.0.0", 2, false);
+    let Some((code, text)) = abi_run(&r, &[]) else {
+        return;
+    };
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("0 findings, 0 breaking"), "{text}");
+    assert!(
+        !text.contains("BREAK") && !text.contains("TOGGLE"),
+        "{text}"
+    );
+}
+
+#[test]
+fn abi_layout_missing_tag_is_skipped_with_exit_zero() {
+    let r = abi_repo("9.9.9", 2, false);
+    let o = r.call(&["check", "abi-layout"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("no release tag 9.9.9; comparison skipped"),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+}
+
+#[test]
+fn abi_layout_is_a_registered_check_with_its_options() {
+    let r = Repo::new();
+    let out = r.call(&["help", "--json", "--command", "check abi-layout"]);
+    assert!(out.status.success());
+    let data = json_out(&out);
+    assert_eq!(data["id"], "check abi-layout");
+    let names: Vec<_> = data["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["--report", "--fail-on-break", "--current-version"]);
+}
+
+/// Value of `files:` for hook `id` in the repository's pre-commit configuration.
+fn precommit_files(id: &str) -> String {
+    let text = fs::read_to_string(sdk_root().join(".pre-commit-config.yaml")).unwrap();
+    text.split("      - id: ")
+        .find(|b| b.starts_with(id))
+        .unwrap_or_else(|| panic!("hook {id} missing"))
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("files: "))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn abi_layout_commit_note_applies_only_to_public_headers_and_never_fails() {
+    let pattern = regex::Regex::new(&precommit_files("abi-layout-note")).unwrap();
+    for path in [
+        "include/pubnub/client.h",
+        "include/pubnub/config.h.in",
+        "include/pubnub/providers/allocator.h",
+        "include/pubnub/features/files.h",
+    ] {
+        assert!(pattern.is_match(path), "{path} should trigger the note");
+    }
+    for path in [
+        "include/pubnub/cpp/client.hpp",
+        "include/pubnub/cpp/detail/x.h",
+        "src/core/pubnub.c",
+        "tests/include/pubnub/x.h",
+    ] {
+        assert!(
+            !pattern.is_match(path),
+            "{path} should not trigger the note"
+        );
+    }
+    let hook = Command::new("bash")
+        .arg("tools/abi-layout-note.sh")
+        .current_dir(sdk_root())
+        .output()
+        .unwrap();
+    assert_eq!(hook.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&hook.stdout),
+        "public headers changed: run `bash tools/harness.sh check abi-layout` for the ABI layout check (not run on commit)\n"
+    );
 }

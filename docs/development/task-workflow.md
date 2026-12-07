@@ -28,14 +28,18 @@ For every SDK implementation task, create and review these documents in order un
 | Specification  | `spec.md`   | Requirement IDs and observable outcomes, interfaces, assumptions, unresolved decisions |
 | Implementation | `plan.md`   | File and work order, applicable skills, risks, Edit paths, Red targets and waivers     |
 
-Draft only the current artifact. Ask targeted questions where an answer can change an observable
-requirement, constraint or implementation decision. Revise that artifact with the engineer until
-they approve it. Intent approval unlocks the spec. Spec approval unlocks the plan and the
+Draft only the current artifact. Each stage runs a question loop: ask targeted questions where an
+answer can change an observable requirement, constraint or implementation decision, and present the
+draft with its open questions, then end the turn. Stay in the stage until no open questions remain
+and the engineer approves the draft, or the engineer names the next stage in the prompt. Record
+approval with `task-approve` and the engineer's own words in `--decision`. Draft the next artifact
+only after that approval. Intent approval unlocks the spec. Spec approval unlocks the plan and the
 `task.json` fields copied from it. Plan approval unlocks test writing and implementation. Use stable
 requirement IDs and run `task-assess` to check the machine contract. `coverage_paths` scopes
 changed-line evidence per requirement. The final `task-plan` command still creates the
 checkout-bound verification record after edits. For a design-choice case, the coordinator drafts the
-spec or plan from a deep-tier seat's options (owner: docs/development/agent-routing.md § Deep-tier
+spec or plan from a deep-tier seat's options, and only when the user asked for one; otherwise the
+coordinator presents the options to the user (owner: docs/development/agent-routing.md § Deep-tier
 seats).
 
 What each artifact holds:
@@ -157,7 +161,9 @@ edit, not a deviation entry.
 Each row reads `requirement | CTest target | observed result | run | failing case`. The run is a
 verify run ID or an `iterate` report path under `.git/harness/iterations/`. `task-assess` reads that
 run's JUnit report and reports a gap when the run is missing, does not show the target failed, or
-the row names no failing case that appears in the run's logs.
+the row names no failing case that appears in the run's logs. A target that failed to build counts
+as failed when the run's logs contain its make error line (`{target}] Error`); the failing case is
+then the linker or compiler symbol named in the logs.
 
 Hand the test and its baseline evidence back before the implementer changes production code. Keep
 the agreed assertions fixed while repairing the implementation. The coordinator checks the test diff
@@ -173,10 +179,12 @@ assertions from the approved behavior and repo tests. Requirement-to-test tracea
 Treat the approved plan as direction for implementation. If a repair changes only file locations,
 helper structure, sequence or another implementation detail inside the agreed scope and constraints,
 record the change in `deviations.md` and continue. Record what failed, why the alternative fits,
-affected requirements and tests, and how the change was checked. The engineer can evaluate it with
-the finished diff. The approved plan remains the reference for that comparison.
+affected requirements and tests, justification, pros and cons, and how the change was checked. The
+engineer can evaluate it with the finished diff. The approved plan remains the reference for that
+comparison.
 
-Stop the affected work when the evidence calls for a change. Classify it in order:
+Outside the automatic repair loop, stop the affected work when the evidence calls for a change.
+Classify it in order:
 
 1. Goal or scope: reopen intent, then spec, then plan.
 2. Can a caller, integrator or build user observe, rely on or have to act on it? That covers API,
@@ -235,7 +243,7 @@ into implementation when requested. Connector reads do not authorize issue, PR o
 
 ```sh
 # Scaffold task.json for a registered kind (also checkpoints the tree and lists protected files
-# with uncommitted work: pass that list to every worker), then replace placeholders.
+# with uncommitted work: pass that list to every worker). Leave task.json unedited until plan approval.
 bash tools/harness.sh task-init --kind sdk --id TICKET
 bash tools/harness.sh task-assess --input .harness/tasks/TICKET/task.json
 # Record each stage the engineer approved (intent, spec, plan; § Approvals).
@@ -394,15 +402,28 @@ outcomes that should survive, and save any unfinished drafts you want to keep.
 
 ## Feedback and repair loops
 
-During implementation, diagnose and repair ordinary failures independently. Isolate the smallest
-failure, state the hypothesis, make a focused correction and rerun `iterate`. Run `task-verify` and
-obtain fresh reviewer verdicts on the integrated result. Record each unresolved attempt and its
-evidence. Stop after three unresolved cycles, or earlier if failures repeat without new evidence or
-alternate between regressions. When a failure is still open after the second cycle, the coordinator
-dispatches a deep-tier diagnosis before the third (owner: docs/development/agent-routing.md §
-Deep-tier seats). The diagnosed cycle is the third and last; a diagnosis never adds a cycle. Return
-an approved contract change to human review. Report unresolved attempts and their evidence in the
-final summary. The Stop hook can request continuation once per user turn.
+During implementation, diagnose and repair ordinary failures without asking the engineer. Isolate
+the smallest failure, state the hypothesis, make a focused correction and rerun `iterate`. Run
+`task-verify` and obtain fresh reviewer verdicts on the integrated result.
+
+After each unresolved cycle, append an attempt entry to `.harness/tasks/<id>/attempts.md`: cycle,
+run ID, stage ID, hypothesis, change and result. Attempts are not decisions.
+
+Record each successful decision that departs from the approved intent, spec or plan in
+`deviations.md`, with its reason, justification and pros and cons. Inside this automatic loop, a
+deviation from spec or plan is recorded and the work continues; it does not stop for review. The
+completion summary and `task-history` carry these entries.
+
+Stop earlier than the third cycle if failures repeat without new evidence or alternate between
+regressions. After two unresolved cycles, run one deep-tier diagnosis as the third and last cycle
+(owner: docs/development/agent-routing.md § Deep-tier seats). A diagnosis never adds a cycle.
+
+If the third cycle also fails, remove the `deviations.md` entries this loop added, report the
+attempt entries, and advise the engineer which change to `plan.md` or `spec.md` is needed. Ask
+before any further work.
+
+Return an approved contract change to human review. Report unresolved attempts and their evidence in
+the final summary. The Stop hook can request continuation once per user turn.
 
 ## Retrospective and policy repair
 

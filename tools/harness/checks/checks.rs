@@ -82,6 +82,10 @@ pub struct Options {
     pub extra_args: Vec<String>,
     /// `cpp-tidy`: run only `clang-analyzer-*` over every wrapper unit, one compile entry each.
     pub analyzer: bool,
+    /// `abi-layout`: exit 1 when a same-major break exists.
+    pub fail_on_break: bool,
+    /// `abi-layout`: version whose major judges the findings, instead of the `.pubnub.yml` one.
+    pub current_version: Option<String>,
     pub before: Option<PathBuf>,
     pub base: String,
     /// `--base` was given; otherwise `coverage` falls back to HARNESS_BASE, then HEAD.
@@ -166,6 +170,7 @@ pub fn action_options(action: &str) -> Result<&'static [&'static str]> {
         "markdown" => &["--file", "--write"],
         "tidy" | "ast" | "c99" => &["--build", "--all", "--report", "--file"],
         "cpp-drift" => &["--build", "--report"],
+        "abi-layout" => &["--report", "--fail-on-break", "--current-version"],
         "cpp-tidy" => &[
             "--build",
             "--all",
@@ -219,8 +224,8 @@ pub fn action_options(action: &str) -> Result<&'static [&'static str]> {
 }
 /// Repository-specific check descriptions. Command validation shares this option table.
 pub fn capabilities() -> Vec<Value> {
-    ["format","lint","cmake-format","tidy","ast","c99","cpp-drift","cpp-tidy","effective","test","comment-only","coverage"]
-    .iter().map(|action|json!({"id":format!("check {action}"),"argv":["check",action],"options":action_options(action).expect("registered action").iter().map(|name|json!({"name":name,"takes_value":!matches!(*name,"--all"|"--integration"|"--time-checks"|"--analyzer"|"--require-optimized"),"repeatable":matches!(*name,"--file"|"--extra-arg"|"--requirement"|"--lcov"|"--coverage-json"|"--go-profile"|"--pytest"|"--go-test"|"--lang-report"|"--lang-test"|"--coverage-path"),"required":(*name=="--build"&&matches!(*action,"tidy"|"ast"|"c99"|"cpp-tidy"|"effective"|"test"))||(*name=="--report"&&matches!(*action,"test"|"coverage"))})).collect::<Vec<_>>(),"scope":"repository","discovery_only":false})).collect()
+    ["format","lint","cmake-format","tidy","ast","c99","cpp-drift","abi-layout","cpp-tidy","effective","test","comment-only","coverage"]
+    .iter().map(|action|json!({"id":format!("check {action}"),"argv":["check",action],"options":action_options(action).expect("registered action").iter().map(|name|json!({"name":name,"takes_value":!matches!(*name,"--all"|"--integration"|"--time-checks"|"--analyzer"|"--require-optimized"|"--fail-on-break"),"repeatable":matches!(*name,"--file"|"--extra-arg"|"--requirement"|"--lcov"|"--coverage-json"|"--go-profile"|"--pytest"|"--go-test"|"--lang-report"|"--lang-test"|"--coverage-path"),"required":(*name=="--build"&&matches!(*action,"tidy"|"ast"|"c99"|"cpp-tidy"|"effective"|"test"))||(*name=="--report"&&matches!(*action,"test"|"coverage"))})).collect::<Vec<_>>(),"scope":"repository","discovery_only":false})).collect()
 }
 /// Parse and validate adapter options, rejecting unsupported flags and zero jobs/timeouts.
 ///
@@ -254,6 +259,7 @@ fn parse(args: &[String]) -> Result<Options> {
             "--integration" => o.integration = true,
             "--time-checks" => o.time_checks = true,
             "--analyzer" => o.analyzer = true,
+            "--fail-on-break" => o.fail_on_break = true,
             "--checks" | "--extra-arg" => {
                 i += 1;
                 let v = args.get(i).ok_or("missing check option value")?.clone();
@@ -286,6 +292,7 @@ fn parse(args: &[String]) -> Result<Options> {
             | "--lang-test"
             | "--coverage-path"
             | "--compiler"
+            | "--current-version"
             | "--base" => {
                 i += 1;
                 let v = args.get(i).ok_or("missing check option value")?.clone();
@@ -319,6 +326,7 @@ fn parse(args: &[String]) -> Result<Options> {
                     "--lang-test" => o.lang_test.push(v),
                     "--coverage-path" => o.coverage_path.push(v),
                     "--compiler" => o.compiler = Some(v),
+                    "--current-version" => o.current_version = Some(v),
                     _ => {}
                 }
             }
@@ -363,6 +371,14 @@ pub fn dispatch(root: &Path, args: &[String], source_roots: &[String]) -> Result
     // reports once so the writer and reader agree even when --root differs from caller cwd.
     if let Some(report) = &o.report {
         o.report = Some(root.join(report).to_string_lossy().into_owned());
+    }
+    if o.action == "abi-layout" {
+        return crate::abi::analyze(
+            root,
+            o.report.as_deref(),
+            o.fail_on_break,
+            o.current_version.as_deref(),
+        );
     }
     if o.action == "comment-only" {
         return comment_only(root, &o);

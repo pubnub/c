@@ -17,9 +17,11 @@ availability and effective managed/local settings can override or restrict reque
 promise a particular bill.
 
 The coordinator runs on the main session's model, which the engineer picks at session start (Claude
-Code: `/model`); no document requires a tier for it. The coordinator dispatches a deep-tier seat on
-its own in the cases listed in § Deep-tier seats, and in no other case. When a host denies the deep
-tier, report that limitation and continue at the standard tier.
+Code: `/model`); no document requires a tier for it. The coordinator dispatches a deep-tier seat
+only when the user explicitly asks for Opus or deep-tier analysis in the prompt, or for the repair
+diagnosis in § Deep-tier seats. Otherwise § Deep-tier seats lists where one is offered. The
+coordinator never picks Opus by itself. When a host denies the deep tier, report that limitation and
+continue at the standard tier.
 
 The pre-tool hook enforces this for Claude Code: an Agent call whose `model` differs from the
 `model:` pinned in `.claude/agents/<subagent_type>.md` is denied (`hooks.agent_model_guard` in
@@ -234,8 +236,10 @@ A deep-tier seat designs or diagnoses; it never edits. Dispatch it as the built-
 no Edit or Write tool but keeps Bash, so the brief states that it writes nothing. It returns text,
 and the coordinator writes the file. Do not forward the transcript (§ Decide whether to delegate).
 
-Detecting a breach of a stated rule is standard-tier review work. The coordinator dispatches a
-deep-tier seat in these cases only, without asking the user:
+Detecting a breach of a stated rule is standard-tier review work. A deep-tier seat runs only when
+the user explicitly requests it in the prompt, or for the repair diagnosis below. Otherwise the
+coordinator works at standard tier and offers the seat to the user, with the options, in these
+cases:
 
 - **Design-choice case.** While drafting `spec.md` or `plan.md`, an ownership, ABI, public-API,
   lifecycle or synchronization decision has two or more viable options and no `docs/engineering/`
@@ -243,11 +247,12 @@ deep-tier seat in these cases only, without asking the user:
   affected rule (file and heading) and the caller list from a repo-investigator pass. Output: the
   options with trade-offs and a recommendation. The coordinator writes the draft from it, and the
   engineer approves the draft as usual.
-- **Repair diagnosis.** A failure is still open after the second repair cycle (owner:
-  docs/development/task-workflow.md § Feedback and repair loops). Input: the attempt record with run
-  IDs, `explain RUN --stage ID --json` diagnostics and the test diff. Output: one ranked hypothesis,
-  the evidence that would confirm it and the fix scope. The implementer applies it in the third and
-  last cycle.
+- **Repair diagnosis (runs without asking, cycle 3 only).** A failure is still open after two
+  unresolved cycles recorded in `attempts.md` (owner: docs/development/task-workflow.md § Feedback
+  and repair loops). Dispatch one seat per open failure and report it as an extra seat in the final
+  summary. Input: the attempt entries, `explain RUN --stage ID --json` diagnostics and the test
+  diff. Output: one ranked hypothesis, the evidence that would confirm it and the fix scope. The
+  implementer applies it in the third and last cycle. Its result is not a user-approved decision.
 
 A pinned editor applies the result: main-codegen-architect for SDK code and harness Rust, the
 coordinator for policy JSON and Markdown (§ Reserved control files). `complete` exiting 0 is the

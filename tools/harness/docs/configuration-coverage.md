@@ -11,6 +11,7 @@ do not repeat the matrix at each edit or checkpoint commit.
 | Default hosted behavior                               | `phase`                                      |
 | Feature gates, public headers or portability          | `portable`                                   |
 | Wrapper feature gates                                 | `cpp`, `cpp-features-off`, `portable`        |
+| Crypto provider backend (MbedTLS) or AES-GCM          | `portable`                                   |
 | Dependency resolution or provider constraints         | `config-contracts`, affected normal build    |
 | Optional TLS/crypto/compression dependency boundaries | `no-optional-deps`, affected normal build    |
 | Compiler support                                      | Selected `gcc`, `clang` or `appleclang` lane |

@@ -257,6 +257,9 @@ fn fields(command: &str) -> Option<Value> {
         ],
         "task-assess" => &[
             ("ready", "boolean", "No decision, coverage or scope gaps"),
+            ("stage", "string", "First approval stage missing or stale, in order intent, spec, plan; ready when all three are current (the ready boolean still reports remaining gaps)"),
+            ("next_artifact", "string|null", "intent.md, spec.md or plan.md for that stage; task.json when stage is ready and gaps remain; else null. Write one artifact, ask the user questions, stop for approval"),
+            ("next", "string", "One-line instruction for the next step"),
             ("gaps", "array<string>", "Unmet requirements: missing approvals, placeholders not replaced, plan.md (required whenever a task is assessed) Edit paths, Red targets and Reviewed-only exceptions rows per requirement ID, spec.md IDs and outcomes, red baseline rows, coverage (gaps name the supplying profiles). Fix each named item, then rerun. A task.json requirement that carries the removed keys tests, verification or exception_reason exits 2 with the moves to plan.md"),
             ("available_coverage", "array<string>", "Labels the task's profiles supply"),
             ("unverified_static", "array<object>", "Planned CTest names (plan.md Red targets, matched by exact equality with junit testcase names) that are not a literal in tests/ CMake files (requirement, test, note). Not a gap: generated or configure-dependent names are authoritatively checked by the junit match in complete; correct a name only if it is a typo, in plan.md"),

@@ -2248,7 +2248,7 @@ fn plan_md_is_required_when_a_task_is_evaluated_and_never_otherwise() {
     ]));
     assert!(gaps_of(&assessed)
         .iter()
-        .any(|g| g.starts_with("plan.md missing:")));
+        .any(|g| g.starts_with("plan.md missing")));
     // Non-task operations never look for plan.md.
     for args in [
         vec!["help", "--json"],
@@ -2355,6 +2355,58 @@ fn red_iteration(r: &Repo, id: &str, test: &str, failed: bool) {
         "[  FAILED  ] test_case_rejects_moved_member\n",
     )
     .unwrap();
+}
+
+/// Run a red-baseline row against iteration `id` whose only log is `log` and no JUnit result.
+fn red_build_gaps(name: &str, log: &str) -> Vec<String> {
+    let r = Repo::new();
+    let dir = r.root.join(".harness/iterations/iteration-1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("build.stdout.log"), log).unwrap();
+    let reqs = json!([{"id":"R1","outcome":"o","evidence_required":["unit-tests"]}]);
+    let head = "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n";
+    let case_dir = r.root.join(".harness").join(name);
+    fs::create_dir_all(&case_dir).unwrap();
+    fs::write(
+        case_dir.join("red-baseline.md"),
+        format!("{head}| R1 | t_one | build failed | iteration-1 | link_error_case |\n"),
+    )
+    .unwrap();
+    gaps_of(&assess_case(
+        &r,
+        name,
+        reqs,
+        &format!("{RED_HEAD}| R1 | t_one | fails |\n"),
+    ))
+    .into_iter()
+    .filter(|g| g.contains("red-baseline"))
+    .collect()
+}
+
+#[test]
+fn red_baseline_accepts_failed_target_build() {
+    let gaps = red_build_gaps(
+        "red-build",
+        "link_error_case undefined\nmake[2]: *** [tests/features/x/t_one] Error 1\n",
+    );
+    assert!(gaps.is_empty(), "{gaps:?}");
+}
+
+#[test]
+fn red_baseline_still_rejects_when_target_build_did_not_fail() {
+    let gaps = red_build_gaps("red-no-build-error", "link_error_case undefined\n");
+    assert_eq!(
+        gaps,
+        ["R1: red-baseline run iteration-1 does not report t_one failed"]
+    );
+    let other = red_build_gaps(
+        "red-other-target",
+        "link_error_case\nmake[2]: *** [tests/x/not_t_one] Error 1\n",
+    );
+    assert_eq!(
+        other,
+        ["R1: red-baseline run iteration-1 does not report t_one failed"]
+    );
 }
 
 #[test]
