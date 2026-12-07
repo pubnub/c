@@ -8,6 +8,8 @@ target_sources(pn_feature_crypto PRIVATE ${PN_FEATURE_CRYPTO_SOURCES})
 
 target_link_libraries(pn_feature_crypto PRIVATE pn_core)
 
+target_compile_definitions(pn_feature_crypto PRIVATE PN_USE_BUILTIN_CRYPTO=${PN_USE_BUILTIN_CRYPTO})
+
 target_include_directories(
     pn_feature_crypto
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"

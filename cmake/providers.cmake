@@ -136,6 +136,19 @@ function(_pn_validate_provider_combinations)
             "(-DPUBNUB_PROVIDER_ALLOCATOR=stdlib)."
         )
     endif()
+
+    if("${PUBNUB_PROVIDER_CRYPTO}" STREQUAL "none" AND PUBNUB_ENABLE_CRYPTO)
+        message(
+            FATAL_ERROR
+            "[PubNub] Invalid provider combination: "
+            "PUBNUB_PROVIDER_CRYPTO=none cannot be used with "
+            "PUBNUB_ENABLE_CRYPTO=ON because the crypto feature has no "
+            "cryptor backend to call. Two resolutions: "
+            "(1) disable the feature (-DPUBNUB_ENABLE_CRYPTO=OFF), or "
+            "(2) choose a crypto provider "
+            "(for example -DPUBNUB_PROVIDER_CRYPTO=openssl)."
+        )
+    endif()
 endfunction()
 
 # ---------------------------------------------------------------------------
