@@ -55,10 +55,10 @@ using pubnub::Result;
 using pubnub::SendFileOptions;
 using pubnub::SendFileResult;
 
-/* Global operator new/delete replacements and g_fail_after (one translation unit per binary). */
+/* g_fail_after and the failure-injection switch (hooks: support/alloc_hooks.cpp). */
 #include "cpp/support/alloc_hooks.hpp"
 
-#if PN_CPP_HAS_EXCEPTIONS
+#if PUBNUB_TEST_ALLOC_FAILURE_INJECTION
 /* The mock records requests with C++ containers: injected failures must not unwind through C. */
 static pubnub_transport_handle_t* guarded_send(pubnub_transport_provider_t* self,
                                                pubnub_http_request_t*  request,
@@ -678,7 +678,7 @@ static void drop_inside_a_then_callback_cancels_and_parks_the_copy(void** state)
 static void copy_failure_is_an_immediate_error_and_sends_nothing(void** state)
 {
     (void)state;
-#if PN_CPP_HAS_EXCEPTIONS
+#if PUBNUB_TEST_ALLOC_FAILURE_INJECTION
     FilesFixture fx;
     fx.transport.vtable.send = &guarded_send;
     Client       client      = fx.make();

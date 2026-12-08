@@ -2,107 +2,43 @@
 /* See LICENSE in the root directory of this source tree. */
 
 /*
- * Global allocation hooks shared by the C++ ownership and lifetime tests.
+ * Allocation failure injection shared by the C++ ownership and lifetime tests.
  *
- * Every operator new form allocates with malloc through counted_alloc, and
- * every operator delete form frees with free, so each new has a matching free.
- * All forms are defined (plain, array, sized, std::nothrow) because a sanitizer
+ * The replacement operator new/delete forms live in alloc_hooks.cpp, which a
+ * test target links through pubnub_add_cpp_alloc_hooks (tests/cpp/CMakeLists.txt).
+ * Every operator new form allocates with malloc through counted_alloc, and every
+ * operator delete form frees with free, so each new has a matching free. All
+ * forms are defined (plain, array, sized, std::nothrow) because a sanitizer
  * runtime that finds one form undefined supplies its own definition, which then
- * collides with the ones here at link time (TSan) or frees memory that this
- * file allocated with another family (ASan alloc-dealloc-mismatch).
+ * collides with the ones here at link time or frees memory that this file
+ * allocated with another family (ASan alloc-dealloc-mismatch).
  *
- * Include this header from exactly one translation unit per test binary: it
- * defines the replacement functions and g_fail_after, which are not inline.
- * Include it after pubnub/cpp/pubnub.hpp (PN_CPP_HAS_EXCEPTIONS) and before any
- * code that reads g_fail_after.
+ * Under ThreadSanitizer (PUBNUB_TEST_UNDER_TSAN is 1) the TSan runtime already
+ * provides operator new/delete, so alloc_hooks.cpp replaces nothing and
+ * PUBNUB_TEST_ALLOC_FAILURE_INJECTION is 0: tests that depend on a failing
+ * allocator compile out their bodies and report themselves as skipped.
+ *
+ * Include this header after pubnub/cpp/pubnub.hpp (PN_CPP_HAS_EXCEPTIONS).
+ * PUBNUB_TEST_UNDER_TSAN is set to 0 or 1 by the build for every target that
+ * links alloc_hooks.cpp.
  */
 #ifndef PUBNUB_TESTS_CPP_SUPPORT_ALLOC_HOOKS_HPP
 #define PUBNUB_TESTS_CPP_SUPPORT_ALLOC_HOOKS_HPP
-
-#include <cstddef>
-#include <cstdlib>
-#include <new>
 
 #if PN_CPP_HAS_EXCEPTIONS
 /*
  * Allocation failure injection: the Nth operator new call on the arming thread
  * throws. Only the arming thread counts, so the SDK thread is unaffected.
+ * Defined in alloc_hooks.cpp; stays -1 (never armed) when the hooks are absent.
  */
-static thread_local long g_fail_after = -1;
+extern thread_local long g_fail_after;
+#endif
 
-static void* counted_alloc(std::size_t size)
-{
-    if (g_fail_after >= 0) {
-        if (g_fail_after == 0) {
-            g_fail_after = -1;
-            throw std::bad_alloc();
-        }
-        --g_fail_after;
-    }
-    void* p = std::malloc(size != 0 ? size : 1);
-    if (p == nullptr) {
-        throw std::bad_alloc();
-    }
-    return p;
-}
-
-void* operator new(std::size_t size)
-{
-    return counted_alloc(size);
-}
-
-void* operator new[](std::size_t size)
-{
-    return counted_alloc(size);
-}
-
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept
-{
-    try {
-        return counted_alloc(size);
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-void* operator new[](std::size_t size, const std::nothrow_t&) noexcept
-{
-    try {
-        return counted_alloc(size);
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-void operator delete(void* p) noexcept
-{
-    std::free(p);
-}
-
-void operator delete[](void* p) noexcept
-{
-    std::free(p);
-}
-
-void operator delete(void* p, std::size_t) noexcept
-{
-    std::free(p);
-}
-
-void operator delete[](void* p, std::size_t) noexcept
-{
-    std::free(p);
-}
-
-void operator delete(void* p, const std::nothrow_t&) noexcept
-{
-    std::free(p);
-}
-
-void operator delete[](void* p, const std::nothrow_t&) noexcept
-{
-    std::free(p);
-}
-#endif /* PN_CPP_HAS_EXCEPTIONS */
+/* 1 when the replaced allocator can fail on demand (exceptions on, not under TSan). */
+#if PN_CPP_HAS_EXCEPTIONS && !PUBNUB_TEST_UNDER_TSAN
+#define PUBNUB_TEST_ALLOC_FAILURE_INJECTION 1
+#else
+#define PUBNUB_TEST_ALLOC_FAILURE_INJECTION 0
+#endif
 
 #endif /* PUBNUB_TESTS_CPP_SUPPORT_ALLOC_HOOKS_HPP */

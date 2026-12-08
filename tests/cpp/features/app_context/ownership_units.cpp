@@ -49,7 +49,7 @@ using pubnub::SetMembershipsOptions;
 using pubnub::SetUuidMetadataOptions;
 using pubnub::StringView;
 
-/* Global operator new/delete replacements and g_fail_after (one translation unit per binary). */
+/* g_fail_after and the failure-injection switch (hooks: support/alloc_hooks.cpp). */
 #include "cpp/support/alloc_hooks.hpp"
 
 #if !PN_CPP_HAS_EXCEPTIONS
@@ -385,7 +385,7 @@ static void a_moved_from_client_converts_nothing(void** state)
 
 /* ---- allocation failures ---- */
 
-#if PN_CPP_HAS_EXCEPTIONS
+#if PUBNUB_TEST_ALLOC_FAILURE_INJECTION
 /*
  * Runs @p issue with the Nth allocation of this thread failing, for N = 0, 1,
  * 2, ... until a call completes without a throw. A call that throws must have
@@ -447,7 +447,7 @@ template <class Issue> static int sweep_allocation_failures(Issue issue)
 static void allocation_failures_leak_and_double_free_nothing(void** state)
 {
     (void)state;
-#if PN_CPP_HAS_EXCEPTIONS
+#if PUBNUB_TEST_ALLOC_FAILURE_INJECTION
     const Json arr = custom_array();
     const Json obj = custom_object();
     sweep_allocation_failures(

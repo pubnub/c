@@ -372,6 +372,35 @@ if(PUBNUB_ENABLE_FILES)
         )
     endif()
 endif()
+
+# Allocation failure injection: links the replacement operator new/delete (support/alloc_hooks.cpp)
+# into the listed targets. ThreadSanitizer's runtime already defines operator new/delete, so under
+# PUBNUB_ENABLE_TSAN the file replaces nothing and the tests that need a failing allocator skip.
+function(pubnub_add_cpp_alloc_hooks)
+    if(PUBNUB_ENABLE_TSAN)
+        set(_pn_under_tsan 1)
+    else()
+        set(_pn_under_tsan 0)
+    endif()
+    foreach(_target ${ARGN})
+        if(TARGET ${_target})
+            target_sources(${_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support/alloc_hooks.cpp")
+            target_compile_definitions(${_target} PRIVATE PUBNUB_TEST_UNDER_TSAN=${_pn_under_tsan})
+        endif()
+    endforeach()
+endfunction()
+pubnub_add_cpp_alloc_hooks(
+    test_cpp_feature_app_context_ownership_cxx11
+    test_cpp_feature_app_context_ownership_cxx14
+    test_cpp_feature_app_context_ownership_cxx17
+    test_cpp_feature_app_context_ownership_noexcept
+    test_cpp_feature_files_lifetime_cxx11
+    test_cpp_feature_files_lifetime_cxx14
+    test_cpp_feature_files_lifetime_cxx17
+    test_cpp_feature_files_lifetime_noexcept
+    test_cpp_feature_files_lifetime_exc_on_cxx11
+)
+
 pubnub_add_cpp_feature_units(history "${PUBNUB_ENABLE_HISTORY}")
 pubnub_add_cpp_feature_units(message_actions "${PUBNUB_ENABLE_MESSAGE_ACTIONS}")
 pubnub_add_cpp_feature_units(presence "${PUBNUB_ENABLE_PRESENCE}")

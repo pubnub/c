@@ -31,6 +31,22 @@
 
 namespace pubnub {
 
+namespace detail {
+
+#if PN_CPP_THROWS
+/**
+ * Rethrows the exception being handled. Kept out of @c Result's move assignment, whose exception
+ * specification is @c noexcept for a nothrow-movable @c T: there the path is dead, and a direct
+ * @c throw; in that function draws MSVC warning C4297.
+ */
+[[noreturn]] inline void rethrow_current()
+{
+    throw;
+}
+#endif
+
+} // namespace detail
+
 /**
  * @brief Holds either a @c T or an @c Error.
  *
@@ -91,10 +107,12 @@ template <class T> class Result {
                         T(std::move(*other.ptr()));
                 } catch (...) {
                     // Strong enough: this is now a failure with an honest error, not a ghost value.
-                    error_ = Error(PUBNUB_ERR_INTERNAL,
-                                   "moving the value during assignment threw");
+                    const Error failure(
+                        PUBNUB_ERR_INTERNAL,
+                        "moving the value during assignment threw");
+                    error_ = failure;
 #if PN_CPP_THROWS
-                    throw;
+                    detail::rethrow_current();
 #else
                     return *this; // ok_ stays false: a failure, never a ghost value
 #endif
