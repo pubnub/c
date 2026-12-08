@@ -40,6 +40,45 @@ if(POLICY CMP0169)
 endif()
 
 # ---------------------------------------------------------------------------
+# pubnub_fetch_locked(<POPULATE|MAKE_AVAILABLE> <name>)
+#
+# Runs FetchContent_Populate() or FetchContent_MakeAvailable() for a declared
+# dependency under one exclusive lock file inside FETCHCONTENT_BASE_DIR.
+# Parallel configure runs that share the base dir (PUBNUB_FETCHCONTENT_CACHE)
+# otherwise write and delete the same subbuild temp files and fail. The lock is
+# a GUARD FUNCTION lock, so it is held until this function returns. Normal
+# variables set by the populate call stay local to this function; callers
+# re-read them with FetchContent_GetProperties(<name>).
+# ---------------------------------------------------------------------------
+function(pubnub_fetch_locked mode name)
+    if(DEFINED FETCHCONTENT_BASE_DIR AND NOT "${FETCHCONTENT_BASE_DIR}" STREQUAL "")
+        set(_pn_fetch_base "${FETCHCONTENT_BASE_DIR}")
+    else()
+        set(_pn_fetch_base "${CMAKE_BINARY_DIR}/_deps")
+    endif()
+    file(MAKE_DIRECTORY "${_pn_fetch_base}")
+    file(
+        LOCK "${_pn_fetch_base}/pubnub-fetch.lock"
+        GUARD FUNCTION
+        TIMEOUT 600
+        RESULT_VARIABLE _pn_lock_rc
+    )
+    if(NOT _pn_lock_rc EQUAL 0)
+        message(
+            FATAL_ERROR
+            "[PubNub] cannot lock ${_pn_fetch_base}/pubnub-fetch.lock: ${_pn_lock_rc}"
+        )
+    endif()
+    if(mode STREQUAL "POPULATE")
+        FetchContent_Populate(${name})
+    elseif(mode STREQUAL "MAKE_AVAILABLE")
+        FetchContent_MakeAvailable(${name})
+    else()
+        message(FATAL_ERROR "[PubNub] pubnub_fetch_locked: unknown mode '${mode}'")
+    endif()
+endfunction()
+
+# ---------------------------------------------------------------------------
 # cJSON v1.7.18
 # ---------------------------------------------------------------------------
 FetchContent_Declare(
@@ -106,7 +145,8 @@ function(pubnub_resolve_nlohmann_json)
     endif()
     FetchContent_GetProperties(nlohmann_json_upstream)
     if(NOT nlohmann_json_upstream_POPULATED)
-        FetchContent_Populate(nlohmann_json_upstream)
+        pubnub_fetch_locked(POPULATE nlohmann_json_upstream)
+        FetchContent_GetProperties(nlohmann_json_upstream)
     endif()
     add_library(nlohmann_json::nlohmann_json INTERFACE IMPORTED GLOBAL)
     set_target_properties(
@@ -127,7 +167,8 @@ endfunction()
 function(pubnub_resolve_miniz)
     FetchContent_GetProperties(miniz_upstream)
     if(NOT miniz_upstream_POPULATED)
-        FetchContent_Populate(miniz_upstream)
+        pubnub_fetch_locked(POPULATE miniz_upstream)
+        FetchContent_GetProperties(miniz_upstream)
     endif()
     set(PN_MINIZ_SOURCE_DIR "${miniz_upstream_SOURCE_DIR}" PARENT_SCOPE)
     set(PN_MINIZ_SOURCE_DIR "${miniz_upstream_SOURCE_DIR}" CACHE INTERNAL "miniz source directory")
@@ -143,7 +184,8 @@ endfunction()
 function(pubnub_resolve_cjson)
     FetchContent_GetProperties(cjson_upstream)
     if(NOT cjson_upstream_POPULATED)
-        FetchContent_Populate(cjson_upstream)
+        pubnub_fetch_locked(POPULATE cjson_upstream)
+        FetchContent_GetProperties(cjson_upstream)
     endif()
     set(PN_CJSON_SOURCE_DIR "${cjson_upstream_SOURCE_DIR}" PARENT_SCOPE)
     set(PN_CJSON_SOURCE_DIR "${cjson_upstream_SOURCE_DIR}" CACHE INTERNAL "cJSON source directory")
@@ -159,7 +201,8 @@ endfunction()
 function(pubnub_resolve_jsmn)
     FetchContent_GetProperties(jsmn_upstream)
     if(NOT jsmn_upstream_POPULATED)
-        FetchContent_Populate(jsmn_upstream)
+        pubnub_fetch_locked(POPULATE jsmn_upstream)
+        FetchContent_GetProperties(jsmn_upstream)
     endif()
     set(PN_JSMN_SOURCE_DIR "${jsmn_upstream_SOURCE_DIR}" PARENT_SCOPE)
     set(PN_JSMN_SOURCE_DIR "${jsmn_upstream_SOURCE_DIR}" CACHE INTERNAL "jsmn source directory")
@@ -500,7 +543,7 @@ function(pubnub_resolve_mbedtls)
     # Keep vendored mbedTLS static even when parent sets BUILD_SHARED_LIBS.
     set(_pn_bsl_save ${BUILD_SHARED_LIBS})
     set(BUILD_SHARED_LIBS OFF)
-    FetchContent_MakeAvailable(mbedtls_upstream)
+    pubnub_fetch_locked(MAKE_AVAILABLE mbedtls_upstream)
     set(BUILD_SHARED_LIBS ${_pn_bsl_save})
 
     foreach(_tgt IN ITEMS mbedtls mbedcrypto mbedx509)

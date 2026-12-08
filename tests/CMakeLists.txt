@@ -48,7 +48,7 @@ if(PUBNUB_BUILD_TESTS)
         set(WITH_CMOCKERY_SUPPORT OFF CACHE BOOL "" FORCE)
         set(UNIT_TESTING ON CACHE BOOL "" FORCE)
 
-        FetchContent_MakeAvailable(cmocka)
+        pubnub_fetch_locked(MAKE_AVAILABLE cmocka)
     endif()
 
     set(PN_PROVIDERS_SRC_DIR "${CMAKE_SOURCE_DIR}/src/providers")
