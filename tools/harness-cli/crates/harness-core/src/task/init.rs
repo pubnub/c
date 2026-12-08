@@ -200,7 +200,7 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
 /// Requires the stored plan to match the current one. Exit 0 only if every profile passed.
 pub(super) fn verify_all(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     let jobs = value(args, "--jobs")
-        .unwrap_or_else(|| "2".into())
+        .unwrap_or_else(|| "5".into())
         .parse::<usize>()?;
     if jobs == 0 || jobs > 64 {
         return Err("jobs must be 1..64".into());

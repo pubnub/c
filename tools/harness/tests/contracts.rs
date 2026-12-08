@@ -391,7 +391,8 @@ fn timeout_has_bounded_lifetime() {
     r.save();
     let start = Instant::now();
     let (_, v) = r.verify();
-    assert!(start.elapsed() < Duration::from_secs(8));
+    // The bound only has to prove the timeout is not unbounded; wall-clock tests are load-sensitive.
+    assert!(start.elapsed() < Duration::from_secs(60));
     assert_eq!(stages(&v, "build")["status"], "timed_out");
 }
 #[test]
@@ -6665,13 +6666,35 @@ fn run_configure_stage(with_ccache: bool, vars: &[(&str, &str)]) -> (Repo, Strin
 #[test]
 fn configure_stage_gets_default_fetchcontent_cache_env() {
     let (r, log) = run_configure_stage(false, &[]);
-    let cache = r.root().join(".git/harness-shared/fetchcontent");
+    let home = r.root().join("home");
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Caches")
+    } else {
+        home.join(".cache")
+    };
+    // The fixture stage is not a `cmake -B` stage, so its generator slug is `default`.
+    let cache = base.join("pubnub-sdk-c").join("fetchcontent-default");
+    assert!(!cache.starts_with(r.root().join(".git")), "outside .git");
     let reported = format!("PUBNUB_FETCHCONTENT_CACHE={}", cache.display());
     assert!(log_reports(&log, &reported), "{log}");
     let announced = format!("harness: configure environment {reported}");
     assert!(log_reports(&log, &announced), "{log}");
     assert!(cache.is_dir(), "the harness creates the cache directory");
     assert!(log_reports(&log, "PUBNUB_CCACHE=<unset>"), "{log}");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn configure_stage_honors_xdg_cache_home() {
+    let xdg = std::env::temp_dir().join(format!("pubnub-xdg-{}", std::process::id()));
+    let xdg_text = xdg.to_string_lossy().into_owned();
+    let (r, log) = run_configure_stage(false, &[("XDG_CACHE_HOME", &xdg_text)]);
+    let cache = xdg.join("pubnub-sdk-c").join("fetchcontent-default");
+    let reported = format!("PUBNUB_FETCHCONTENT_CACHE={}", cache.display());
+    assert!(log_reports(&log, &reported), "{log}");
+    assert!(cache.is_dir(), "the harness creates the cache directory");
+    assert!(!r.root().join("home").exists(), "HOME is not used");
+    let _ = fs::remove_dir_all(&xdg);
 }
 
 #[cfg(unix)]

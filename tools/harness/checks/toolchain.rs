@@ -10,7 +10,7 @@ use regex::Regex;
 use std::{
     collections::BTreeMap,
     io::{BufRead, IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -352,18 +352,24 @@ fn print_optional(os: Os) {
 
 /// Variables and directories for configure stages. A variable the caller already set, even to an
 /// empty value, is never replaced; an empty `PUBNUB_FETCHCONTENT_CACHE` disables the shared cache.
-/// The cache lives in the harness shared directory, so every worktree of the repository uses it.
+/// The default cache is a per-user cache directory (see `default_fetchcontent_cache`), so every
+/// worktree of the repository shares it. It is outside `.git/`: a FetchContent configure of a
+/// dependency such as cmocka fails there with "configure_file attempted to configure a file into
+/// a source directory".
 fn configure_with(
-    root: Option<&Path>,
     env: &dyn Fn(&str) -> Option<String>,
     ccache: bool,
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let mut variables = BTreeMap::new();
     let mut directories = vec![];
     if env("PUBNUB_FETCHCONTENT_CACHE").is_none() {
-        if let Some(root) = root {
-            let dir = harness_core::operations::shared_dir(root).join("fetchcontent");
-            let dir = dir.to_string_lossy().into_owned();
+        if let Some(dir) = default_fetchcontent_cache(env) {
+            // FetchContent subbuild trees are generator-specific; the runner fills in the slug.
+            let dir = format!(
+                "{}-{}",
+                dir.to_string_lossy(),
+                harness_core::process::GENERATOR_SLUG_PLACEHOLDER
+            );
             variables.insert("PUBNUB_FETCHCONTENT_CACHE".to_string(), dir.clone());
             directories.push(dir);
         }
@@ -374,11 +380,36 @@ fn configure_with(
     (variables, directories)
 }
 
-/// Configure-stage variables and directories for this host (see `configure_with`). The checks
-/// binary runs with the repository root as its working directory.
+/// Value of an environment variable that is set and non-empty.
+fn env_nonempty(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    env(key).filter(|v| !v.is_empty())
+}
+
+/// Default shared FetchContent cache: a user-writable per-OS cache directory that needs no admin
+/// rights and lies outside the repository. None when the home location cannot be determined.
+/// macOS: `$HOME/Library/Caches/pubnub-sdk-c/fetchcontent`. Windows: `%LOCALAPPDATA%` (else
+/// `%USERPROFILE%\AppData\Local`) `\pubnub-sdk-c\fetchcontent`. Other unix: `$XDG_CACHE_HOME`
+/// (else `$HOME/.cache`) `/pubnub-sdk-c/fetchcontent`.
+fn default_fetchcontent_cache(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        PathBuf::from(env_nonempty(env, "HOME")?).join("Library/Caches")
+    } else if cfg!(target_os = "windows") {
+        match env_nonempty(env, "LOCALAPPDATA") {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from(env_nonempty(env, "USERPROFILE")?).join("AppData/Local"),
+        }
+    } else {
+        match env_nonempty(env, "XDG_CACHE_HOME") {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from(env_nonempty(env, "HOME")?).join(".cache"),
+        }
+    };
+    Some(base.join("pubnub-sdk-c").join("fetchcontent"))
+}
+
+/// Configure-stage variables and directories for this host (see `configure_with`).
 pub fn configure_environment() -> (BTreeMap<String, String>, Vec<String>) {
-    let root = std::env::current_dir().ok();
-    configure_with(root.as_deref(), &host_env, tool_exists("ccache"))
+    configure_with(&host_env, tool_exists("ccache"))
 }
 
 /// One variable of the harness process environment; None when unset.
@@ -551,6 +582,59 @@ mod tests {
     use super::*;
     fn c(parts: &[&str]) -> Cmd {
         cmd(parts)
+    }
+    #[test]
+    /// The default cache is per-OS, outside the repository, and honors the XDG override on unix.
+    fn default_cache_follows_os_cache_directory() {
+        let vars = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let tail = Path::new("pubnub-sdk-c").join("fetchcontent");
+        if cfg!(target_os = "macos") {
+            let env = vars(&[("HOME", "/h"), ("XDG_CACHE_HOME", "/x")]);
+            let want = Path::new("/h/Library/Caches").join(&tail);
+            assert_eq!(default_fetchcontent_cache(&env), Some(want));
+        } else if cfg!(target_os = "windows") {
+            let env = vars(&[("LOCALAPPDATA", "C:/l"), ("USERPROFILE", "C:/u")]);
+            assert_eq!(
+                default_fetchcontent_cache(&env),
+                Some(Path::new("C:/l").join(&tail))
+            );
+            let env = vars(&[("LOCALAPPDATA", ""), ("USERPROFILE", "C:/u")]);
+            let want = Path::new("C:/u/AppData/Local").join(&tail);
+            assert_eq!(default_fetchcontent_cache(&env), Some(want));
+        } else {
+            let env = vars(&[("HOME", "/h"), ("XDG_CACHE_HOME", "/x")]);
+            assert_eq!(
+                default_fetchcontent_cache(&env),
+                Some(Path::new("/x").join(&tail))
+            );
+            let env = vars(&[("HOME", "/h"), ("XDG_CACHE_HOME", "")]);
+            let want = Path::new("/h/.cache").join(&tail);
+            assert_eq!(default_fetchcontent_cache(&env), Some(want));
+        }
+        assert_eq!(default_fetchcontent_cache(&vars(&[])), None);
+    }
+    #[test]
+    /// The default cache directory is keyed by the generator through the runner placeholder.
+    fn default_cache_is_keyed_by_generator() {
+        let env = |key: &str| (key == "HOME" || key == "XDG_CACHE_HOME").then(|| "/h".to_string());
+        let (variables, directories) = configure_with(&env, false);
+        let value = &variables["PUBNUB_FETCHCONTENT_CACHE"];
+        assert!(value.ends_with("fetchcontent-{generator}"), "{value}");
+        assert_eq!(directories, vec![value.clone()]);
+    }
+    #[test]
+    /// An explicit cache variable, even empty, suppresses the default and its directory.
+    fn explicit_cache_variable_is_kept() {
+        let env = |key: &str| (key == "PUBNUB_FETCHCONTENT_CACHE").then(String::new);
+        let (variables, directories) = configure_with(&env, false);
+        assert!(variables.is_empty() && directories.is_empty());
     }
     #[test]
     /// Packages outside the fixed list are rejected; listed ones pass.

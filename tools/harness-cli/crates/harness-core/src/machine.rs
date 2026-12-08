@@ -483,7 +483,7 @@ fn side_effects(command: &str) -> Vec<&'static str> {
 }
 fn value_type(name: &str, command: &str) -> Value {
     match name {
-        "--jobs" => json!({"type":"integer","minimum":1,"maximum":64,"default":2}),
+        "--jobs" => json!({"type":"integer","minimum":1,"maximum":64,"default":5}),
         "--tail" => {
             json!({"type":"integer","minimum":1,"maximum":500,"note":"Last N lines of each selected stage log; mutually exclusive with --offset."})
         }

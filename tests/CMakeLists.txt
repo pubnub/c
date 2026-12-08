@@ -22,6 +22,14 @@ if(PUBNUB_BUILD_TESTS)
 
     if(cmocka_FOUND)
         message(STATUS "[PubNub] Found system cmocka: ${cmocka_VERSION}")
+
+        # The package config exports cmocka::cmocka only; tests link the plain
+        # name `cmocka` (as the FetchContent branch defines it). ALIAS of an
+        # IMPORTED target needs CMake 3.18, so forward through an INTERFACE target.
+        if(NOT TARGET cmocka)
+            add_library(cmocka INTERFACE IMPORTED)
+            set_target_properties(cmocka PROPERTIES INTERFACE_LINK_LIBRARIES cmocka::cmocka)
+        endif()
     else()
         message(STATUS "[PubNub] cmocka not found locally — fetching 2.0.2 via FetchContent")
 

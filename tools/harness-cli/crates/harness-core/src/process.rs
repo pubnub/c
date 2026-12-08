@@ -221,17 +221,162 @@ pub fn run_stamped(id: &str, stage: &Stage, root: &Path, run: &Path, jobs: usize
     run_with(id, stage, root, run, jobs, true)
 }
 
-/// Add the repository's configure-stage variables, create their directories and record them once
-/// in the stage log. A variable the caller already set, even to an empty value, is kept.
+/// Text a repository puts in a configure-stage variable or directory where the CMake generator
+/// slug belongs (for example `.../fetchcontent-{generator}`). The runner replaces it with
+/// `Generator::slug` of the stage, because generator-specific trees must not be shared.
+pub const GENERATOR_SLUG_PLACEHOLDER: &str = "{generator}";
+
+/// CMake generator a configure stage uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Generator {
+    /// Already fixed by the build directory cache or by an explicit choice; the runner adds no `-G`.
+    Existing(String),
+    /// `ninja` was found: the runner adds `-G Ninja`.
+    Ninja,
+    /// No `-G`: CMake uses the platform default.
+    PlatformDefault,
+}
+
+impl Generator {
+    /// Name for the stage log.
+    pub fn label(&self) -> String {
+        match self {
+            Generator::Existing(name) => name.clone(),
+            Generator::Ninja => "Ninja".into(),
+            Generator::PlatformDefault => "default".into(),
+        }
+    }
+
+    /// Lowercase file-name-safe form of the label, such as `ninja`, `unix-makefiles`, `default`.
+    pub fn slug(&self) -> String {
+        let mut slug = String::new();
+        for c in self.label().chars() {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c.to_ascii_lowercase());
+            } else if !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        let slug = slug.trim_matches('-');
+        if slug.is_empty() {
+            "default".into()
+        } else {
+            slug.into()
+        }
+    }
+}
+
+/// The `CMAKE_GENERATOR` value recorded in the text of a `CMakeCache.txt`.
+fn recorded_generator(cache_text: &str) -> Option<String> {
+    cache_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("CMAKE_GENERATOR:"))
+        .filter_map(|rest| rest.split_once('='))
+        .map(|(_, value)| value.trim())
+        .find(|value| !value.is_empty())
+        .map(String::from)
+}
+
+/// Pick the generator for a configure stage. A build directory that already has a cache keeps its
+/// recorded generator (CMake rejects a different one); otherwise Ninja when it is available;
+/// otherwise the platform default. `cache_text` is the existing `CMakeCache.txt`, if any.
+pub fn choose_generator(cache_text: Option<&str>, ninja_available: bool) -> Generator {
+    if let Some(name) = cache_text.and_then(recorded_generator) {
+        return Generator::Existing(name);
+    }
+    if ninja_available {
+        Generator::Ninja
+    } else {
+        Generator::PlatformDefault
+    }
+}
+
+/// The build directory named by `-B DIR` or `-BDIR`.
+fn cmake_build_dir(args: &[String]) -> Option<&str> {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "-B" {
+            return rest.next().map(String::as_str);
+        }
+        if let Some(dir) = arg.strip_prefix("-B").filter(|d| !d.is_empty()) {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+/// The generator an argv already names with `-G NAME` or `-GNAME`.
+fn explicit_generator(args: &[String]) -> Option<String> {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "-G" {
+            return rest.next().cloned();
+        }
+        if let Some(name) = arg.strip_prefix("-G").filter(|n| !n.is_empty()) {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// Generator of a configure stage whose argv starts with `cmake` and names its `-B` build
+/// directory; None for any other stage. An explicit `-G`, or a `CMAKE_GENERATOR` in the
+/// environment, is kept as it is.
+fn stage_generator(args: &[String], root: &Path) -> Option<Generator> {
+    if args.first().map(String::as_str) != Some("cmake") {
+        return None;
+    }
+    let build = Path::new(cmake_build_dir(args)?);
+    if let Some(name) = explicit_generator(args) {
+        return Some(Generator::Existing(name));
+    }
+    let cache = fs::read_to_string(root.join(build).join("CMakeCache.txt")).ok();
+    if cache.as_deref().and_then(recorded_generator).is_none() {
+        if let Some(name) = std::env::var("CMAKE_GENERATOR")
+            .ok()
+            .filter(|n| !n.is_empty())
+        {
+            return Some(Generator::Existing(name));
+        }
+    }
+    Some(choose_generator(
+        cache.as_deref(),
+        crate::verification::tool_exists("ninja"),
+    ))
+}
+
+/// Write one line to the stage log, with a timestamp when the log is stamped.
+fn log_line(log: &mut Option<File>, stamped: bool, line: &str) {
+    if let Some(file) = log {
+        let prefix = if stamped {
+            format!("{}\t", utc_timestamp())
+        } else {
+            String::new()
+        };
+        let _ = writeln!(file, "{prefix}{line}");
+    }
+}
+
+/// Record the stage's generator in the stage log, add the repository's configure-stage variables,
+/// create their directories and record the variables once in the stage log. A variable the caller
+/// already set, even to an empty value, is kept. `GENERATOR_SLUG_PLACEHOLDER` in a value or
+/// directory becomes the slug of `generator`, or `default` when the stage has none.
 fn configure_stage_environment(
     cmd: &mut Command,
     repo: &dyn crate::extensions::RepositoryAdapter,
     log: &mut Option<File>,
     stamped: bool,
+    generator: Option<&Generator>,
 ) {
+    let slug = generator.map_or_else(|| "default".to_string(), Generator::slug);
+    if let Some(generator) = generator {
+        let line = format!("harness: configure generator {}", generator.label());
+        log_line(log, stamped, &line);
+    }
     let mut lines = vec![];
     for (key, value) in repo.configure_environment() {
         if std::env::var_os(&key).is_none() {
+            let value = value.replace(GENERATOR_SLUG_PLACEHOLDER, &slug);
             lines.push(format!("harness: configure environment {key}={value}"));
             cmd.env(key, value);
         }
@@ -240,20 +385,13 @@ fn configure_stage_environment(
         return;
     }
     for dir in repo.configure_directories() {
-        let _ = fs::create_dir_all(dir);
+        let _ = fs::create_dir_all(dir.replace(GENERATOR_SLUG_PLACEHOLDER, &slug));
     }
     if CONFIGURE_LOGGED.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(file) = log {
-        for line in lines {
-            let prefix = if stamped {
-                format!("{}\t", utc_timestamp())
-            } else {
-                String::new()
-            };
-            let _ = writeln!(file, "{prefix}{line}");
-        }
+    for line in lines {
+        log_line(log, stamped, &line);
     }
 }
 
@@ -286,11 +424,21 @@ fn run_with(
                 return Err(format!("missing required environment variable {key}"));
             }
         }
-        let args: Vec<_> = stage
+        let mut args: Vec<_> = stage
             .argv
             .iter()
             .map(|s| expand(s, root, run, jobs))
             .collect();
+        let configure = is_configure_stage(id, &args);
+        let generator = if configure {
+            stage_generator(&args, root)
+        } else {
+            None
+        };
+        if generator == Some(Generator::Ninja) {
+            args.insert(1, "Ninja".to_string());
+            args.insert(1, "-G".to_string());
+        }
         let mut cmd = Command::new(&args[0]);
         let mut out_log = Some(File::create(&stdout).map_err(|e| e.to_string())?);
         let err_log = File::create(&stderr).map_err(|e| e.to_string())?;
@@ -306,8 +454,14 @@ fn run_with(
             for (key, value) in repo.stage_environment() {
                 cmd.env(key, value);
             }
-            if is_configure_stage(id, &args) {
-                configure_stage_environment(&mut cmd, repo, &mut out_log, stamped);
+            if configure {
+                configure_stage_environment(
+                    &mut cmd,
+                    repo,
+                    &mut out_log,
+                    stamped,
+                    generator.as_ref(),
+                );
             }
         }
         for (key, value) in &stage.env {
@@ -427,6 +581,57 @@ pub fn owner_context() -> Option<String> {
     std::fs::read_link("/proc/self/ns/pid")
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod generator_tests {
+    use super::{choose_generator, cmake_build_dir, explicit_generator, Generator};
+
+    const MAKEFILES_CACHE: &str =
+        "CMAKE_BUILD_TYPE:STRING=\nCMAKE_GENERATOR:INTERNAL=Unix Makefiles\nCMAKE_GENERATOR_PLATFORM:INTERNAL=\n";
+
+    fn argv(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn no_ninja_and_no_cache_adds_no_generator() {
+        assert_eq!(choose_generator(None, false), Generator::PlatformDefault);
+        assert_eq!(Generator::PlatformDefault.slug(), "default");
+    }
+
+    #[test]
+    fn ninja_on_path_selects_ninja() {
+        assert_eq!(choose_generator(None, true), Generator::Ninja);
+        assert_eq!(Generator::Ninja.slug(), "ninja");
+    }
+
+    #[test]
+    fn existing_cache_keeps_its_generator_even_with_ninja() {
+        let kept = choose_generator(Some(MAKEFILES_CACHE), true);
+        assert_eq!(kept, Generator::Existing("Unix Makefiles".into()));
+        assert_eq!(kept.slug(), "unix-makefiles");
+        assert_eq!(choose_generator(Some(MAKEFILES_CACHE), false), kept);
+    }
+
+    #[test]
+    fn cache_without_generator_entry_falls_back_to_probe() {
+        assert_eq!(
+            choose_generator(Some("A:STRING=1\n"), true),
+            Generator::Ninja
+        );
+    }
+
+    #[test]
+    fn build_dir_and_explicit_generator_are_read_from_argv() {
+        let split = argv(&["cmake", "--preset", "full", "-B", "out/x", "-G", "Xcode"]);
+        assert_eq!(cmake_build_dir(&split), Some("out/x"));
+        assert_eq!(explicit_generator(&split).as_deref(), Some("Xcode"));
+        let joined = argv(&["cmake", "-Bout", "-GNinja"]);
+        assert_eq!(cmake_build_dir(&joined), Some("out"));
+        assert_eq!(explicit_generator(&joined).as_deref(), Some("Ninja"));
+        assert_eq!(cmake_build_dir(&argv(&["cmake", "--build", "out"])), None);
+    }
 }
 
 #[cfg(test)]

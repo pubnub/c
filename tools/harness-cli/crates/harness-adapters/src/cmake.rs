@@ -23,7 +23,7 @@ pub fn iterate(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     }
     regex::Regex::new(&tests)?;
     let jobs = value(args, "--jobs")
-        .unwrap_or_else(|| "2".into())
+        .unwrap_or_else(|| "5".into())
         .parse::<usize>()?;
     if jobs == 0 || jobs > 64 {
         return Err("jobs must be 1..64".into());

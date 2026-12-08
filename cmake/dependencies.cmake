@@ -16,11 +16,11 @@
 set(_pn_saved_bsl ${BUILD_SHARED_LIBS})
 set(BUILD_SHARED_LIBS OFF)
 
-include(FetchContent)
-
 if(NOT "$ENV{PUBNUB_FETCHCONTENT_CACHE}" STREQUAL "" AND NOT DEFINED FETCHCONTENT_BASE_DIR)
     set(FETCHCONTENT_BASE_DIR "$ENV{PUBNUB_FETCHCONTENT_CACHE}")
 endif()
+
+include(FetchContent)
 
 set(PUBNUB_OPENSSL_LIB_DIR
     ""
@@ -80,11 +80,10 @@ FetchContent_Declare(
 # ---------------------------------------------------------------------------
 FetchContent_Declare(
     nlohmann_json_upstream
-    GIT_REPOSITORY https://github.com/nlohmann/json.git
-    # Pinned to immutable commit SHA (tags are mutable / repointable).
-    GIT_TAG
-        55f93686c01528224f448c19128836e7df245f72 # v3.12.0
-    GIT_SHALLOW TRUE
+    # Official v3.12.0 release asset (json.tar.xz, top-level json/ is stripped so the
+    # headers land in <SOURCE_DIR>/include/nlohmann). Hash-pinned; avoids a git fetch.
+    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
 )
 
 # ---------------------------------------------------------------------------

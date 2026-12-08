@@ -290,7 +290,7 @@ pub fn plan(c: &Config, profile: &str, all: bool, details: bool) -> Result<Value
         profiles.insert(name, json!({"info":c.profile_info.get(name),"run_mode":c.profile_info.get(name).and_then(|i|i.run_mode.as_deref()),"stages":selected,"stage_details":if details {Some(stages)} else {None},"coverage":coverage,"require_env":required_env,"iterable":iterable.iter().any(|p| p == name)}));
     }
     Ok(
-        json!({"schema_version":1,"kind":"profiles","task_kinds":c.task_types.keys().collect::<Vec<_>>(),"completion_profile":c.completion_profile,"defaults":{"baseline":"HEAD","jobs":2},"profiles":profiles,"intents":c.recommendation_rules.iter().flat_map(|r| &r.intents).collect::<BTreeSet<_>>(),"configuration":"tools/harness/harness.json","note":"Stages are a dependency graph; array order is not execution order. Commands contain placeholders. No checks were executed."}),
+        json!({"schema_version":1,"kind":"profiles","task_kinds":c.task_types.keys().collect::<Vec<_>>(),"completion_profile":c.completion_profile,"defaults":{"baseline":"HEAD","jobs":5},"profiles":profiles,"intents":c.recommendation_rules.iter().flat_map(|r| &r.intents).collect::<BTreeSet<_>>(),"configuration":"tools/harness/harness.json","note":"Stages are a dependency graph; array order is not execution order. Commands contain placeholders. No checks were executed."}),
     )
 }
 
