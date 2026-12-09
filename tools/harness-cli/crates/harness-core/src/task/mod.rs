@@ -10,13 +10,15 @@ mod contract;
 mod documents;
 mod history;
 mod init;
-mod migrate;
+mod outcome;
 mod patch;
 mod plan;
 mod proof;
 mod review;
+mod status;
+mod waiver;
 
-use self::{contract::read, plan::build as plan};
+use self::{contract::read_for, plan::build as plan};
 use crate::{
     blocked::Blocked, cli::value, evidence::write_json, model::Config, operations, Result,
 };
@@ -24,12 +26,14 @@ pub use completion::evaluate;
 pub(crate) use documents::drafts_root;
 pub(crate) use history::list as history;
 use serde_json::{json, Value};
+pub use status::{drafts, ApprovalState, DraftState};
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::Duration,
 };
+pub use waiver::{active_paths as waived_paths, contract_ready, waiver_dir};
 
 /// Shared receipts and final texts older than this are pruned when a task is opened.
 const SHARED_RETENTION: Duration = Duration::from_secs(2 * 24 * 60 * 60);
@@ -94,7 +98,7 @@ fn active_reviewers(root: &Path) -> BTreeSet<String> {
 /// Task plans must be regenerated after edits, then verified/reviewed against that final plan.
 pub fn dispatch(root: &Path, c: &Config, command: &str, args: &[String]) -> Result<i32> {
     let input = value(args, "--input").ok_or("task command requires --input TASK.json")?;
-    let task = read(&input)?;
+    let task = read_for(&input, c)?;
     if command == "task-assess" {
         println!(
             "{}",
@@ -138,8 +142,9 @@ pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Resul
     match command {
         "task-init" => init::init(root, c, args),
         "task-approve" => approve::run(root, c, args),
-        "task-migrate-drafts" => migrate::run(root, args),
         "task-archive" => history::archive(root, c, args),
+        "task-outcome" => outcome::run(root, c, args),
+        "task-waive" => waiver::run(root, c, args),
         "task-verify" => init::verify_all(root, c, args),
         "task-brief" => review::brief(root, c, args),
         "task-review" => review::write(root, c, args),
@@ -156,7 +161,7 @@ pub fn open(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         PathBuf::from(value(args, "--reviews-dir").ok_or("task-open requires --reviews-dir")?);
     fs::create_dir_all(&dir)?;
     let dir = fs::canonicalize(dir)?;
-    let task = read(input.to_str().ok_or("invalid task path")?)?;
+    let task = read_for(input.to_str().ok_or("invalid task path")?, c)?;
     let input_text = input.to_string_lossy().into_owned();
     let expected = plan(root, c, &task, &input_text)?;
     let stored: Value = serde_json::from_slice(&fs::read(&plan_path)?)?;
@@ -315,16 +320,18 @@ mod keep_tests {
             json!({"reviewer_agent_id":"open-agent"}).to_string(),
         )
         .unwrap();
-        fs::create_dir_all(wt.join(".harness")).unwrap();
+        let wt_state = crate::state::directory(&wt);
+        fs::create_dir_all(&wt_state).unwrap();
         fs::write(
-            wt.join(".harness/active-task.json"),
+            wt_state.join("active-task.json"),
             json!({"checkout":wt_canonical,"reviews":[review]}).to_string(),
         )
         .unwrap();
         // A stale pointer in the main checkout names some other directory: it keeps nothing.
-        fs::create_dir_all(main.join(".harness")).unwrap();
+        let main_state = crate::state::directory(&main);
+        fs::create_dir_all(&main_state).unwrap();
         fs::write(
-            main.join(".harness/active-task.json"),
+            main_state.join("active-task.json"),
             json!({"checkout":"/nonexistent/elsewhere","reviews":[review]}).to_string(),
         )
         .unwrap();

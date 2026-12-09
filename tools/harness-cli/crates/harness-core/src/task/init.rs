@@ -6,8 +6,8 @@
 
 use super::{
     assessment::assess,
-    contract::{current_blob, read, Contract, Requirement, SCHEMA_VERSION},
-    documents::{drafts_root, legacy_gaps},
+    contract::{current_blob, read_for, Contract, Requirement, SCHEMA_VERSION},
+    documents::drafts_root,
     plan::build as plan,
     review::active,
 };
@@ -50,7 +50,7 @@ fn preexisting_files(
         None => Err(Blocked::new(
             "dirty_tree",
             format!(
-                "the working tree has changes outside .harness/ that the task does not own: {}; \
+                "the working tree has uncommitted changes that the task does not own: {}; \
                  pass --preexisting adopt to make them task changes, or --preexisting carry to \
                  keep them out of scope",
                 files.join(", ")
@@ -154,11 +154,12 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     }
     let baseline = crate::evidence::base_commit(root, value(args, "--baseline").as_deref())?;
     let preexisting = preexisting_files(root, &kind, &id, &baseline, args)?;
+    let completion_profile = c.completion_profile_for(&kind).to_owned();
     let task = Contract {
         schema_version: SCHEMA_VERSION,
         kind,
         baseline,
-        profiles: vec![c.completion_profile.clone()],
+        profiles: vec![completion_profile],
         requirements: vec![Requirement {
             id: "R1".into(),
             outcome: "REPLACE: observable behavior from the approved spec".into(),
@@ -174,22 +175,14 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     };
     write_json(&file, &task)?;
     let file = fs::canonicalize(&file).unwrap_or(file);
-    let mut assessment = assess(root, c, &task, &file.to_string_lossy())?;
-    // A folder left in the old draft location is never read; report it as a gap, not silently.
-    let legacy = legacy_gaps(root);
-    if !legacy.is_empty() {
-        if let Some(gaps) = assessment["gaps"].as_array_mut() {
-            gaps.extend(legacy.into_iter().map(Value::String));
-        }
-        assessment["ready"] = json!(false);
-    }
+    let assessment = assess(root, c, &task, &file.to_string_lossy())?;
     // Snapshot the whole working tree before any worker edits it. Failure is reported, not fatal.
     let checkpoint = crate::safeguard::checkpoint(root, c, &crate::safeguard::name_from(&id))
         .unwrap_or_else(|error| json!({"error":error.to_string()}));
     println!(
         "{}",
         serde_json::to_string_pretty(
-            &json!({"id":id,"created":file,"task_dir":file.parent(),"drafts_dir":drafts_root(root),"preexisting":task.preexisting,"assessment":assessment,"checkpoint":checkpoint,"next":["Write intent.md only (problem, origin, affected users, desired outcome, scope, constraints; no requirement IDs, test names or file plans). Ask the user targeted questions, then stop.","After the user approves intent.md: task-approve --input FILE --stage intent --approver-ref REF --decision TEXT","Then run task-assess --input FILE and follow next_artifact.","delegate or start implementation only once the contract is ready, so the worker gets the acceptance criteria","give every worker the checkpoint.dirty_protected_files list: those files hold uncommitted work that Git cannot restore; recover one with checkpoint.restore","after the final change: task-plan, task-open, task-verify, task-brief (save the patch for the reviewers, who have no shell), task-review, complete"]})
+            &json!({"id":id,"created":file,"task_dir":file.parent(),"drafts_dir":drafts_root(root),"preexisting":task.preexisting,"assessment":assessment,"checkpoint":checkpoint,"next":["Write intent.md now (problem, origin, affected users, desired outcome, scope, constraints; no requirement IDs, test names or file plans), then present it to the user with targeted questions.","Stop for the user's approval only after intent.md is written; if you cannot write it, report BLOCKED and the reason.","After the user approves intent.md: task-approve --input FILE --stage intent --approver-ref REF --decision TEXT","In the same turn as each approval, run task-assess --input FILE and write its next_artifact.","delegate or start implementation only once the contract is ready, so the worker gets the acceptance criteria","give every worker the checkpoint.dirty_protected_files list: those files hold uncommitted work that Git cannot restore; recover one with checkpoint.restore","after the final change: task-plan, task-open, task-verify, task-brief (save the patch for the reviewers, who have no shell), task-review, complete"]})
         )?
     );
     Ok(0)
@@ -206,10 +199,11 @@ pub(super) fn verify_all(root: &Path, c: &Config, args: &[String]) -> Result<i32
         return Err("jobs must be 1..64".into());
     }
     let active = active(root)?;
-    let task = read(
+    let task = read_for(
         active["input"]
             .as_str()
             .ok_or("active task missing input")?,
+        c,
     )?;
     let stored: Value = serde_json::from_slice(&fs::read(
         active["plan"].as_str().ok_or("active task missing plan")?,

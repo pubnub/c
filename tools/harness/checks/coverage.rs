@@ -14,7 +14,7 @@
 //! # Usage
 //! ```sh
 //! bash tools/harness.sh check coverage --build build/harness-coverage \
-//!   --report .harness/runs/RUN/coverage.json --requirement ID=CTEST_REGEX
+//!   --report RUNTIME/runs/RUN/coverage.json --requirement ID=CTEST_REGEX
 //! bash tools/harness.sh check coverage --report coverage.json --lcov ID=report.lcov
 //! ```
 //!

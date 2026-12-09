@@ -1,4 +1,4 @@
-//! Worktree-private runtime storage, with a checkout-local layout for portable installations.
+//! Worktree-private runtime storage under the Git directory of the checkout.
 
 use std::{
     collections::HashMap,
@@ -7,7 +7,8 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-/// Resolve the runtime directory. Repositories opt in with tools/harness/git-state.
+/// Resolve the runtime directory: `harness` inside the checkout's own Git directory, so a linked
+/// worktree has its own and nothing lands in the working tree.
 pub fn directory(root: &Path) -> PathBuf {
     static DIRECTORIES: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
     let mut directories = DIRECTORIES
@@ -21,18 +22,17 @@ pub fn directory(root: &Path) -> PathBuf {
 }
 
 fn resolve(root: &Path) -> PathBuf {
-    if root.join("tools/harness/git-state").is_file() {
-        let git_dir = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["rev-parse", "--absolute-git-dir"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok());
-        if let Some(path) = git_dir {
-            return Path::new(path.trim_end_matches(['\r', '\n'])).join("harness");
-        }
+    let git_dir = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok());
+    match git_dir {
+        Some(path) => Path::new(path.trim_end_matches(['\r', '\n'])).join("harness"),
+        // Outside Git there is no Git directory to ask; use the conventional one.
+        None => root.join(".git").join("harness"),
     }
-    root.join(".harness")
 }

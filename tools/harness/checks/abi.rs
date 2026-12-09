@@ -13,7 +13,7 @@
 //!
 //! # Usage
 //! ```sh
-//! bash tools/harness.sh check abi-layout --report .harness/abi-layout.json
+//! bash tools/harness.sh check abi-layout --report RUNTIME/abi-layout.json
 //! ```
 
 use crate::{drift, Result};

@@ -55,6 +55,8 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "activity" => &["--limit"],
         "task-history" => &["--limit", "--entry", "--task", "--prune-keep"],
         "task-archive" => &["--id", "--summary"],
+        "task-outcome" => &["--id"],
+        "task-waive" => &["--task", "--decision", "--path"],
         "task-open" => &["--input", "--plan", "--reviews-dir"],
         "task-assess" => &["--input"],
         "task-plan" => &["--input", "--output"],
@@ -103,6 +105,8 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "status" | "review-pack" | "review-record" | "review-status" => &["--staged", "--json"],
         "task-brief" => &["--patch", "--json"],
         "task-history" => &["--apply", "--json"],
+        "task-waive" => &["--revoke", "--json"],
+        "task-outcome" => &["--json"],
         "version" | "iterate" | "run" | "check" | "adapter" | "hook" => &["--json"],
         "timings" => &["--steps", "--json"],
         c if JSON_DEFAULT_COMMANDS.contains(&c) => &["--json"],
@@ -117,10 +121,10 @@ pub const JSON_DEFAULT_COMMANDS: &[&str] = &[
     "status",
     "task-init",
     "task-approve",
-    "task-migrate-drafts",
     "paths",
     "task-history",
     "task-archive",
+    "task-waive",
     "task-assess",
     "task-plan",
     "task-open",
@@ -358,6 +362,7 @@ pub fn main_inner() -> Result<i32> {
             env: BTreeMap::new(),
             coverage: vec![],
             report: None,
+            collect: vec![],
         };
         let result = process::run("command", &stage, &root, &dir, 1);
         if json_output {
@@ -486,11 +491,12 @@ pub fn main_inner() -> Result<i32> {
         command,
         "task-init"
             | "task-approve"
-            | "task-migrate-drafts"
             | "task-verify"
             | "task-brief"
             | "task-review"
             | "task-archive"
+            | "task-outcome"
+            | "task-waive"
     ) {
         return task::operate(&root, &c, command, args.get(pos + 1..).unwrap_or(&[]));
     }
@@ -505,15 +511,39 @@ pub fn main_inner() -> Result<i32> {
         "doctor" => {
             let has = |f: &str| args.iter().any(|s| s == f);
             if has("--tools") || has("--fix") {
+                // The shared CLI's own tools are reported for every repository; a missing one
+                // makes the verdict 2 unless the run is an install attempt (nothing here installs).
+                let shared = tool_checks::statuses();
+                let shared_missing = !has("--fix") && shared.iter().any(|t| !t.ok);
+                let combine = |code: i32| if code == 0 && shared_missing { 2 } else { code };
+                let json = has("--json");
+                if !json {
+                    tool_checks::print_report(&shared);
+                }
                 if let Some(repo) =
                     extensions::repository().filter(|repo| repo.handles("doctor", &args[pos + 1..]))
                 {
-                    return repo.doctor_tools(&root, &args[pos + 1..]);
+                    if json {
+                        let (code, report) = repo.doctor_report(&root, &args[pos + 1..])?;
+                        let Some(mut report) = report else {
+                            return Ok(combine(code));
+                        };
+                        if let Some(tools) = report["tools"].as_array_mut() {
+                            tools.extend(tool_checks::json_entries(&shared));
+                        }
+                        if shared_missing {
+                            report["ready"] = json!(false);
+                        }
+                        println!("{}", serde_json::to_string(&report)?);
+                        return Ok(combine(code));
+                    }
+                    return Ok(combine(repo.doctor_tools(&root, &args[pos + 1..])?));
                 }
                 if has("--fix") {
                     return Err("Tool installation requires an explicit repository recipe; doctor --tools reports selected prerequisites.".into());
                 }
-                return doctor(&root, &c, &profile);
+                let code = doctor(&root, &c, &profile)?;
+                return Ok(if json { code } else { combine(code) });
             }
             return doctor(&root, &c, &profile);
         }

@@ -4,7 +4,7 @@
 //! named document, passing a reference to that approval and the decision text. It hashes the
 //! document bytes with the digest the assessment re-checks, so a later edit of the file is a gap.
 
-use super::contract::{file_digest, read, Approvals, STAGES};
+use super::contract::{file_digest, read_for, Approvals, STAGES};
 use crate::{
     cli::value,
     evidence::{changed, write_json},
@@ -31,7 +31,7 @@ pub(super) fn run(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     if reference.trim().is_empty() || decision.trim().is_empty() {
         return Err("--approver-ref and --decision must not be empty".into());
     }
-    let task = read(&input)?;
+    let task = read_for(&input, c)?;
     let root = fs::canonicalize(root)?;
     let dir = super::documents::task_directory(&root, &input).ok_or_else(|| {
         format!(
@@ -112,6 +112,11 @@ pub(super) fn run(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     let digest =
         file_digest(&root, &resolved.to_string_lossy()).ok_or("cannot hash the document")?;
     let mut doc: Value = serde_json::from_slice(&fs::read(&input)?)?;
+    let moved = if recorded {
+        supersede_later(&dir, &mut doc, position)?
+    } else {
+        Vec::new()
+    };
     let approvals = doc
         .as_object_mut()
         .ok_or("task.json is not an object")?
@@ -125,6 +130,18 @@ pub(super) fn run(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         "decision": decision.trim(),
     });
     write_json(Path::new(&input), &doc)?;
+    let stale = if recorded {
+        mark_derived_stale(&dir, position, &digest)?
+    } else {
+        Vec::new()
+    };
+    if !moved.is_empty() || !stale.is_empty() {
+        eprintln!(
+            "re-approved {stage}: moved to superseded/: [{}]; marked stale, regenerate: [{}]",
+            moved.join(", "),
+            stale.join(", ")
+        );
+    }
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
@@ -136,4 +153,84 @@ pub(super) fn run(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         }))?
     );
     Ok(0)
+}
+
+/// Files each stage's document produces, by stage index. `red-baseline.md` derives from the plan.
+const DERIVED: [&[&str]; 3] = [&[], &[], &["red-baseline.md"]];
+
+/// Folder under a task for records the chain replaced.
+pub(super) const SUPERSEDED: &str = "superseded";
+
+/// Prefix of a `decisions` key that keeps the approval block of a superseded record. The key is
+/// `superseded:STAGE:STAMP`, matching the record name `STAGE-STAMP.md`.
+pub(super) const SUPERSEDED_KEY: &str = "superseded:";
+
+/// First line of a derived file that no longer matches the approved plan.
+pub(super) const STALE_MARK: &str = "<!-- stale: regenerate from plan digest ";
+
+/// Move every later stage document and the files derived from it into `dir/superseded/` under
+/// timestamped names, reset those approvals and keep each old approval block in `decisions`.
+/// Returns the moved file names. Runs on re-approval of the stage at `position`.
+fn supersede_later(dir: &Path, doc: &mut Value, position: usize) -> Result<Vec<String>> {
+    let stamp = crate::process::utc_timestamp().replace(['-', ':', '.'], "");
+    let mut moved = Vec::new();
+    for (offset, later) in STAGES[position + 1..].iter().enumerate() {
+        let index = position + 1 + offset;
+        let mut files = vec![format!("{later}.md")];
+        files.extend(DERIVED[index].iter().map(|f| (*f).to_owned()));
+        for file in files {
+            let source = dir.join(&file);
+            if !source.is_file() {
+                continue;
+            }
+            let (name, extension) = file.rsplit_once('.').unwrap_or((file.as_str(), "md"));
+            let folder = dir.join(SUPERSEDED);
+            fs::create_dir_all(&folder)?;
+            let mut target = format!("{name}-{stamp}.{extension}");
+            let mut count = 1;
+            while folder.join(&target).exists() {
+                target = format!("{name}-{stamp}-{count}.{extension}");
+                count += 1;
+            }
+            fs::rename(&source, folder.join(&target))?;
+            moved.push(target);
+        }
+        let object = doc.as_object_mut().ok_or("task.json is not an object")?;
+        let old = object
+            .get_mut("approvals")
+            .and_then(Value::as_object_mut)
+            .and_then(|a| a.remove(*later));
+        if let Some(old) = old {
+            let kept = object
+                .entry("decisions")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("task.json decisions is not an object")?;
+            kept.insert(
+                format!("{SUPERSEDED_KEY}{later}:{stamp}"),
+                json!(old.to_string()),
+            );
+        }
+    }
+    Ok(moved)
+}
+
+/// Mark each file derived from the stage at `position` as stale against the new digest, keeping
+/// its body. Returns the marked names. Only files that exist are touched.
+fn mark_derived_stale(dir: &Path, position: usize, digest: &str) -> Result<Vec<String>> {
+    let mut marked = Vec::new();
+    for file in DERIVED[position] {
+        let path = dir.join(file);
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let body = match text.split_once('\n') {
+            Some((first, rest)) if first.starts_with(STALE_MARK) => rest.trim_start_matches('\n'),
+            _ => text.as_str(),
+        };
+        let note = "rows below were observed against an earlier plan";
+        fs::write(&path, format!("{STALE_MARK}{digest}; {note} -->\n\n{body}"))?;
+        marked.push((*file).to_owned());
+    }
+    Ok(marked)
 }

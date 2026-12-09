@@ -29,9 +29,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Where task drafts live: `<runtime dir>/tasks`, which is `<git-dir>/harness/tasks` for a
-/// repository that opts into worktree-private state (one folder per worktree) and
-/// `.harness/tasks` otherwise.
+/// Where task drafts live: `<runtime dir>/tasks`, which is `<git-dir>/harness/tasks` (one folder
+/// per worktree).
 pub(crate) fn drafts_root(root: &Path) -> PathBuf {
     crate::state::directory(root).join("tasks")
 }
@@ -53,41 +52,6 @@ pub(super) fn drafts_relative(root: &Path, path: &Path) -> String {
     }
 }
 
-/// Task folders under `.harness/tasks` of the checkout that the drafts root no longer reads.
-/// Empty when both locations are the same directory.
-pub(crate) fn legacy_drafts(root: &Path) -> Vec<PathBuf> {
-    let legacy = root.join(".harness/tasks");
-    let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    };
-    if same(&legacy, &drafts_root(root)) {
-        return vec![];
-    }
-    let mut found: Vec<PathBuf> = fs::read_dir(&legacy)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.join("task.json").is_file())
-        .collect();
-    found.sort();
-    found
-}
-
-/// Gaps that name each task folder still left in the legacy draft location.
-pub(crate) fn legacy_gaps(root: &Path) -> Vec<String> {
-    legacy_drafts(root)
-        .iter()
-        .map(|path| {
-            format!(
-                "legacy draft location: {}; run task-migrate-drafts",
-                path.display()
-            )
-        })
-        .collect()
-}
-
 /// Directory of `input` when it is `<drafts root>/ID/task.json`; None for any other location.
 pub(super) fn task_directory(root: &Path, input: &str) -> Option<PathBuf> {
     let tasks = drafts_root(root);
@@ -97,7 +61,7 @@ pub(super) fn task_directory(root: &Path, input: &str) -> Option<PathBuf> {
     (parent.parent() == Some(tasks.as_path())).then(|| parent.to_path_buf())
 }
 
-/// Directory that holds the task's documents: the `.harness/tasks/ID` directory, else the
+/// Directory that holds the task's documents: the drafts-root `ID` directory, else the
 /// directory of `input` itself, so a task.json kept elsewhere finds plan.md and spec.md beside it.
 fn document_directory(root: &Path, input: &str) -> Option<PathBuf> {
     task_directory(root, input).or_else(|| {
@@ -207,7 +171,7 @@ pub(super) struct ScopeCheck {
     pub preexisting_unchanged: Vec<String>,
 }
 
-/// Check changed paths against the edit paths. Harness state under `.harness/` is never scope.
+/// Check changed paths against the edit paths.
 ///
 /// A path in `preexisting` (path to the Git blob hash recorded at task-init) is exempt only while
 /// its current blob hash still equals the recorded one; a file the task edited counts again.
@@ -219,9 +183,6 @@ pub(super) fn outside_scope<'a>(
 ) -> ScopeCheck {
     let mut check = ScopeCheck::default();
     for p in changed {
-        if p.starts_with(".harness/") {
-            continue;
-        }
         if let Some(recorded) = preexisting.get(p.as_str()) {
             if &current_blob(root, p) == recorded {
                 check.preexisting_unchanged.push(p.clone());
@@ -566,7 +527,7 @@ mod tests {
         assert!(covered(&entries, "a.c"));
         assert!(!covered(&entries, "srcx/y.c"));
         assert!(!covered(&entries, "a.c.orig"));
-        let changed = vec!["a.c".to_owned(), "b.c".to_owned(), ".harness/t".to_owned()];
+        let changed = vec!["a.c".to_owned(), "b.c".to_owned()];
         let none = BTreeMap::new();
         assert_eq!(
             outside_scope(Path::new("."), &entries, &changed, &none).gaps,

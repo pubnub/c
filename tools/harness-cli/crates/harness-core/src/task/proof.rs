@@ -171,14 +171,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A checkout with `.harness/tasks/T/{task.json,spec.md,plan.md}`; returns (root, task path).
+    /// A checkout with `<runtime dir>/tasks/T/{task.json,spec.md,plan.md}`; returns (root, task
+    /// path).
     fn fixture(
         requirements: serde_json::Value,
         spec: Option<&str>,
         plan: Option<&str>,
     ) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
-        let task_dir = dir.path().join(".harness/tasks/T");
+        let task_dir = crate::state::directory(dir.path()).join("tasks/T");
         fs::create_dir_all(&task_dir).unwrap();
         let doc = json!({"schema_version":1,"kind":"sdk","baseline":"HEAD","profiles":["phase"],
             "requirements":requirements,"decisions":{},"unresolved":[],"review_scopes":["s"]});

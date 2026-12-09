@@ -54,9 +54,9 @@ NAME adds output.schema and, for the commands agents read most, output.fields. s
 also resolves status, progress, job, explain, timings, activity, self-check, doctor, task-brief,
 profiles and task-policy. A denied filter on harness output names the command's structured option,
 and each pre-tool denial leaves a hook-decision receipt (decision, rule, tool) in activity. check
-markdown looks for prettier in HARNESS_PRETTIER, then PATH, then .harness/tools/node_modules/.bin; a
-missing or wrong version is blocked with reason prettier-missing or prettier-version. See
-[Machine interface](machine-interface.md).
+markdown looks for prettier in HARNESS_PRETTIER, then PATH, then
+.git/harness/tools/node_modules/.bin; a missing or wrong version is blocked with reason
+prettier-missing or prettier-version. See [Machine interface](machine-interface.md).
 
 ## Reading a failed stage
 

@@ -25,6 +25,7 @@ pub mod safeguard;
 pub mod state;
 pub mod task;
 pub mod telemetry;
+pub mod tool_checks;
 pub mod verification;
 pub use cli::*;
 pub use config::*;

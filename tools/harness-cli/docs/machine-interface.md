@@ -177,9 +177,9 @@ activity without exposing commands.
 ## Markdown check and prettier lookup
 
 check markdown finds prettier in this order: the HARNESS_PRETTIER environment variable, prettier on
-PATH, then .harness/tools/node_modules/.bin/prettier under the root. The first candidate that exists
-is used and must print the pinned version 3.6.2. Otherwise the check is blocked without running
-anything and exits 2. The message starts with a reason code in brackets, prettier-missing or
+PATH, then .git/harness/tools/node_modules/.bin/prettier under the root. The first candidate that
+exists is used and must print the pinned version 3.6.2. Otherwise the check is blocked without
+running anything and exits 2. The message starts with a reason code in brackets, prettier-missing or
 prettier-version, names the lookup order and says to run doctor --tools. check markdown --json
 reports status blocked and the same code as reason; reason is null otherwise. The shared engine
 never installs prettier. A repository helper can report it from doctor --tools, with the path and
@@ -206,8 +206,8 @@ task-brief is read-only. task-brief --patch writes the handoff for reviewers, wh
 changes.diff and changes.json in the task directory, which is <drafts>/ID when the task file lives
 there, otherwise <drafts>/adhoc-HASH. The diff runs from the task baseline to the worktree through a
 private Git index, so the checkout's index is never touched. Untracked files that are not ignored
-are included; .harness is excluded. The brief gains a patch object: written, sidecar, sha256, bytes,
-path_count, source_fingerprint and fresh_verification.
+are included; the runtime directory is excluded. The brief gains a patch object: written, sidecar,
+sha256, bytes, path_count, source_fingerprint and fresh_verification.
 
 changes.json holds schema_version, task_hash, plan_hash, baseline, source_fingerprint (null without
 a fresh completion-profile record), sha256, bytes, paths ([{path, bytes}]) and split. --split

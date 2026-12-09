@@ -183,7 +183,7 @@ pub(super) struct Binding<'a> {
 }
 
 /// Write `changes.diff` and `changes.json` (plus one `changes-GROUP.diff` per top-level directory
-/// with `split`). Untracked, non-ignored files are included; `.harness` is excluded.
+/// with `split`). Untracked, non-ignored files are included; harness state lives in the Git directory, outside the tree.
 pub(super) fn build(root: &Path, dir: &Path, bind: &Binding, split: bool) -> Result<Value> {
     fs::create_dir_all(dir)?;
     let index = dir.join("review.index");
@@ -191,21 +191,6 @@ pub(super) fn build(root: &Path, dir: &Path, bind: &Binding, split: bool) -> Res
     let pieces = (|| -> Result<Vec<(String, Vec<u8>)>> {
         run(root, &index, &["read-tree", bind.baseline])?;
         run(root, &index, &["add", "-A", "--", "."])?;
-        // Harness state never belongs in a review patch, ignored or not. An exclude pathspec
-        // would make `add` fail when .harness is ignored, so remove it from the private index.
-        run(
-            root,
-            &index,
-            &[
-                "rm",
-                "-r",
-                "-q",
-                "--cached",
-                "--ignore-unmatch",
-                "--",
-                ".harness",
-            ],
-        )?;
         let names = paths(run(
             root,
             &index,

@@ -96,7 +96,7 @@ pub fn profile_last_run(root: &Path, profile: &str) -> Option<(String, String)> 
     dirs.into_iter().take(50).find_map(|dir| read(&dir))
 }
 
-/// A name that is safe to use as one file name under `.harness`.
+/// A name that is safe to use as one file name under the runtime directory.
 fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name

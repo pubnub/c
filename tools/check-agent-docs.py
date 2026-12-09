@@ -148,7 +148,6 @@ def check_skills():
 # 1. Backticked repo paths ------------------------------------------------------------------
 def check_paths():
     roots = {p.split("/")[0] for p in subprocess.check_output(["git", "ls-files"], text=True).split("\n") if p}
-    roots.discard(".harness")
     for source in PROSE:
         prose, _ = split_fences(read(source))
         for para in paragraphs(prose):

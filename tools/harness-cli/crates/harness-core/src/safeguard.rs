@@ -2,7 +2,7 @@
 //! tripwire, an uncommitted-work report and whole-tree checkpoints.
 //!
 //! Git cannot restore uncommitted work, and one mistaken edit can delete a lot of it. These helpers
-//! keep byte-exact copies in `.harness/backups` (ignored by Git) and in private refs under
+//! keep byte-exact copies in `backups` of the runtime directory (inside the Git directory) and in private refs under
 //! `refs/harness/checkpoint/`. They add no trust: a caller can still delete either location.
 
 use super::*;

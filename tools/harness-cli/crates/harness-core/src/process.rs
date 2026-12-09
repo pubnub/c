@@ -7,7 +7,7 @@
 //! Use `run` for a configured stage; generic CLI compaction is `tools/harness.sh run -- git status`.
 
 use crate::model::{Stage, StageResult};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -25,7 +25,7 @@ static CONFIGURE_LOGGED: AtomicBool = AtomicBool::new(false);
 const STAMP_SHAPE: &[u8; 25] = b"dddd-dd-ddTdd:dd:dd.dddZ\t";
 
 /// Current UTC time as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
-fn utc_timestamp() -> String {
+pub(crate) fn utc_timestamp() -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -418,6 +418,10 @@ fn run_with(
         coverage: vec![],
         details: json!({}),
     };
+    // A collected file left by an earlier run must not pass for this run's output.
+    for source in &stage.collect {
+        let _ = fs::remove_file(expand(source, root, run, jobs));
+    }
     let execute = || -> Result<(String, Option<i32>), String> {
         for key in &stage.require_env {
             if std::env::var(key).unwrap_or_default().is_empty() {
@@ -535,6 +539,29 @@ fn run_with(
     if result.status == "passed" {
         result.coverage = stage.coverage.clone();
     }
+    // Copy tool output into the run directory even when the stage failed: a red run is evidence.
+    // A missing or uncopyable file blocks an otherwise passing stage and never hides a failure.
+    let mut junit_sources: Vec<String> = Vec::new();
+    for source in &stage.collect {
+        let source = expand(source, root, run, jobs);
+        let name = Path::new(&source)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let copied = fs::copy(&source, run.join(format!("{id}-{name}")));
+        if copied.is_ok() && name.ends_with(".xml") {
+            junit_sources.push(source.clone());
+        }
+        if let Err(e) = copied {
+            if result.status == "passed" {
+                result.status = "blocked".into();
+            }
+            result.coverage.clear();
+            result
+                .diagnostics
+                .push(format!("missing collected file {source}: {e}"));
+        }
+    }
     if let Some(path) = &stage.report {
         let path = expand(path, root, run, jobs);
         match fs::read(&path)
@@ -551,6 +578,22 @@ fn run_with(
                     .diagnostics
                     .push(format!("missing or invalid structured report: {path}"));
             }
+        }
+    }
+    // Record per-test results from collected JUnit XML so completion can match required tests. A
+    // report-provided `tests` array wins; an unparsable XML file is skipped without changing the
+    // stage status (the stage's own exit code remains the verdict).
+    if result.details.get("tests").is_none() {
+        let mut merged: Vec<Value> = Vec::new();
+        for source in &junit_sources {
+            if let Ok((summary, _)) = crate::junit::parse(Path::new(source)) {
+                if let Some(tests) = summary.get("tests").and_then(Value::as_array) {
+                    merged.extend(tests.iter().cloned());
+                }
+            }
+        }
+        if !merged.is_empty() {
+            result.details["tests"] = Value::Array(merged);
         }
     }
     // A stage whose structured report says it analysed nothing is a skip, not a pass: it stays

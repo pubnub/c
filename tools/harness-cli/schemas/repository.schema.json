@@ -330,6 +330,14 @@
           ],
           "description": "Optional stage report location or value supplied with execution evidence."
         },
+        "collect": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Path (placeholders expand) of a file the stage's tool writes outside the run directory."
+          },
+          "description": "Files copied to {run}/{stage}-{file name} after the stage, whatever its exit status; a missing file fails an otherwise passing stage."
+        },
         "description": {
           "type": "string",
           "description": "Optional purpose and usage guidance for this stage; does not affect scheduling."
@@ -473,6 +481,10 @@
             "description": "One approval stage that task.json must record for this task kind."
           },
           "description": "Approval stages whose human approval must be recorded in task.json (run task-approve); a missing stage is an assessment gap whether or not task.json has an approvals block. Optional: omitted means none required, and an approvals block that is present is still checked."
+        },
+        "completion_profile": {
+          "type": "string",
+          "description": "Profile that task completion requires for tasks of this kind; absent means the global completion_profile."
         }
       },
       "required": [
@@ -496,6 +508,30 @@
         "agents_dir"
       ],
       "description": "Agent-definition location for model-routing checks."
+    },
+    "ContractGate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "implementation_agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One implementation agent type that the contract gate denies before a task is ready."
+          },
+          "description": "Agent types (subagent_type) whose dispatch is denied before ready."
+        },
+        "comment_only_agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One agent type exempt from the contract gate for comment-only edits."
+          },
+          "description": "Roles exempt from the edit gate for comment-only changes."
+        }
+      },
+      "required": [],
+      "description": "Contract gate role lists."
     },
     "ToolRule": {
       "type": "object",
@@ -799,6 +835,19 @@
             }
           ],
           "description": "Optional agent-definition check for model routing; null disables this configured guard."
+        },
+        "contract_gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContractGate",
+              "description": "Configured gate settings."
+            },
+            {
+              "type": "null",
+              "description": "No configured gate."
+            }
+          ],
+          "description": "Optional gate that denies protected edits and implementation dispatch until a draft or the active task is at ready; null or absent disables the gate and task-waive."
         }
       },
       "required": [],

@@ -64,6 +64,11 @@ pub fn load(root: &Path) -> Result<Config> {
         }
     }
     select(&c, &c.completion_profile)?;
+    for policy in c.task_types.values() {
+        if let Some(profile) = &policy.completion_profile {
+            select(&c, profile)?;
+        }
+    }
     discovery::validate(&c)?;
     for profile in c.profiles.keys() {
         select(&c, profile)?;

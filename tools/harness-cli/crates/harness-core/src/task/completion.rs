@@ -5,7 +5,7 @@
 
 use super::{
     assessment,
-    contract::read,
+    contract::read_for,
     documents, patch,
     plan::build as plan,
     proof::{resolve, Resolved},
@@ -62,7 +62,7 @@ pub fn evaluate(
     plan_path: &str,
     reviews: &[String],
 ) -> Result<Value> {
-    let task = read(input)?;
+    let task = read_for(input, c)?;
     let current = plan(root, c, &task, input)?;
     let stored: Value = serde_json::from_slice(&fs::read(plan_path)?)?;
     let mut missing = vec![];

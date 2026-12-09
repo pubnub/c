@@ -461,14 +461,29 @@
       ".ipp",
       ".tpp",
       ".cmake",
-      ".mk"
+      ".mk",
+      ".in"
     ],
     "protected_names": [
       "CMakeLists.txt",
       "Makefile",
       "makefile",
-      "GNUmakefile"
+      "GNUmakefile",
+      "Kconfig",
+      "Kconfig.projbuild",
+      "CMakePresets.json",
+      "module.yml"
     ],
+    "contract_gate": {
+      "implementation_agents": [
+        "main-codegen-architect",
+        "c-sdk-test-designer",
+        "mechanical-editor"
+      ],
+      "comment_only_agents": [
+        "noncode-editor"
+      ]
+    },
     "protected_bash_paths": [
       ".env",
       ".env.*"
@@ -836,6 +851,18 @@
         "sdk-contract",
         "embedded-compatibility"
       ],
+      "required_approvals": [
+        "intent",
+        "spec",
+        "plan"
+      ]
+    },
+    "harness": {
+      "completion_profile": "harness",
+      "required_decisions": [],
+      "fixed_decisions": {},
+      "required_coverage": [],
+      "required_reviews": [],
       "required_approvals": [
         "intent",
         "spec",

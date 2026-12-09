@@ -2,10 +2,11 @@
 # Bootstrap explicitly; normal calls never install or compile tools implicitly.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-STATE="$ROOT/.harness"
-if [ -f "$ROOT/tools/harness/git-state" ] && GIT_DIR_PATH=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null); then
-    STATE="$GIT_DIR_PATH/harness"
-fi
+GIT_DIR_PATH=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) || {
+    echo 'BLOCKED: the harness keeps its state in the Git directory; run it inside a Git checkout' >&2
+    exit 2
+}
+STATE="$GIT_DIR_PATH/harness"
 EXE_SUFFIX=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE_SUFFIX=".exe";; esac
 BIN="$ROOT/tools/harness-cli/target/release/harness$EXE_SUFFIX"

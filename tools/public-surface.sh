@@ -66,10 +66,8 @@ BASE=$ARG_BASE
 case $BASE in -*) die 2 "configuration error: baseline starts with '-': $BASE" ;; esac
 git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null || die 3 "unknown ref: $BASE"
 
-STATE="$ROOT/.harness"
-if [ -f "$ROOT/tools/harness/git-state" ] && GIT_DIR_PATH=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null); then
-    STATE="$GIT_DIR_PATH/harness"
-fi
+GIT_DIR_PATH=$(git -C "$ROOT" rev-parse --absolute-git-dir) || die 3 "gate could not run: no Git directory"
+STATE="$GIT_DIR_PATH/harness"
 mkdir -p "$STATE" && SCRATCH=$(mktemp -d "$STATE/public-surface.XXXXXX") ||
   die 3 "gate could not run: no scratch folder"
 LOG="$SCRATCH/tool.log"
@@ -321,7 +319,7 @@ kind_php_roave() { # roave/backward-compatibility-check 8.27.0 (needs PHP 8.4+).
   [ -x "$ROOT/vendor/bin/roave-backward-compatibility-check" ] ||
     die 3 "tool missing: roave/backward-compatibility-check 8.27.0"
   # The tool reads Git objects only: snapshot the working tree into a dangling commit.
-  GIT_INDEX_FILE="$SCRATCH/index" git add -A -- . ':(exclude).harness' ||
+  GIT_INDEX_FILE="$SCRATCH/index" git add -A -- . ||
     die 3 "gate could not run: git add"
   tree=$(GIT_INDEX_FILE="$SCRATCH/index" git write-tree) || die 3 "gate could not run: write-tree"
   parent=$(git rev-parse --verify --quiet HEAD)

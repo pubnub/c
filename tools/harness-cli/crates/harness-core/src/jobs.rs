@@ -186,7 +186,7 @@ pub fn update(root: &Path, profiles: &[Value]) -> Result<()> {
     }
     Ok(())
 }
-/// List task jobs of this checkout, newest first, so an ID never has to be found in `.harness/`.
+/// List task jobs of this checkout, newest first, so an ID never has to be found in the runtime directory.
 ///
 /// Read-only; exit 0. A job whose worker died reads `orphaned`, exactly as `job status` reports it.
 /// `active_job_id` names the job that `active.json` points at when that job is still running.

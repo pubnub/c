@@ -4,6 +4,58 @@
 
 use crate::*;
 
+/// One status line for the most recently modified unarchived draft, with a re-approval request
+/// for every unarchived draft that holds stale approvals. `None` when no unarchived draft exists.
+fn draft_status_line(root: &Path) -> Option<String> {
+    let open: Vec<_> = task::drafts(root)
+        .into_iter()
+        .filter(|draft| !draft.archived)
+        .collect();
+    let newest = open.iter().max_by_key(|draft| draft.modified)?;
+    let state_of = |stage: &str| {
+        newest
+            .approvals
+            .iter()
+            .find(|(name, _)| *name == stage)
+            .map_or("-", |(_, state)| match state {
+                task::ApprovalState::Missing => "-",
+                other => other.as_str(),
+            })
+    };
+    let next = match newest.next_artifact {
+        Some(name) if newest.artifact_exists => format!("{name} (exists)"),
+        Some(name) => format!("{name} (missing)"),
+        None => "none".to_owned(),
+    };
+    let mut line = format!(
+        "Task {}: stage {}; next {}; approvals intent={} spec={} plan={}",
+        newest.id,
+        newest.stage,
+        next,
+        state_of("intent"),
+        state_of("spec"),
+        state_of("plan"),
+    );
+    for draft in &open {
+        let stale: Vec<&str> = draft
+            .approvals
+            .iter()
+            .skip_while(|(_, state)| *state != task::ApprovalState::Stale)
+            .filter(|(_, state)| *state == task::ApprovalState::Stale)
+            .map(|(name, _)| *name)
+            .collect();
+        if let Some(first) = stale.first() {
+            line.push_str(&format!(
+                ". Stale approvals in task {}: {}; ask the engineer to re-approve {} first.",
+                draft.id,
+                stale.join(", "),
+                first
+            ));
+        }
+    }
+    Some(line)
+}
+
 /// Map a caller-supplied `agent_type` to the role name recorded in receipts: a configured role,
 /// `unattributed` when empty or `other` when unknown.
 fn reported_role<'a>(c: &Config, role: &'a str) -> &'a str {
@@ -104,6 +156,14 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
             if event != "session-start" || !session_marker(root, &data).exists() {
                 checkpoint(root, c, &data)?;
             }
+            if event == "prompt-start" {
+                if let Some(line) = draft_status_line(root) {
+                    println!(
+                        "{}",
+                        json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":line}})
+                    );
+                }
+            }
             if event == "session-start" {
                 let context = if c.hooks.shell_rules.is_empty() {
                     c.hooks.session_context.clone()
@@ -131,6 +191,17 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or(json!({}));
+            // A stage that advanced this turn without its next artifact ends the turn once. This
+            // runs before the approval-only early return below and shares its `prompted` budget.
+            if prior["prompted"] != true {
+                if let Some(reason) = stalled_advance(root, &prior["drafts"]) {
+                    let mut prior = prior;
+                    prior["prompted"] = json!(true);
+                    write_json(&marker, &prior)?;
+                    println!("{}", json!({"decision":"block","reason":reason}));
+                    return Ok(0);
+                }
+            }
             // A dirty checkout or old active task is not evidence of work in this turn.
             // Without a baseline, observation is unavailable; explicit complete stays strict.
             if prior["start"].as_str().is_none() {
@@ -177,7 +248,7 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
         "session-end" => telemetry::record(root, &data)?,
         // Binds a subagent's final text to its role. The text comes from the subagent's own
         // transcript (a handback tool call leaves `last_assistant_message` empty), is stored
-        // under .harness/reviews/ and is referenced by its digest in the receipt.
+        // under the shared review store and is referenced by its digest in the receipt.
         "subagent-stop" => {
             let reported = reported_role(c, data["agent_type"].as_str().unwrap_or(""));
             let agent_id = data["agent_id"].as_str().unwrap_or("");
@@ -256,8 +327,12 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                     deny_rule(root, "protected-read", tool, &reason);
                     return Ok(0);
                 }
-                if let Some((rule, reason)) = crate::command_policy::harness_output_denial(
+                if let Some((rule, reason)) = crate::command_policy::harness_output_denial_in(
                     data["tool_input"]["command"].as_str().unwrap_or(""),
+                    &crate::command_policy::RuntimeDir::new(
+                        root,
+                        &harness_core::state::directory(root),
+                    ),
                 )? {
                     deny_rule(root, rule, tool, &reason);
                     return Ok(0);
@@ -272,6 +347,10 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                 return Ok(0);
             }
             if matches!(tool, "Agent" | "Task") {
+                if let Some(reason) = dispatch_gate_reason(root, c, &data["tool_input"]) {
+                    deny_rule(root, "contract-gate", tool, &reason);
+                    return Ok(0);
+                }
                 if let Some(guard) = &c.hooks.agent_model_guard {
                     agent_model_check(root, guard, &data["tool_input"]);
                 }
@@ -314,6 +393,15 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                 deny_rule(root, "control-path", tool, "Harness control files require coordinator/architect maintenance; fast workers cannot change their own policy");
                 return Ok(0);
             }
+            if c.hooks.contract_gate.is_some() && waiver_record_path(&path, root)? {
+                deny_rule(
+                    root,
+                    "waiver-record",
+                    tool,
+                    "Waiver records are written only by task-waive on the engineer's decision",
+                );
+                return Ok(0);
+            }
             if metadata_path(&path, root)? {
                 // Task drafts live in the Git directory (`<git-dir>/harness/tasks`); the
                 // coordinator and the task editing roles may write them, nothing else there.
@@ -347,6 +435,12 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                     json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Repository policy routes protected writes through configured editing agents. Delegate the edit; do not bypass through Bash. Check agent_type support in the installed client."}})
                 );
                 return Ok(0);
+            }
+            if protected && matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+                if let Some(reason) = edit_gate_reason(root, c, role, &path)? {
+                    deny_rule(root, "contract-gate", tool, &reason);
+                    return Ok(0);
+                }
             }
             // Keep a byte-exact copy of every protected or control file before an edit tool changes
             // it, and refuse a whole-file Write that would drop much of uncommitted work.
@@ -472,6 +566,7 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                     env: BTreeMap::new(),
                     coverage: vec![],
                     report: None,
+                    collect: vec![],
                 };
                 if stage.argv.is_empty() {
                     return Err("empty edit action argv".into());
@@ -561,9 +656,77 @@ fn checkpoint(root: &Path, c: &Config, data: &Value) -> Result<()> {
         &json!({
             "start":completion_input_fingerprint(root, c)?,
             "task":task_activation(root)?,
+            "drafts":draft_snapshot(root),
             "prompted":false
         }),
     )
+}
+
+/// Workflow stages in approval order; a higher index is a later stage.
+fn stage_rank(stage: &str) -> Option<usize> {
+    ["intent", "spec", "plan", "ready"]
+        .iter()
+        .position(|name| *name == stage)
+}
+
+/// Content digest of a stage document in a draft folder; `Null` when it cannot be read.
+fn document_digest(dir: &Path, name: &str) -> Value {
+    fs::read(dir.join(name)).map_or(Value::Null, |bytes| json!(lower_hex(Sha256::digest(bytes))))
+}
+
+/// Stage and stage-document digests of every unarchived draft, keyed by task id.
+fn draft_snapshot(root: &Path) -> Value {
+    let tasks = harness_core::state::directory(root).join("tasks");
+    let mut snapshot = serde_json::Map::new();
+    for draft in task::drafts(root).into_iter().filter(|d| !d.archived) {
+        let dir = tasks.join(&draft.id);
+        snapshot.insert(
+            draft.id,
+            json!({
+                "stage": draft.stage,
+                "digests": {
+                    "intent.md": document_digest(&dir, "intent.md"),
+                    "spec.md": document_digest(&dir, "spec.md"),
+                    "plan.md": document_digest(&dir, "plan.md"),
+                },
+            }),
+        );
+    }
+    Value::Object(snapshot)
+}
+
+/// Block reason for drafts whose stage advanced since `snapshot` while the next artifact is
+/// missing or unchanged since the approval. Regressions, new drafts, drafts that reached `ready`
+/// and archived drafts never count; a marker without a snapshot skips the check.
+fn stalled_advance(root: &Path, snapshot: &Value) -> Option<String> {
+    let snapshot = snapshot.as_object()?;
+    let tasks = harness_core::state::directory(root).join("tasks");
+    let reasons: Vec<String> = task::drafts(root)
+        .into_iter()
+        .filter(|draft| !draft.archived)
+        .filter_map(|draft| {
+            let before = snapshot.get(&draft.id)?;
+            let was = stage_rank(before["stage"].as_str()?)?;
+            let now = stage_rank(draft.stage)?;
+            let artifact = draft.next_artifact?;
+            if now <= was {
+                return None;
+            }
+            let digest = document_digest(&tasks.join(&draft.id), artifact);
+            let problem = if !draft.artifact_exists {
+                "is missing. Write it now"
+            } else if digest == before["digests"][artifact] {
+                "is unchanged since the approval. Update it now"
+            } else {
+                return None;
+            };
+            Some(format!(
+                "Task {} advanced to {}; {artifact} {problem} and present it, or report BLOCKED with the reason.",
+                draft.id, draft.stage
+            ))
+        })
+        .collect();
+    (!reasons.is_empty()).then(|| reasons.join(" "))
 }
 
 /// Resolve existing parent aliases while preserving a possibly new file or directory suffix.
@@ -1014,6 +1177,83 @@ fn metadata_path(path: &Path, root: &Path) -> Result<bool> {
     }))
 }
 
+/// Whether `path` is a file below the harness runtime directories of the Git directory
+/// (`.git/harness/` or `.git/harness-shared/`), where a shell redirect may write harness output.
+/// Task drafts (`.git/harness/tasks/`) stay Edit/Write-only, and every other Git path stays denied.
+fn runtime_output_path(path: &Path, root: &Path) -> Result<bool> {
+    Ok(relative_forms(path, root)?.iter().all(|p| {
+        let names: Vec<_> = p.components().map(|c| c.as_os_str()).collect();
+        names.len() > 2
+            && names[0] == ".git"
+            && (names[1] == "harness" || names[1] == "harness-shared")
+            && !(names[1] == "harness"
+                && (names[2] == "tasks"
+                    || names[2].to_string_lossy().starts_with("active-task.json")))
+            && p.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+    }))
+}
+
+/// Whether `path` lies inside the waiver directory of the harness state directory.
+fn waiver_record_path(path: &Path, root: &Path) -> Result<bool> {
+    let dir = task::waiver_dir(root);
+    // Resolve aliases (such as /var on macOS) even before the directory exists.
+    let dir = normalized_parent(&dir.join("x"))
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or(dir);
+    Ok(normalized_parent(path)?.starts_with(&dir))
+}
+
+/// Whether a repository-relative form of the path is listed by a waiver: an exact path, or a
+/// listed prefix that ends in `/`.
+fn waiver_lists(listed: &[String], forms: &[PathBuf]) -> bool {
+    forms.iter().any(|form| {
+        let name = form.to_string_lossy().replace('\\', "/");
+        listed
+            .iter()
+            .any(|item| name == *item || (item.ends_with('/') && name.starts_with(item.as_str())))
+    })
+}
+
+/// Denial text when the contract gate blocks an edit of a protected path, else `None`. The gate is
+/// open for a draft or the active task at `ready`, for a path a waiver lists, and for roles the
+/// policy exempts for comment-only work.
+fn edit_gate_reason(root: &Path, c: &Config, role: &str, path: &Path) -> Result<Option<String>> {
+    let Some(gate) = &c.hooks.contract_gate else {
+        return Ok(None);
+    };
+    if gate.comment_only_agents.iter().any(|name| name == role) || task::contract_ready(root) {
+        return Ok(None);
+    }
+    if waiver_lists(&task::waived_paths(root), &relative_forms(path, root)?) {
+        return Ok(None);
+    }
+    Ok(Some(
+        "Editing SDK sources, tests and build inputs needs a draft or active task at stage ready \
+         (intent, spec and plan approved). Finish the approvals, or ask the engineer to waive the \
+         gate with task-waive."
+            .to_owned(),
+    ))
+}
+
+/// Denial text when the contract gate blocks dispatch of an implementation agent, else `None`.
+/// Any waiver that is still active opens dispatch.
+fn dispatch_gate_reason(root: &Path, c: &Config, input: &Value) -> Option<String> {
+    let gate = c.hooks.contract_gate.as_ref()?;
+    let kind = input["subagent_type"].as_str().unwrap_or("");
+    if !gate.implementation_agents.iter().any(|name| name == kind)
+        || task::contract_ready(root)
+        || !task::waived_paths(root).is_empty()
+    {
+        return None;
+    }
+    Some(format!(
+        "Dispatching {kind} needs a draft or active task at stage ready (intent, spec and plan \
+         approved). Finish the approvals, or ask the engineer to waive the gate with task-waive."
+    ))
+}
+
 /// Whether `path` is a regular file location strictly inside the task drafts root
 /// (`<runtime dir>/tasks`). A symlink at the final component is refused so a draft path cannot
 /// redirect a write elsewhere in the Git directory.
@@ -1184,8 +1424,13 @@ fn shell_reason_at(
             } else {
                 return Ok(Some("Cannot resolve a relative shell write after dynamic cd; use an absolute destination or separate commands"));
             };
-            if metadata_path(&path, root)? {
+            if metadata_path(&path, root)? && !runtime_output_path(&path, root)? {
                 return Ok(Some("Direct Git metadata writes are not allowed"));
+            }
+            if c.hooks.contract_gate.is_some() && waiver_record_path(&path, root)? {
+                return Ok(Some(
+                    "Waiver records are written only by task-waive on the engineer's decision",
+                ));
             }
             // Shell writes skip the edit snapshot and exact-match check, so no role may use
             // them on control paths or SDK sources; editing roles use Edit or Write instead.

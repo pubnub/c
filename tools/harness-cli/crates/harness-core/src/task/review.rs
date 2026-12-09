@@ -5,13 +5,13 @@
 //! corroborate roles from local hook receipts; receipts are caller-reported, not authenticated.
 //!
 //! Reviewer receipts and final texts live in the store shared by all worktrees
-//! (`operations::shared_dir`), not in this checkout's `.harness/`. A verdict's text is the text the
+//! (`operations::shared_dir`), not in this checkout's runtime directory. A verdict's text is the text the
 //! host recorded from a subagent of the reviewer's role, read by the harness. A coordinator can still
 //! record a different real reviewer's receipt of the same role, and nothing here proves the verdict
 //! is correct.
 
 use super::{
-    contract::{file_digest, read, Contract, STAGES},
+    contract::{file_digest, read_for, Contract, STAGES},
     documents, patch,
     plan::build as plan,
 };
@@ -252,9 +252,10 @@ pub(super) fn routing_audit(root: &Path, c: &Config, records: &[Record]) -> Valu
 }
 
 /// Choose the profile whose record identifies reviews: the completion profile when selected.
-fn review_profile(c: &Config, profiles: &[String]) -> String {
-    if profiles.contains(&c.completion_profile) {
-        c.completion_profile.clone()
+fn review_profile(c: &Config, kind: &str, profiles: &[String]) -> String {
+    let completion = c.completion_profile_for(kind);
+    if profiles.iter().any(|p| p == completion) {
+        completion.to_owned()
     } else {
         profiles[0].clone()
     }
@@ -279,10 +280,11 @@ pub(super) fn write(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     if !findings.is_array() {
         return Err("--findings must contain a JSON array".into());
     }
-    let task = read(
+    let task = read_for(
         active["input"]
             .as_str()
             .ok_or("active task missing input")?,
+        c,
     )?;
     if !task.review_scopes.contains(&scope) {
         return Err(format!("scope {scope} is not required by the active task").into());
@@ -296,7 +298,7 @@ pub(super) fn write(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
             "plan is stale; replan, task-open and re-verify before recording reviews".into(),
         );
     }
-    let profile = review_profile(c, &task.profiles);
+    let profile = review_profile(c, &task.kind, &task.profiles);
     let record = fresh_record(root, c, &profile, Some(&task.baseline), false)?
         .ok_or("review requires fresh passing verification; run task-verify")?;
     let attestation = provenance(root, c, &scope, &record);
@@ -440,10 +442,11 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         return Err("--split requires --patch".into());
     }
     let active = active(root)?;
-    let task = read(
+    let task = read_for(
         active["input"]
             .as_str()
             .ok_or("active task missing input")?,
+        c,
     )?;
     let input = active["input"].as_str().unwrap_or_default().to_owned();
     let current = plan(root, c, &task, &input)?;
@@ -467,7 +470,7 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     let patch = if make_patch {
         let fingerprint = runs
             .iter()
-            .find(|run| run["profile"] == json!(review_profile(c, &task.profiles)))
+            .find(|run| run["profile"] == json!(review_profile(c, &task.kind, &task.profiles)))
             .and_then(|run| run["source_fingerprint"].as_str())
             .map(str::to_owned);
         let dir = patch::task_dir(
@@ -597,7 +600,10 @@ mod tests {
 
     /// Write the verification record the worktree's task is bound to; returns the record.
     fn verified_in(wt: &Path, run_id: &str) -> Record {
-        let verify = wt.join(".harness/runs").join(run_id).join("verify.json");
+        let verify = crate::state::directory(wt)
+            .join("runs")
+            .join(run_id)
+            .join("verify.json");
         fs::create_dir_all(verify.parent().unwrap()).unwrap();
         fs::write(&verify, "{}").unwrap();
         record(run_id)
@@ -639,7 +645,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             operations::shared_dir(dir.path()),
-            dir.path().join(".harness/shared")
+            dir.path().join(".git").join("harness-shared")
         );
     }
 

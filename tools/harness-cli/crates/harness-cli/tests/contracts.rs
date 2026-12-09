@@ -21,7 +21,7 @@ struct Repo {
 /// Assert that a job wait passes; on failure print the wait output and the job's own files.
 fn job_wait_passes(r: &Repo, id: &str, timeout: &str) {
     let o = r.call(&["job", "wait", id, "--timeout", timeout]);
-    let dir = r.root.join(".harness/jobs").join(id);
+    let dir = r.root.join(".git/harness/jobs").join(id);
     let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_else(|e| format!("<{e}>"));
     assert!(
         o.status.success(),
@@ -60,7 +60,7 @@ impl Repo {
             path_prefix: None,
         };
         r.save();
-        fs::write(r.root.join(".gitignore"), ".harness/\nbuild/\n").unwrap();
+        fs::write(r.root.join(".gitignore"), "build/\n").unwrap();
         fs::create_dir(r.root.join("src")).unwrap();
         fs::write(r.root.join("src/example.py"), "# baseline\n").unwrap();
         r.git(&["init", "-q"]);
@@ -102,6 +102,7 @@ impl Repo {
             "HARNESS_LAUNCHER",
             "HARNESS_REQUIRED",
             "HARNESS_INHERIT_PROCESS_GROUP",
+            "HARNESS_TASK_JOB_ID",
             "HARNESS_CHANGED_JSON",
             "HARNESS_STALE_BINARY",
         ] {
@@ -122,20 +123,20 @@ impl Repo {
         self.command().args(args).output().unwrap()
     }
     fn task(&self) -> PathBuf {
-        self.root.join(".harness/task.json")
+        self.root.join(".git/harness/task.json")
     }
     fn plan(&self) -> PathBuf {
-        self.root.join(".harness/plan.json")
+        self.root.join(".git/harness/plan.json")
     }
     fn prepare(&self) {
         self.prepare_with(PLAN_MD, json!([{"id":"R1","outcome":"Selected behavior passes","evidence_required":["unit-tests"]}]));
     }
-    /// Write task.json (requirements as given) and `.harness/plan.md`, then plan and open the task.
+    /// Write task.json (requirements as given) and `plan.md` in the runtime directory, then plan and open the task.
     fn prepare_with(&self, plan_md: &str, requirements: Value) {
-        fs::create_dir_all(self.root.join(".harness")).unwrap();
+        fs::create_dir_all(self.root.join(".git/harness")).unwrap();
         let t = json!({"schema_version":1,"kind":"change","baseline":self.git(&["rev-parse","HEAD"]).trim(),"profiles":["phase"],"requirements":requirements,"decisions":{},"unresolved":[],"review_scopes":["general","compatibility"]});
         fs::write(self.task(), serde_json::to_vec(&t).unwrap()).unwrap();
-        fs::write(self.root.join(".harness/plan.md"), plan_md).unwrap();
+        fs::write(self.root.join(".git/harness/plan.md"), plan_md).unwrap();
         self.replan();
     }
     fn replan(&self) {
@@ -157,7 +158,7 @@ impl Repo {
                 "--plan",
                 self.plan().to_str().unwrap(),
                 "--reviews-dir",
-                self.root.join(".harness/reviews").to_str().unwrap()
+                self.root.join(".git/harness/reviews").to_str().unwrap()
             ])
             .status
             .success());
@@ -321,17 +322,6 @@ fn operation_requirements_are_listed_and_init_prints_language_notices() {
 #[test]
 fn git_runtime_is_worktree_private_and_drafts_remain_editable() {
     let r = Repo::new();
-    fs::write(r.root.join("tools/harness/git-state"), "").unwrap();
-    r.git(&["add", "tools/harness/git-state"]);
-    r.git(&[
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "commit",
-        "-qm",
-        "enable Git-backed runtime",
-    ]);
     let main = json_out(&r.call(&["paths", "--json"]));
     let state = PathBuf::from(main["runtime"].as_str().unwrap());
     assert!(state.ends_with(".git/harness"));
@@ -342,12 +332,10 @@ fn git_runtime_is_worktree_private_and_drafts_remain_editable() {
     // Drafts live per worktree beside the runtime state, not in the checkout.
     assert_eq!(main["drafts"], json!(state.join("tasks")));
     assert!(state.join("tasks/fixture/task.json").is_file());
-    assert!(!r.root.join(".harness/tasks").exists());
     r.prepare();
     assert!(r.call(&["task-verify"]).status.success());
     assert!(state.join("active-task.json").is_file());
     assert!(state.join("current").is_file());
-    assert!(!r.root.join(".harness/current").exists());
 
     let linked = tempfile::tempdir().unwrap();
     r.git(&[
@@ -366,6 +354,67 @@ fn git_runtime_is_worktree_private_and_drafts_remain_editable() {
     assert!(!PathBuf::from(other["runtime"].as_str().unwrap())
         .join("active-task.json")
         .exists());
+}
+
+#[test]
+fn task_migrate_drafts_is_removed_and_no_legacy_harness_path_is_read() {
+    // The only place that names the removed checkout-local directory: the test plants a folder
+    // there and proves nothing reads it.
+    const OLD_DIR: &str = ".harness";
+    let r = Repo::new();
+    // Kept out of the worktree status so the fixture setup cannot be what fails.
+    let exclude = r.root.join(".git/info/exclude");
+    let mut ignored = fs::read_to_string(&exclude).unwrap_or_default();
+    ignored.push_str(&format!("\n{OLD_DIR}/\n"));
+    fs::write(&exclude, ignored).unwrap();
+    let legacy = r.root.join(OLD_DIR).join("tasks/old-task");
+    fs::create_dir_all(&legacy).unwrap();
+    fs::write(legacy.join("task.json"), "{}").unwrap();
+
+    let migrate = r.call(&["task-migrate-drafts"]);
+    assert_eq!(
+        migrate.status.code(),
+        Some(2),
+        "task-migrate-drafts must be an unknown command: {}{}",
+        String::from_utf8_lossy(&migrate.stdout),
+        String::from_utf8_lossy(&migrate.stderr)
+    );
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&migrate.stdout),
+        String::from_utf8_lossy(&migrate.stderr)
+    );
+    assert!(all.contains("unknown command"), "{all}");
+    let help = r.call(&["help", "--json", "--command", "task-migrate-drafts"]);
+    assert!(
+        !help.status.success(),
+        "task-migrate-drafts must not be in the catalog"
+    );
+    let catalog = String::from_utf8_lossy(&r.call(&["help", "--json"]).stdout).into_owned();
+    assert!(!catalog.contains("task-migrate-drafts"), "{catalog}");
+
+    let init = r.call(&["task-init", "--kind", "change", "--id", "fresh"]);
+    assert!(
+        init.status.success(),
+        "task-init must not fail on fixture setup: {}{}",
+        String::from_utf8_lossy(&init.stdout),
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let paths = json_out(&r.call(&["paths", "--json"]));
+    let task = PathBuf::from(paths["drafts"].as_str().unwrap()).join("fresh/task.json");
+    assert!(task.is_file(), "{}", task.display());
+    let assess = r.call(&["task-assess", "--input", task.to_str().unwrap()]);
+    for (name, out) in [("task-init", &init), ("task-assess", &assess)] {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !text.contains("legacy draft location") && !text.contains("old-task"),
+            "{name} read the legacy {OLD_DIR}/tasks folder: {text}"
+        );
+    }
 }
 
 #[test]
@@ -415,11 +464,159 @@ fn task_init_allocates_distinct_local_ids_without_a_ticket() {
     assert!(std::path::Path::new(second["created"].as_str().unwrap()).is_file());
 }
 
+/// Copy the real `profiles.harness` entry into the fixture together with every stage it
+/// references, following `needs` transitively. Stages live in `policy` itself or in the
+/// fragments listed by its `includes`.
+fn copy_harness_profile_stages(r: &mut Repo, policy: &Value) {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../harness");
+    let mut stages = policy["stages"].as_object().cloned().unwrap_or_default();
+    for include in policy["includes"].as_array().into_iter().flatten() {
+        let path = format!("{dir}/{}", include.as_str().unwrap());
+        let fragment: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        for (name, stage) in fragment["stages"].as_object().into_iter().flatten() {
+            stages.entry(name.clone()).or_insert_with(|| stage.clone());
+        }
+    }
+    let profile = policy["profiles"]["harness"].clone();
+    let mut pending: Vec<String> = profile["stages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect();
+    r.config["profiles"]["harness"] = profile;
+    while let Some(name) = pending.pop() {
+        if r.config["stages"].get(&name).is_some() {
+            continue;
+        }
+        let stage = stages
+            .get(&name)
+            .unwrap_or_else(|| panic!("policy has no stage {name}"))
+            .clone();
+        pending.extend(
+            stage["needs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.as_str().map(str::to_owned)),
+        );
+        r.config["stages"][name.as_str()] = stage;
+    }
+}
+
+#[test]
+fn task_init_accepts_harness_kind_without_sdk_scopes() {
+    // The kind is policy-driven: take the repository's real `task_types.harness` entry.
+    let policy: Value = serde_json::from_slice(
+        &fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../harness/harness.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let entry = policy["task_types"]["harness"].clone();
+    assert!(entry.is_object(), "harness.json has no task_types.harness");
+    assert_eq!(
+        entry["required_approvals"],
+        json!(["intent", "spec", "plan"])
+    );
+    let mut r = Repo::new();
+    r.config["task_types"]["harness"] = entry;
+    // The kind's completion profile must resolve inside the fixture's own profile set.
+    copy_harness_profile_stages(&mut r, &policy);
+    r.save();
+    // The fixture's harness.json is tracked; commit the injected entry so the tree is clean.
+    r.git(&["add", "tools/harness/harness.json"]);
+    r.git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-qm",
+        "add harness task kind",
+    ]);
+    let o = r.call(&["task-init", "--kind", "harness", "--id", "harness-kind"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let init = json_out(&o);
+    let task: Value =
+        serde_json::from_slice(&fs::read(init["created"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(task["kind"], "harness");
+    assert_eq!(task["review_scopes"], json!([]));
+    let tasks = json_out(&r.call(&["inspect", "--section", "tasks", "--json"]));
+    assert_eq!(
+        tasks["task_types"]["harness"]["required_coverage"],
+        json!([])
+    );
+    assert_eq!(
+        tasks["task_types"]["harness"]["required_reviews"],
+        json!([])
+    );
+}
+
+/// Create `ID` of `kind` with `task-init` and return its task.json path.
+fn init_task(r: &Repo, kind: &str, id: &str) -> String {
+    let o = r.call(&["task-init", "--kind", kind, "--id", id]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    json_out(&o)["created"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn task_assess_accepts_harness_kind_without_review_scopes() {
+    let policy: Value = serde_json::from_slice(
+        &fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../harness/harness.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut r = Repo::new();
+    r.config["task_types"]["harness"] = policy["task_types"]["harness"].clone();
+    copy_harness_profile_stages(&mut r, &policy);
+    r.save();
+    r.git(&["add", "tools/harness/harness.json"]);
+    r.git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-qm",
+        "add harness task kind",
+    ]);
+    let task = init_task(&r, "harness", "harness-assess");
+    let o = r.call(&["task-assess", "--input", &task, "--json"]);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{stderr}");
+    assert!(!stderr.contains("review_scopes"), "{stderr}");
+}
+
+#[test]
+fn task_assess_still_requires_review_scopes_for_sdk_kind() {
+    let r = Repo::new();
+    let task = init_task(&r, "change", "sdk-assess");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
+    assert!(!doc["review_scopes"].as_array().unwrap().is_empty());
+    doc["review_scopes"] = json!([]);
+    fs::write(&task, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+    let o = r.call(&["task-assess", "--input", &task, "--json"]);
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains(
+            "task requires schema_version 1, kind, baseline, profiles, requirements and review_scopes"
+        ),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
 #[test]
 fn full_two_review_task_completion_is_available_without_sdk() {
     let r = Repo::new();
     r.prepare();
-    let summary = r.root.join(".harness/outcome.md");
+    let summary = r.root.join(".git/harness/outcome.md");
     fs::write(&summary, "# Fixed fixture").unwrap();
     let archive = || {
         r.call(&[
@@ -496,14 +693,14 @@ fn full_two_review_task_completion_is_available_without_sdk() {
 fn task_archive_clears_active_pointer() {
     let r = Repo::new();
     r.prepare();
-    let summary = r.root.join(".harness/outcome.md");
+    let summary = r.root.join(".git/harness/outcome.md");
     fs::write(&summary, "# Fixed fixture").unwrap();
     assert!(r.call(&["task-verify"]).status.success());
     assert!(r.call(&["task-brief", "--patch"]).status.success());
     r.approve("general");
     r.approve("compatibility");
     assert!(r.call(&["complete"]).status.success());
-    let pointer = r.root.join(".harness/active-task.json");
+    let pointer = r.root.join(".git/harness/active-task.json");
     assert!(pointer.is_file());
     let archived = r.call(&[
         "task-archive",
@@ -559,9 +756,9 @@ fn task_approval_digests_and_prerequisites_gate_completion() {
     r.prepare();
     let mut task: Value = serde_json::from_slice(&fs::read(r.task()).unwrap()).unwrap();
     let review = |stage: &str, body: &str, prerequisites: Vec<Value>| {
-        // Approval paths are relative to the drafts root (`.harness/tasks` in this fixture).
+        // Approval paths are relative to the drafts root (`tasks` in the runtime directory).
         let path = format!("fixture/{stage}.md");
-        let file = r.root.join(".harness/tasks").join(&path);
+        let file = r.root.join(".git/harness/tasks").join(&path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, body).unwrap();
         let digest = r.git(&["hash-object", "--no-filters", "--", file.to_str().unwrap()]);
@@ -636,12 +833,12 @@ fn new_failure_supersedes_pass_and_plan_cannot_cross_checkouts() {
     assert!(!r.call(&["task-verify"]).status.success());
     assert!(!r.call(&["complete"]).status.success());
     let other = Repo::new();
-    fs::create_dir_all(other.root.join(".harness")).unwrap();
+    fs::create_dir_all(other.root.join(".git/harness")).unwrap();
     fs::copy(r.task(), other.task()).unwrap();
     fs::copy(r.plan(), other.plan()).unwrap();
     fs::copy(
-        r.root.join(".harness/plan.md"),
-        other.root.join(".harness/plan.md"),
+        r.root.join(".git/harness/plan.md"),
+        other.root.join(".git/harness/plan.md"),
     )
     .unwrap();
     assert!(!other
@@ -652,7 +849,7 @@ fn new_failure_supersedes_pass_and_plan_cannot_cross_checkouts() {
             "--plan",
             other.plan().to_str().unwrap(),
             "--reviews-dir",
-            other.root.join(".harness/reviews").to_str().unwrap()
+            other.root.join(".git/harness/reviews").to_str().unwrap()
         ])
         .status
         .success());
@@ -907,14 +1104,14 @@ fn removed_portable_frontend_cannot_create_a_second_store() {
         .call(&["portable", "verify", "--policy", "portable.json"])
         .status
         .success());
-    assert!(!r.root.join(".harness/portable").exists());
+    assert!(!r.root.join(".git/harness/portable").exists());
 }
 #[test]
 fn commit_profile_is_not_a_final_matrix_and_baseline_stays_pinned() {
     let r = Repo::new();
     let o = r.call(&["task-init", "--kind", "change", "--id", "checkpoint-task"]);
     assert!(o.status.success());
-    let path = r.root.join(".harness/tasks/checkpoint-task/task.json");
+    let path = r.root.join(".git/harness/tasks/checkpoint-task/task.json");
     let before: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     fs::write(r.root.join("src/example.py"), "# checkpoint commit\n").unwrap();
     r.git(&["add", "src/example.py"]);
@@ -1052,7 +1249,7 @@ fn machine_help_is_a_compact_index_with_focused_details_and_no_verification() {
     }
     let detail = json_out(&r.call(&["verify", "--help", "--json"]));
     assert_eq!(detail["id"], "verify");
-    assert!(!r.root.join(".harness/runs").exists());
+    assert!(!r.root.join(".git/harness/runs").exists());
     let error = r.call(&["help", "--json", "--command", "imaginary"]);
     assert_eq!(error.status.code(), Some(2));
     assert_eq!(json_out(&error)["kind"], "error");
@@ -1095,7 +1292,7 @@ fn machine_repository_discovery_and_scoped_schemas_do_not_require_source_reads()
 fn explain_json_is_bounded_and_does_not_change_verification() {
     let r = Repo::new();
     assert!(r.call(&["verify"]).status.success());
-    let current = fs::read_to_string(r.root.join(".harness/current")).unwrap();
+    let current = fs::read_to_string(r.root.join(".git/harness/current")).unwrap();
     let id = current.trim();
     let out = r.call(&["explain", id, "--json", "--limit", "1"]);
     assert!(out.status.success());
@@ -1116,12 +1313,12 @@ fn explain_json_is_bounded_and_does_not_change_verification() {
 
 #[cfg(unix)]
 fn repository_script(r: &mut Repo, body: &str) -> PathBuf {
-    let file = r.root.join(".harness/custom/tool.sh");
+    let file = r.root.join(".git/harness/custom/tool.sh");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, body).unwrap();
     r.config["repository_adapter"] = json!("example");
     r.config["repository_tool"] =
-        json!({"argv":["bash",file],"fingerprint_files":[".harness/custom/tool.sh"]});
+        json!({"argv":["bash",file],"fingerprint_files":[".git/harness/custom/tool.sh"]});
     r.save();
     file
 }
@@ -1168,7 +1365,7 @@ fn malformed_missing_wrong_version_or_failing_repository_tools_cannot_pass() {
         assert_eq!(r.call(&["verify"]).status.code(),Some(2));
         let help=r.call(&["help","--json"]);assert!(help.status.success());
         assert_eq!(json_out(&help)["repository_tool"]["available"],false);
-        assert!(!r.root.join(".harness/runs").exists());
+        assert!(!r.root.join(".git/harness/runs").exists());
     }
     let mut r = Repo::new();
     let file = repository_script(&mut r, REPOSITORY_SCRIPT);
@@ -1188,7 +1385,7 @@ fn rustfmt_requires_an_explicit_manifest_and_uses_the_given_one() {
     fs::write(
         &fake,
         r#"#!/bin/sh
-printf '%s\n' "$@" > .harness/formatter-args
+printf '%s\n' "$@" > .git/harness/formatter-args
 "#,
     )
     .unwrap();
@@ -1211,7 +1408,7 @@ printf '%s\n' "$@" > .harness/formatter-args
         String::from_utf8_lossy(&bare.stderr)
     );
     assert!(bare_text.contains("--manifest-path"), "{bare_text}");
-    assert!(!r.root.join(".harness/formatter-args").exists());
+    assert!(!r.root.join(".git/harness/formatter-args").exists());
     let out = r
         .command()
         .args([
@@ -1228,9 +1425,11 @@ printf '%s\n' "$@" > .harness/formatter-args
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(fs::read_to_string(r.root.join(".harness/formatter-args"))
-        .unwrap()
-        .contains(r.root.join("tools/harness/Cargo.toml").to_str().unwrap()));
+    assert!(
+        fs::read_to_string(r.root.join(".git/harness/formatter-args"))
+            .unwrap()
+            .contains(r.root.join("tools/harness/Cargo.toml").to_str().unwrap())
+    );
 }
 
 #[test]
@@ -1570,12 +1769,12 @@ fn strings(args: &[&str]) -> Vec<String> {
 fn every_command_accepts_json_and_prints_one_json_value() {
     let r = Repo::new();
     assert!(r.call(&["verify"]).status.success());
-    let run = fs::read_to_string(r.root.join(".harness/current"))
+    let run = fs::read_to_string(r.root.join(".git/harness/current"))
         .unwrap()
         .trim()
         .to_owned();
     r.prepare();
-    let aux = r.root.join(".harness/aux");
+    let aux = r.root.join(".git/harness/aux");
     fs::create_dir_all(&aux).unwrap();
     let (pairs, usage, review, plan2) = (
         aux.join("pairs.json"),
@@ -1593,7 +1792,11 @@ fn every_command_accepts_json_and_prints_one_json_value() {
     let (task, plan, reviews) = (
         task.to_str().unwrap().to_owned(),
         plan.to_str().unwrap().to_owned(),
-        r.root.join(".harness/reviews").to_str().unwrap().to_owned(),
+        r.root
+            .join(".git/harness/reviews")
+            .to_str()
+            .unwrap()
+            .to_owned(),
     );
     let (pairs, usage, review, plan2) = (
         pairs.to_str().unwrap(),
@@ -1648,7 +1851,6 @@ fn every_command_accepts_json_and_prints_one_json_value() {
                 "probe",
             ]),
         ),
-        ("task-migrate-drafts", strings(&["task-migrate-drafts"])),
         ("task-assess", strings(&["task-assess", "--input", &task])),
         (
             "task-plan",
@@ -1682,6 +1884,7 @@ fn every_command_accepts_json_and_prints_one_json_value() {
             "task-archive",
             strings(&["task-archive", "--id", "probe", "--summary", pairs]),
         ),
+        ("task-outcome", strings(&["task-outcome", "--id", "probe"])),
         ("complete", strings(&["complete"])),
         ("review-pack", strings(&["review-pack"])),
         (
@@ -1743,6 +1946,20 @@ fn every_command_accepts_json_and_prints_one_json_value() {
             !stderr.contains("unsupported argument"),
             "{id} rejected --json: {stderr}"
         );
+        if id == "task-outcome" {
+            // Markdown is the stdout result; --json is accepted and changes nothing. A failure
+            // still prints the JSON error envelope.
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                if out.status.success() {
+                    stdout.starts_with("# Outcome")
+                } else {
+                    serde_json::from_str::<Value>(&stdout).is_ok()
+                },
+                "task-outcome --json printed neither Markdown nor an error: {stdout}"
+            );
+            continue;
+        }
         let value = single_json(&out);
         if id == "task-verify" {
             second_job = value["job_id"].as_str().map(str::to_owned);
@@ -1826,6 +2043,9 @@ fn help_json_flag_effect_is_explicit_for_every_command() {
         };
         assert_eq!(effect, expected, "{id}");
     }
+    let outcome = json_out(&r.call(&["help", "--json", "--command", "task-outcome"]));
+    assert_eq!(outcome["output"]["json_flag_effect"], "no_op");
+    assert_eq!(outcome["output"]["default_format"], "text");
     let task_verify = json_out(&r.call(&["help", "--json", "--command", "task-verify"]));
     assert_eq!(task_verify["output"]["json_requires"], json!(["--detach"]));
     let hook = json_out(&r.call(&["help", "--json", "--command", "hook"]));
@@ -1930,13 +2150,13 @@ case "$operation" in
    demo-skipped) printf '%s\n' '{"applicable":true,"note":"repository demo-skipped ran","tests":[{"framework":"demo","passed":0,"failed":0,"skipped":2,"total":2}]}' ;;
    *) ;;
  esac; exit 0 ;;
- iterate) printf 'PASSED iteration=i1; completion_evidence=false; report=%s/.harness/fake-iteration.json\n' "$root"; exit 0 ;;
+ iterate) printf 'PASSED iteration=i1; completion_evidence=false; report=%s/.git/harness/fake-iteration.json\n' "$root"; exit 0 ;;
 esac
 exit 2
 "###;
     repository_script(&mut r, body);
     fs::write(
-        r.root.join(".harness/fake-iteration.json"),
+        r.root.join(".git/harness/fake-iteration.json"),
         json!({"stages":[{"id":"test","details":{"executables":3,"passed":2,"failed":0,"skipped":1}}]})
             .to_string(),
     )
@@ -2093,7 +2313,7 @@ fn adapter_help_json_has_the_command_catalog_shape() {
 fn review_pack_prints_written_path_and_run_id_as_json() {
     let r = Repo::new();
     assert!(r.call(&["verify"]).status.success());
-    let current = fs::read_to_string(r.root.join(".harness/current")).unwrap();
+    let current = fs::read_to_string(r.root.join(".git/harness/current")).unwrap();
     let out = r.call(&["review-pack"]);
     assert!(
         out.status.success(),
@@ -2174,8 +2394,8 @@ fn coverage_suppliers_name_profiles_in_gaps_and_unsupplied_labels_fail_config() 
     assert_eq!(tasks["coverage_suppliers"]["style"], json!(["commit"]));
     assert_eq!(tasks["unsupplied_labels"], json!([]));
     assert!(r.call(&["check", "config", "--json"]).status.success());
-    let contract = r.root.join(".harness/supplier-task.json");
-    fs::create_dir_all(r.root.join(".harness")).unwrap();
+    let contract = r.root.join(".git/harness/supplier-task.json");
+    fs::create_dir_all(r.root.join(".git/harness")).unwrap();
     let baseline = r.git(&["rev-parse", "HEAD"]);
     fs::write(
         &contract,
@@ -2183,7 +2403,7 @@ fn coverage_suppliers_name_profiles_in_gaps_and_unsupplied_labels_fail_config() 
             .to_string(),
     )
     .unwrap();
-    fs::write(r.root.join(".harness/plan.md"), PLAN_MD).unwrap();
+    fs::write(r.root.join(".git/harness/plan.md"), PLAN_MD).unwrap();
     r.config["task_types"]["change"]["required_coverage"] = json!(["unit-tests", "ghost"]);
     r.save();
     let assess = json_out(&r.call(&["task-assess", "--input", contract.to_str().unwrap()]));
@@ -2217,9 +2437,9 @@ const RED_HEAD: &str =
     "## Red targets\n\n| Requirement | CTest test | Expected failure |\n|---|---|---|\n";
 const WAIVE_HEAD: &str = "## Reviewed-only exceptions\n\n| Requirement | Reason |\n|---|---|\n";
 
-/// Write `.harness/NAME/{task.json,plan.md}` for one requirement list and return the assessment.
+/// Write `NAME/{task.json,plan.md}` in the runtime directory for one requirement list and return the assessment.
 fn assess_case(r: &Repo, name: &str, requirements: Value, plan_tables: &str) -> Value {
-    let dir = r.root.join(".harness").join(name);
+    let dir = r.root.join(".git/harness").join(name);
     fs::create_dir_all(&dir).unwrap();
     let doc = json!({"schema_version":1,"kind":"change","baseline":r.git(&["rev-parse","HEAD"]).trim(),
         "profiles":["phase"],"requirements":requirements,"decisions":{},"unresolved":[],
@@ -2249,7 +2469,7 @@ fn gaps_of(assessment: &Value) -> Vec<String> {
 #[test]
 fn removed_requirement_keys_refused_with_the_moves() {
     let r = Repo::new();
-    fs::create_dir_all(r.root.join(".harness")).unwrap();
+    fs::create_dir_all(r.root.join(".git/harness")).unwrap();
     let base = r.git(&["rev-parse", "HEAD"]);
     let cases = [
         json!({"schema_version":1,"requirements":[{"id":"R1","outcome":"o","evidence_required":["unit-tests"],"tests":["t"]}]}),
@@ -2261,11 +2481,11 @@ fn removed_requirement_keys_refused_with_the_moves() {
         for (k, v) in case.as_object().unwrap() {
             doc[k] = v.clone();
         }
-        let path = r.root.join(format!(".harness/v1-{i}.json"));
+        let path = r.root.join(format!(".git/harness/v1-{i}.json"));
         fs::write(&path, doc.to_string()).unwrap();
         for command in ["task-assess", "task-plan"] {
             let mut args = vec![command, "--input", path.to_str().unwrap()];
-            let out = r.root.join(".harness/v1-plan.json");
+            let out = r.root.join(".git/harness/v1-plan.json");
             if command == "task-plan" {
                 args.extend(["--output", out.to_str().unwrap()]);
             }
@@ -2283,7 +2503,7 @@ fn removed_requirement_keys_refused_with_the_moves() {
 #[test]
 fn plan_md_is_required_when_a_task_is_evaluated_and_never_otherwise() {
     let r = Repo::new();
-    let dir = r.root.join(".harness/needs-plan");
+    let dir = r.root.join(".git/harness/needs-plan");
     fs::create_dir_all(&dir).unwrap();
     let doc = json!({"schema_version":1,"kind":"change","baseline":r.git(&["rev-parse","HEAD"]).trim(),
         "profiles":["phase"],"requirements":[{"id":"R1","outcome":"o","evidence_required":["unit-tests"]}],
@@ -2384,9 +2604,9 @@ fn tested_without_labels_is_a_gap() {
     );
 }
 
-/// Write `.harness/iterations/ID/t-test.xml` reporting `test` as failed or passed, plus a log.
+/// Write `iterations/ID/t-test.xml` in the runtime directory reporting `test` as failed or passed, plus a log.
 fn red_iteration(r: &Repo, id: &str, test: &str, failed: bool) {
-    let dir = r.root.join(".harness/iterations").join(id);
+    let dir = r.root.join(".git/harness/iterations").join(id);
     fs::create_dir_all(&dir).unwrap();
     let body = if failed {
         "<failure message=\"x\"/>"
@@ -2408,12 +2628,12 @@ fn red_iteration(r: &Repo, id: &str, test: &str, failed: bool) {
 /// Run a red-baseline row against iteration `id` whose only log is `log` and no JUnit result.
 fn red_build_gaps(name: &str, log: &str) -> Vec<String> {
     let r = Repo::new();
-    let dir = r.root.join(".harness/iterations/iteration-1");
+    let dir = r.root.join(".git/harness/iterations/iteration-1");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("build.stdout.log"), log).unwrap();
     let reqs = json!([{"id":"R1","outcome":"o","evidence_required":["unit-tests"]}]);
     let head = "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n";
-    let case_dir = r.root.join(".harness").join(name);
+    let case_dir = r.root.join(".git/harness").join(name);
     fs::create_dir_all(&case_dir).unwrap();
     fs::write(
         case_dir.join("red-baseline.md"),
@@ -2465,7 +2685,7 @@ fn red_baseline_row_must_name_a_run_that_shows_the_planned_test_failing() {
     let reqs = json!([{"id":"R1","outcome":"o","evidence_required":["unit-tests"]}]);
     let head = "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n";
     let gaps_for = |name: &str, row: &str| {
-        let dir = r.root.join(".harness").join(name);
+        let dir = r.root.join(".git/harness").join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("red-baseline.md"), format!("{head}{row}\n")).unwrap();
         gaps_of(&assess_case(
@@ -2523,7 +2743,7 @@ fn red_baseline_row_must_name_a_run_that_shows_the_planned_test_failing() {
 /// holding `manifest` as external-run.json (when Some) and `log` as ext.log.
 fn external_red_gaps(name: &str, cell: &str, manifest: Option<Value>, log: &str) -> Vec<String> {
     let r = Repo::new();
-    let case_dir = r.root.join(".harness").join(name);
+    let case_dir = r.root.join(".git/harness").join(name);
     let run = case_dir.join("docker-red");
     fs::create_dir_all(&run).unwrap();
     if let Some(m) = manifest {
@@ -2630,13 +2850,14 @@ fn tested_plan(name: &str) -> String {
 /// A fixture task with R1 tested by CTest target `name`, its red baseline and approvals of
 /// intent, spec and plan recorded over the current files.
 fn approved_tested_task(r: &Repo, name: &str) {
-    // Approved documents live in the drafts folder `.harness/tasks/fixture`, as `task-approve`
-    // records them; the unapproved plan the task is first planned from sits in `.harness`.
-    let folder = r.root.join(".harness/tasks/fixture");
+    // Approved documents live in the drafts folder `tasks/fixture` of the runtime directory, as
+    // `task-approve` records them; the unapproved plan the task is first planned from sits in the
+    // runtime directory itself.
+    let folder = r.root.join(".git/harness/tasks/fixture");
     fs::create_dir_all(&folder).unwrap();
     red_iteration(r, "iteration-fixture", name, true);
     let baseline = format!("| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n| R1 | {name} | failed as expected | iteration-fixture | test_case_rejects_moved_member |\n");
-    fs::write(r.root.join(".harness/red-baseline.md"), &baseline).unwrap();
+    fs::write(r.root.join(".git/harness/red-baseline.md"), &baseline).unwrap();
     fs::write(folder.join("red-baseline.md"), &baseline).unwrap();
     r.prepare_with(
         &tested_plan(name),
@@ -2677,7 +2898,7 @@ fn missing_of(r: &Repo) -> String {
 #[test]
 fn plan_json_binds_derived_requirements() {
     let r = Repo::new();
-    let dir = r.root.join(".harness/derived");
+    let dir = r.root.join(".git/harness/derived");
     fs::create_dir_all(&dir).unwrap();
     let doc = json!({"schema_version":1,"kind":"change","baseline":r.git(&["rev-parse","HEAD"]).trim(),
         "profiles":["phase"],"requirements":[{"id":"R1","outcome":"o","evidence_required":["unit-tests"]}],
@@ -2742,7 +2963,7 @@ fn planned_name_binds_completion() {
     );
     // A renamed CTest target is a plan.md edit: the approved plan goes stale first.
     fs::write(
-        r.root.join(".harness/tasks/fixture/plan.md"),
+        r.root.join(".git/harness/tasks/fixture/plan.md"),
         tested_plan("t_new"),
     )
     .unwrap();
@@ -2771,7 +2992,7 @@ fn complete_reports_unverifiable_red_baseline() {
     assert!(!before.contains("red baseline not verifiable"), "{before}");
     // The red row now cites a run that does not exist; the plan itself is unchanged.
     fs::write(
-        r.root.join(".harness/tasks/fixture/red-baseline.md"),
+        r.root.join(".git/harness/tasks/fixture/red-baseline.md"),
         "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n| R1 | t_old | failed as expected | iteration-missing | some_case |\n",
     )
     .unwrap();
@@ -2796,7 +3017,7 @@ fn rename_after_approval_stales_plan_and_reviews() {
         |r: &Repo| json_out(&r.call(&["task-assess", "--input", r.task().to_str().unwrap()]));
     assert_eq!(assess(&r)["ready"], true);
     fs::write(
-        r.root.join(".harness/tasks/fixture/plan.md"),
+        r.root.join(".git/harness/tasks/fixture/plan.md"),
         tested_plan("t_new"),
     )
     .unwrap();
@@ -2838,7 +3059,7 @@ fn rename_after_approval_stales_plan_and_reviews() {
         "--plan",
         r.plan().to_str().unwrap(),
         "--reviews-dir",
-        r.root.join(".harness/reviews").to_str().unwrap(),
+        r.root.join(".git/harness/reviews").to_str().unwrap(),
     ]);
     assert!(
         !reopened.status.success(),
@@ -2859,7 +3080,7 @@ fn task_brief_patch_writes_a_private_index_diff_with_untracked_files_and_binds_r
     let plain = json_out(&r.call(&["task-brief"]));
     assert!(plain.get("patch").is_none());
     assert!(
-        !r.root.join(".harness/tasks").exists(),
+        !r.root.join(".git/harness/tasks").exists(),
         "plain brief writes nothing"
     );
     assert_eq!(
@@ -2886,7 +3107,7 @@ fn task_brief_patch_writes_a_private_index_diff_with_untracked_files_and_binds_r
     assert!(diff.contains("+x = 1"), "untracked file is in the patch");
     assert!(diff.contains("+# modified"));
     assert!(diff.contains("docs/note.txt"));
-    assert!(!diff.contains(".harness"));
+    assert!(!diff.contains(".git/harness"));
     let side: Value =
         serde_json::from_slice(&fs::read(diff_path.with_file_name("changes.json")).unwrap())
             .unwrap();
@@ -2912,15 +3133,16 @@ fn task_brief_patch_writes_a_private_index_diff_with_untracked_files_and_binds_r
     // Reviews record the patch they saw; complete holds them to it.
     r.approve("general");
     r.approve("compatibility");
-    let review: Value =
-        serde_json::from_slice(&fs::read(r.root.join(".harness/reviews/general.json")).unwrap())
-            .unwrap();
+    let review: Value = serde_json::from_slice(
+        &fs::read(r.root.join(".git/harness/reviews/general.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(review["patch_sha256"], side["sha256"]);
     assert!(r.call(&["complete"]).status.success());
     let mut tampered = review.clone();
     tampered["patch_sha256"] = json!("0".repeat(64));
     fs::write(
-        r.root.join(".harness/reviews/general.json"),
+        r.root.join(".git/harness/reviews/general.json"),
         tampered.to_string(),
     )
     .unwrap();
@@ -3035,7 +3257,7 @@ fn result_schemas_validate_real_command_output_and_receipts_carry_decisions() {
     assert!(reason.starts_with("Run instead: `"), "{reason}");
     assert!(reason.contains(" plan --all --summary --json | jq -r '.profiles|keys[]'`"));
     assert!(r.call(&["verify"]).status.success());
-    let run = fs::read_to_string(r.root.join(".harness/current")).unwrap();
+    let run = fs::read_to_string(r.root.join(".git/harness/current")).unwrap();
     let run = run.trim();
     let check = |schema: &str, args: &[&str]| {
         let out = r.call(args);
@@ -3088,7 +3310,7 @@ fn explain_prints_diagnostics_first_and_reads_the_end_of_a_log_with_tail() {
     r.config["stages"]["test"]["env"] = json!({});
     r.save();
     assert!(!r.call(&["verify"]).status.success());
-    let run = fs::read_to_string(r.root.join(".harness/current")).unwrap();
+    let run = fs::read_to_string(r.root.join(".git/harness/current")).unwrap();
     let run = run.trim();
     // Default JSON reads from the start and says how long the log is.
     let head = json_out(&r.call(&["explain", run, "--stage", "test", "--json", "--limit", "5"]));
@@ -3215,7 +3437,7 @@ fn markdown_check_looks_for_prettier_in_order_and_blocks_with_a_reason() {
     assert!(stderr.contains(&format!(
         "HARNESS_PRETTIER, then PATH, then {}",
         r.root
-            .join(".harness/tools/node_modules/.bin/prettier")
+            .join(".git/harness/tools/node_modules/.bin/prettier")
             .display()
     )));
     let missing = single_json(&call(
@@ -3225,7 +3447,7 @@ fn markdown_check_looks_for_prettier_in_order_and_blocks_with_a_reason() {
     assert_eq!(missing["status"], "blocked");
     assert_eq!(missing["reason"], "prettier-missing");
     // The repository-local install is the last resort and works.
-    let local = r.root.join(".harness/tools/node_modules/.bin/prettier");
+    let local = r.root.join(".git/harness/tools/node_modules/.bin/prettier");
     fake(&local, "3.6.2");
     let ok = call(&[], &["check", "markdown", "--file", "note.md", "--json"]);
     assert_eq!(ok.status.code(), Some(0));
@@ -3257,7 +3479,6 @@ fn markdown_check_looks_for_prettier_in_order_and_blocks_with_a_reason() {
         &["check", "markdown", "--file", "note.md", "--json"],
     ));
     assert_eq!(broken["reason"], "prettier-missing");
-    fs::write(r.root.join("tools/harness/git-state"), "").unwrap();
     let git_local = r.root.join(".git/harness/tools/node_modules/.bin/prettier");
     let mut command = r.command();
     let missing = command
@@ -3602,15 +3823,123 @@ fn state_directory_listing_is_denied_but_a_named_job_log_is_readable() {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         (text.contains("\"permissionDecision\":\"deny\""), text)
     };
-    let (denied, text) = decision("ls .harness/jobs");
+    let (denied, text) = decision("ls .git/harness/jobs");
     assert!(denied, "{text}");
     assert!(text.contains("job list"), "{text}");
-    assert!(decision("cat .harness/jobs/*/status.json").0);
+    assert!(decision("cat .git/harness/jobs/*/status.json").0);
     // The CLI names a job's stdout.log in `job wait` output; reading that one file is allowed,
     // and a sibling directory that merely shares the prefix is not a state directory.
-    let (denied, text) = decision("cat .harness/jobs/job-1-2/stdout.log");
+    let (denied, text) = decision("cat .git/harness/jobs/job-1-2/stdout.log");
     assert!(!denied, "{text}");
-    assert!(!decision("ls .harness/runs-old").0);
+    assert!(!decision("ls .git/harness/runs-old").0);
+}
+
+#[test]
+fn command_policy_names_runtime_directory_not_legacy_harness_dir() {
+    let r = Repo::new();
+    let runtime = json_out(&r.call(&["paths", "--json"]))["runtime"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        !runtime.is_empty(),
+        "paths --json reports no runtime directory"
+    );
+    let state_listing = format!("ls {runtime}/runs");
+    for command in [
+        "bash tools/harness.sh verify | tail",
+        "bash tools/harness.sh verify > /tmp/out",
+        state_listing.as_str(),
+    ] {
+        let out = r.hook(
+            "pre-tool",
+            json!({"tool_name":"Bash","tool_input":{"command":command}}),
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            text.contains("\"permissionDecision\":\"deny\""),
+            "{command}: {text}"
+        );
+        // The old checkout-local directory name, spelled in parts so no source line names it.
+        let old_dir = [".", "harness", "/"].concat();
+        assert!(!text.contains(&old_dir), "{command}: {text}");
+    }
+    // The output rule, shown with every pipe or redirect denial, names the runtime directory.
+    let out = r.hook(
+        "pre-tool",
+        json!({"tool_name":"Bash","tool_input":{"command":"bash tools/harness.sh verify > /tmp/out"}}),
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        text.contains(&runtime),
+        "output rule must name {runtime}: {text}"
+    );
+    // The output rule allows a redirect into the runtime directory. The runtime directory is
+    // inside the Git directory, where the separate Git-metadata write guard still applies, so the
+    // output rule must not be the reason for a denial.
+    let out = r.hook(
+        "pre-tool",
+        json!({"tool_name":"Bash","tool_input":{"command":format!("bash tools/harness.sh verify > {runtime}/out.txt")}}),
+    );
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!text.contains("Harness output is not filtered"), "{text}");
+}
+
+#[test]
+fn runtime_redirect_into_git_harness_is_allowed_other_git_writes_stay_denied() {
+    let r = Repo::new();
+    let shell = |target: &str| {
+        denial(&r.hook(
+            "pre-tool",
+            json!({"tool_name": "Bash", "tool_input": {"command": format!("echo x > \"{}/{target}\"", r.root.display())}, "agent_type": ""}),
+        ))
+    };
+    for target in [
+        ".git/harness/out.txt",
+        ".git/harness-shared/out.txt",
+        ".git/harness/runs/x.txt",
+        ".git/harness-shared/history/x.txt",
+    ] {
+        let reason = shell(target);
+        assert!(reason.is_none(), "{target} was denied: {reason:?}");
+    }
+    for target in [
+        ".git/harness/tasks/x/plan.md",
+        ".git/harness/active-task.json",
+        ".git/harness/active-task.json.tmp",
+        ".git/config",
+        ".git/hooks/pre-commit",
+        ".git/harnessx/out.txt",
+        ".git/harness",
+    ] {
+        assert!(shell(target).is_some(), "{target} must stay denied");
+    }
+}
+
+#[test]
+fn command_policy_blocks_guessing_git_harness_run_ids() {
+    let r = Repo::new();
+    let decision = |command: &str| {
+        let out = r.hook(
+            "pre-tool",
+            json!({"tool_name":"Bash","tool_input":{"command":command}}),
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (text.contains("\"permissionDecision\":\"deny\""), text)
+    };
+    for command in [
+        "ls .git/harness/runs",
+        "ls .git/harness/jobs",
+        "cat .git/harness/jobs/active.json",
+        "cat .git/harness/runs/*/verify.json",
+        "find .git/harness/runs -maxdepth 1",
+    ] {
+        let (denied, text) = decision(command);
+        assert!(denied, "{command}: {text}");
+        assert!(text.contains("job list"), "{command}: {text}");
+    }
+    assert!(!decision("cat .git/harness/jobs/job-1-2/stdout.log").0);
+    assert!(!decision("ls .git/harness/runs-old").0);
 }
 
 #[test]
@@ -3700,7 +4029,7 @@ fn a_task_with_review_scopes_needs_its_patch_and_one_without_does_not() {
 #[test]
 fn a_task_contract_without_review_scopes_is_rejected_before_any_patch_rule_applies() {
     let r = Repo::new();
-    fs::create_dir_all(r.root.join(".harness")).unwrap();
+    fs::create_dir_all(r.root.join(".git/harness")).unwrap();
     let t = json!({"schema_version":1,"kind":"change","baseline":r.git(&["rev-parse","HEAD"]).trim(),"profiles":["phase"],"requirements":[{"id":"R1","outcome":"Selected behavior passes","evidence_required":["unit-tests"]}],"decisions":{},"unresolved":[],"review_scopes":[]});
     fs::write(r.task(), serde_json::to_vec(&t).unwrap()).unwrap();
     let out = r.call(&[
@@ -3921,4 +4250,1258 @@ fn bad_policy_still_allows_bootstrap_and_self_check_but_nothing_else_in_bash() {
             assert!(text.contains("\"deny\""), "{role}: {bad}: {text}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Task workflow gates: stop check, status line, cascade, superseded records, contract gate,
+// waivers (task `harness-workflow-gates`). Assumed shapes the implementation must match:
+// - policy `hooks.contract_gate` = {"implementation_agents": [...], "comment_only_agents": [...]};
+// - `task-waive --task ID --decision TEXT --path P [--path P2 ...]` and `task-waive --task ID
+//   --revoke`; empty decision or no path exits 2;
+// - the archived history record carries `approvals` and `superseded` (rows with `name`, `text`).
+// ---------------------------------------------------------------------------------------------
+
+const IMPL_AGENTS: [&str; 3] = [
+    "main-codegen-architect",
+    "c-sdk-test-designer",
+    "mechanical-editor",
+];
+
+fn drafts_dir(r: &Repo) -> PathBuf {
+    PathBuf::from(
+        json_out(&r.call(&["paths", "--json"]))["drafts"]
+            .as_str()
+            .unwrap(),
+    )
+}
+
+/// Commit the saved fixture config so `task-init` sees a clean tree.
+fn commit_config(r: &Repo) {
+    r.save();
+    r.git(&["add", "-A"]);
+    r.git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "fixture policy",
+    ]);
+}
+
+/// Create draft task `id` (kind `change`) and return its folder.
+fn new_draft(r: &Repo, id: &str) -> PathBuf {
+    init_task(r, "change", id);
+    drafts_dir(r).join(id)
+}
+
+fn doc_body(stage: &str) -> String {
+    match stage {
+        "intent" => "# Intent\n".to_owned(),
+        "spec" => SPEC_MD.to_owned(),
+        "plan" => PLAN_MD.to_owned(),
+        other => format!("# {other}\n"),
+    }
+}
+
+fn write_docs(dir: &std::path::Path, stages: &[&str]) {
+    for stage in stages {
+        fs::write(dir.join(format!("{stage}.md")), doc_body(stage)).unwrap();
+    }
+}
+
+/// `approvals` object for `stages` (in order) over the files now in `dir`.
+fn approvals_of(r: &Repo, dir: &std::path::Path, stages: &[&str]) -> Value {
+    let id = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    let mut approvals = json!({});
+    let mut prerequisites: Vec<String> = vec![];
+    for stage in stages {
+        let file = dir.join(format!("{stage}.md"));
+        let digest = r
+            .git(&["hash-object", "--no-filters", "--", file.to_str().unwrap()])
+            .trim()
+            .to_owned();
+        approvals[*stage] = json!({"path": format!("{id}/{stage}.md"), "digest": digest,
+            "approver_ref": "fixture approval", "decision": "approved",
+            "prerequisites": prerequisites.clone()});
+        prerequisites.push(digest);
+    }
+    approvals
+}
+
+/// Write the docs of `stages` and record their approvals in the draft's task.json.
+fn approve_by_hand(r: &Repo, dir: &std::path::Path, stages: &[&str]) {
+    write_docs(dir, stages);
+    let file = dir.join("task.json");
+    let mut task: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    task["approvals"] = approvals_of(r, dir, stages);
+    fs::write(&file, serde_json::to_vec_pretty(&task).unwrap()).unwrap();
+}
+
+/// A draft whose three approvals are current: stage `ready`.
+fn ready_draft(r: &Repo, id: &str) -> PathBuf {
+    let dir = new_draft(r, id);
+    approve_by_hand(r, &dir, &["intent", "spec", "plan"]);
+    dir
+}
+
+fn task_approve_cli(r: &Repo, dir: &std::path::Path, stage: &str) -> Output {
+    r.call(&[
+        "task-approve",
+        "--input",
+        dir.join("task.json").to_str().unwrap(),
+        "--stage",
+        stage,
+        "--approver-ref",
+        "fixture engineer",
+        "--decision",
+        "approve",
+    ])
+}
+
+fn stdout_values(o: &Output) -> Vec<Value> {
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+/// Every `additionalContext` string the hook printed, joined by newlines.
+fn context_of(o: &Output) -> String {
+    stdout_values(o)
+        .iter()
+        .filter_map(|v| v["hookSpecificOutput"]["additionalContext"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Reason of a Stop block, if the hook printed one.
+fn stop_block(o: &Output) -> Option<String> {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    stdout_values(o)
+        .iter()
+        .find(|v| v["decision"] == "block")
+        .map(|v| v["reason"].as_str().unwrap_or_default().to_owned())
+}
+
+fn prompt_start(r: &Repo, session: &str) -> Output {
+    let o = r.hook(
+        "prompt-start",
+        json!({"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": "go"}),
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    o
+}
+
+fn stop_hook(r: &Repo, session: &str) -> Option<String> {
+    stop_block(&r.hook(
+        "stop",
+        json!({"session_id": session, "stop_hook_active": false}),
+    ))
+}
+
+/// One turn: prompt, approve `intent` of a fresh draft `id` through the CLI, optionally write
+/// the next artifact, then end the turn. Returns the first Stop's block reason.
+fn approval_turn(r: &Repo, session: &str, id: &str, write_next: bool) -> Option<String> {
+    let dir = new_draft(r, id);
+    write_docs(&dir, &["intent"]);
+    prompt_start(r, session);
+    let approved = task_approve_cli(r, &dir, "intent");
+    assert!(
+        approved.status.success(),
+        "{}",
+        String::from_utf8_lossy(&approved.stderr)
+    );
+    if write_next {
+        write_docs(&dir, &["spec"]);
+    }
+    stop_hook(r, session)
+}
+
+#[test]
+fn stop_blocks_once_when_approval_advances_and_next_artifact_missing() {
+    let r = Repo::new();
+    let reason = approval_turn(&r, "turn-1", "adv", false).expect("Stop must block once");
+    assert!(reason.contains("spec.md"), "{reason}");
+    assert!(reason.contains("BLOCKED"), "{reason}");
+    // A second end of turn in the same turn is not blocked again.
+    assert_eq!(stop_hook(&r, "turn-1"), None);
+}
+
+#[test]
+fn stop_allows_after_next_artifact_written() {
+    let r = Repo::new();
+    // Control: the same turn without the artifact blocks.
+    assert!(approval_turn(&r, "turn-missing", "missing", false).is_some());
+    assert_eq!(approval_turn(&r, "turn-written", "written", true), None);
+}
+
+#[test]
+fn stop_ignores_regression_new_drafts_and_ready() {
+    let r = Repo::new();
+    // Control: a forward stage change blocks.
+    assert!(approval_turn(&r, "ctl", "ctl", false).is_some());
+
+    // Regression: the stage moves backwards during the turn.
+    let reg = new_draft(&r, "reg");
+    approve_by_hand(&r, &reg, &["intent", "spec"]);
+    prompt_start(&r, "s-reg");
+    approve_by_hand(&r, &reg, &["intent"]);
+    assert_eq!(stop_hook(&r, "s-reg"), None, "regression must not block");
+
+    // Reaching ready never blocks, even with no further artifact to write.
+    let rdy = new_draft(&r, "rdy");
+    approve_by_hand(&r, &rdy, &["intent", "spec"]);
+    write_docs(&rdy, &["plan"]);
+    prompt_start(&r, "s-rdy");
+    approve_by_hand(&r, &rdy, &["intent", "spec", "plan"]);
+    assert_eq!(stop_hook(&r, "s-rdy"), None, "ready must not block");
+
+    // A new draft started during the turn is not an advance.
+    prompt_start(&r, "s-new");
+    let fresh = new_draft(&r, "fresh");
+    write_docs(&fresh, &["intent"]);
+    assert_eq!(stop_hook(&r, "s-new"), None, "a new draft must not block");
+}
+
+#[test]
+fn prompt_start_reports_most_recent_draft_as_context() {
+    let r = Repo::new();
+    let older = new_draft(&r, "older-draft");
+    approve_by_hand(&r, &older, &["intent"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let newer = new_draft(&r, "newer-draft");
+    approve_by_hand(&r, &newer, &["intent"]);
+    let text = context_of(&prompt_start(&r, "p1"));
+    assert!(text.contains("newer-draft"), "{text}");
+    assert!(!text.contains("older-draft"), "{text}");
+    assert!(text.contains("spec.md"), "next artifact missing: {text}");
+    assert!(text.contains("intent"), "approval state missing: {text}");
+}
+
+#[test]
+fn prompt_start_silent_without_drafts() {
+    let r = Repo::new();
+    let dir = new_draft(&r, "present");
+    write_docs(&dir, &["intent"]);
+    // Control: a draft produces the status line.
+    assert!(context_of(&prompt_start(&r, "q1")).contains("present"));
+    fs::remove_dir_all(&dir).unwrap();
+    let o = prompt_start(&r, "q2");
+    assert_eq!(context_of(&o), "", "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("additionalContext"));
+}
+
+#[test]
+fn prompt_start_lists_stale_stages_from_first_stale() {
+    let r = Repo::new();
+    let old = new_draft(&r, "stale1");
+    approve_by_hand(&r, &old, &["intent", "spec"]);
+    // The approved spec changes after approval: it is stale.
+    fs::write(
+        old.join("spec.md"),
+        "# Spec\n\n## Requirements\n\n### R1\n\nChanged\n",
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // A newer draft makes the stale one not the newest.
+    let plain = new_draft(&r, "plain1");
+    write_docs(&plain, &["intent"]);
+    let text = context_of(&prompt_start(&r, "st1"));
+    let lower = text.to_lowercase();
+    assert!(text.contains("stale1"), "{text}");
+    assert!(lower.contains("stale"), "{text}");
+    assert!(lower.contains("spec"), "{text}");
+    assert!(lower.contains("approve"), "{text}");
+}
+
+/// Draft with all three approvals, ready for the cascade tests.
+fn cascade_fixture(r: &Repo) -> PathBuf {
+    let dir = new_draft(r, "casc");
+    approve_by_hand(r, &dir, &["intent", "spec", "plan"]);
+    dir
+}
+
+#[test]
+fn approve_cascade_moves_later_drafts_to_superseded_and_resets_approvals() {
+    let r = Repo::new();
+    let dir = cascade_fixture(&r);
+    let spec_text = fs::read_to_string(dir.join("spec.md")).unwrap();
+    let o = task_approve_cli(&r, &dir, "intent");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(dir.join("intent.md").is_file());
+    assert!(!dir.join("spec.md").exists(), "spec.md must move");
+    assert!(!dir.join("plan.md").exists(), "plan.md must move");
+    let moved: Vec<(String, String)> = fs::read_dir(dir.join("superseded"))
+        .expect("superseded/ must exist")
+        .map(|e| {
+            let p = e.unwrap().path();
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                fs::read_to_string(&p).unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(moved.len(), 2, "{moved:?}");
+    let spec = moved
+        .iter()
+        .find(|(n, _)| n.contains("spec"))
+        .expect("spec record");
+    assert!(moved.iter().any(|(n, _)| n.contains("plan")), "{moved:?}");
+    assert_ne!(spec.0, "spec.md", "the name carries a timestamp");
+    assert_eq!(spec.1, spec_text);
+    let task: Value = serde_json::from_slice(&fs::read(dir.join("task.json")).unwrap()).unwrap();
+    assert!(task["approvals"]["intent"].is_object());
+    assert!(task["approvals"]["spec"].is_null(), "{task}");
+    assert!(task["approvals"]["plan"].is_null(), "{task}");
+}
+
+/// Names of the records in `dir/superseded`, empty when the folder is absent.
+fn superseded_names(dir: &std::path::Path) -> Vec<String> {
+    fs::read_dir(dir.join("superseded"))
+        .map(|rd| {
+            rd.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn approve_chain_moves_later_stages_and_derived_files_and_regenerates_on_plan() {
+    let baseline = "# Red baseline\n\nderived from the plan as first approved\n";
+
+    // Intent re-approval moves the spec, the plan and the file derived from the plan.
+    let r = Repo::new();
+    let dir = cascade_fixture(&r);
+    fs::write(dir.join("red-baseline.md"), baseline).unwrap();
+    let o = task_approve_cli(&r, &dir, "intent");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(dir.join("intent.md").is_file());
+    for gone in ["spec.md", "plan.md", "red-baseline.md"] {
+        assert!(!dir.join(gone).exists(), "{gone} must move");
+    }
+    let names = superseded_names(&dir);
+    for kind in ["spec", "plan", "red-baseline"] {
+        assert!(names.iter().any(|n| n.contains(kind)), "{kind}: {names:?}");
+    }
+
+    // Spec re-approval moves the plan and its derived file only.
+    let r = Repo::new();
+    let dir = cascade_fixture(&r);
+    fs::write(dir.join("red-baseline.md"), baseline).unwrap();
+    let spec_text = fs::read_to_string(dir.join("spec.md")).unwrap();
+    let o = task_approve_cli(&r, &dir, "spec");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(dir.join("intent.md").is_file());
+    assert_eq!(fs::read_to_string(dir.join("spec.md")).unwrap(), spec_text);
+    for gone in ["plan.md", "red-baseline.md"] {
+        assert!(!dir.join(gone).exists(), "{gone} must move");
+    }
+    let names = superseded_names(&dir);
+    for kind in ["plan", "red-baseline"] {
+        assert!(names.iter().any(|n| n.contains(kind)), "{kind}: {names:?}");
+    }
+    assert!(!names.iter().any(|n| n.contains("spec")), "{names:?}");
+
+    // Plan re-approval keeps the derived file in place and regenerates it for the new digest.
+    let r = Repo::new();
+    let dir = cascade_fixture(&r);
+    fs::write(dir.join("red-baseline.md"), baseline).unwrap();
+    let o = task_approve_cli(&r, &dir, "plan");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(dir.join("plan.md").is_file());
+    assert!(
+        !superseded_names(&dir)
+            .iter()
+            .any(|n| n.contains("red-baseline")),
+        "red-baseline.md must not move on plan approval"
+    );
+    let task: Value = serde_json::from_slice(&fs::read(dir.join("task.json")).unwrap()).unwrap();
+    let digest = task["approvals"]["plan"]["digest"].as_str().unwrap();
+    let regenerated = fs::read_to_string(dir.join("red-baseline.md")).expect("red-baseline.md");
+    assert_ne!(regenerated, baseline, "red-baseline.md must be regenerated");
+    assert!(
+        regenerated.contains(digest),
+        "new plan digest: {regenerated}"
+    );
+}
+
+/// Complete a task whose drafts folder is `fixture` and holds one superseded record, archive it
+/// and return the history entry id and the superseded text.
+fn archived_with_superseded(r: &Repo) -> (String, String) {
+    r.prepare();
+    let folder = r.root.join(".git/harness/tasks/fixture");
+    fs::create_dir_all(folder.join("superseded")).unwrap();
+    let old = "superseded spec body\n";
+    fs::write(folder.join("superseded/spec-20260101T000000Z.md"), old).unwrap();
+    write_docs(&folder, &["intent", "spec", "plan"]);
+    let mut task: Value = serde_json::from_slice(&fs::read(r.task()).unwrap()).unwrap();
+    task["approvals"] = approvals_of(r, &folder, &["intent", "spec", "plan"]);
+    // approvals_of names the folder after its last component, which is `fixture`.
+    fs::write(r.task(), serde_json::to_vec(&task).unwrap()).unwrap();
+    r.replan();
+    assert!(r.call(&["task-verify"]).status.success());
+    r.approve("general");
+    r.approve("compatibility");
+    let done = r.call(&["complete"]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stdout)
+    );
+    let summary = r.root.join(".git/harness/outcome.md");
+    fs::write(&summary, "# Done").unwrap();
+    let o = r.call(&[
+        "task-archive",
+        "--id",
+        "fixture",
+        "--summary",
+        summary.to_str().unwrap(),
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    (
+        json_out(&o)["entry"].as_str().unwrap().to_owned(),
+        old.to_owned(),
+    )
+}
+
+#[test]
+fn archive_carries_superseded_records_and_approvals() {
+    let r = Repo::new();
+    let (entry, _) = archived_with_superseded(&r);
+    let shared = PathBuf::from(
+        json_out(&r.call(&["paths", "--json"]))["shared"]
+            .as_str()
+            .unwrap(),
+    );
+    let record: Value = serde_json::from_slice(
+        &fs::read(shared.join("history").join(format!("{entry}.json"))).unwrap(),
+    )
+    .unwrap();
+    let superseded = record["superseded"].as_array().expect("superseded records");
+    assert_eq!(superseded.len(), 1, "{record}");
+    assert!(superseded[0]["name"].as_str().unwrap().contains("spec"));
+    for stage in ["intent", "spec", "plan"] {
+        assert!(
+            record["approvals"][stage]["digest"].is_string(),
+            "{stage}: {record}"
+        );
+    }
+}
+
+#[test]
+fn task_history_reads_superseded_records() {
+    let r = Repo::new();
+    let (entry, old) = archived_with_superseded(&r);
+    let o = r.call(&["task-history", "--entry", &entry]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let row = &json_out(&o)["entries"][0];
+    assert_eq!(row["superseded"][0]["text"], old, "{row}");
+    assert!(row["approvals"]["spec"].is_object(), "{row}");
+}
+
+// ---- contract gate and waivers ----
+
+/// Fixture with the contract gate configured and Git-backed runtime state.
+fn gate_repo() -> Repo {
+    let mut r = Repo::new();
+    r.config["hooks"]["editing_roles"] = json!(["writer", "noncode-editor"]);
+    r.config["hooks"]["contract_gate"] = json!({
+        "implementation_agents": IMPL_AGENTS,
+        "comment_only_agents": ["noncode-editor"]
+    });
+    commit_config(&r);
+    r
+}
+
+fn pre_edit(r: &Repo, tool: &str, role: &str, rel: &str) -> Output {
+    let key = if tool == "NotebookEdit" {
+        "notebook_path"
+    } else {
+        "file_path"
+    };
+    let mut input = json!({});
+    input[key] = json!(r.root.join(rel));
+    r.hook(
+        "pre-tool",
+        json!({"tool_name": tool, "tool_input": input, "agent_type": role, "session_id": "gate"}),
+    )
+}
+
+fn pre_agent(r: &Repo, tool: &str, kind: &str) -> Output {
+    r.hook(
+        "pre-tool",
+        json!({"tool_name": tool, "tool_input": {"subagent_type": kind, "prompt": "work"},
+               "agent_type": "", "session_id": "gate"}),
+    )
+}
+
+/// Denial reason of a PreToolUse output, if it denied.
+fn denial(o: &Output) -> Option<String> {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    stdout_values(o)
+        .iter()
+        .find(|v| v["hookSpecificOutput"]["permissionDecision"] == "deny")
+        .map(|v| {
+            v["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
+}
+
+/// A denial that comes from the contract gate: it names the `ready` stage.
+fn gate_denial(o: &Output) -> Option<String> {
+    denial(o).filter(|t| t.contains("ready") && !t.contains("policy is invalid"))
+}
+
+#[test]
+fn contract_gate_denies_sdk_edit_before_ready() {
+    let r = gate_repo();
+    for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+        let o = pre_edit(&r, tool, "writer", "src/example.py");
+        assert!(
+            gate_denial(&o).is_some(),
+            "{tool} before any task: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+    }
+    // Files outside the implementation boundary stay open.
+    assert!(denial(&pre_edit(&r, "Write", "writer", "docs/notes.txt")).is_none());
+    // A draft that is not ready keeps the gate closed.
+    let dir = new_draft(&r, "g1");
+    approve_by_hand(&r, &dir, &["intent"]);
+    assert!(gate_denial(&pre_edit(&r, "Edit", "writer", "src/example.py")).is_some());
+    // At ready the edit is open.
+    approve_by_hand(&r, &dir, &["intent", "spec", "plan"]);
+    for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+        let o = pre_edit(&r, tool, "writer", "src/example.py");
+        assert!(
+            denial(&o).is_none(),
+            "{tool} at ready: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+    }
+}
+
+#[test]
+fn contract_gate_denies_implementation_dispatch_allows_reviewers_and_explore() {
+    let r = gate_repo();
+    for tool in ["Agent", "Task"] {
+        for kind in IMPL_AGENTS {
+            let o = pre_agent(&r, tool, kind);
+            assert!(
+                gate_denial(&o).is_some(),
+                "{tool} {kind}: {}",
+                String::from_utf8_lossy(&o.stdout)
+            );
+        }
+        for kind in [
+            "Explore",
+            "Plan",
+            "repo-investigator",
+            "sdk-contract-reviewer",
+            "embedded-arch-reviewer",
+        ] {
+            let o = pre_agent(&r, tool, kind);
+            assert!(
+                denial(&o).is_none(),
+                "{tool} {kind}: {}",
+                String::from_utf8_lossy(&o.stdout)
+            );
+        }
+    }
+    // Control that the gate is what denies: reads stay open and a ready task opens dispatch.
+    let read = r.hook(
+        "pre-tool",
+        json!({"tool_name": "Read", "tool_input": {"file_path": r.root.join("src/example.py")}, "agent_type": ""}),
+    );
+    assert!(denial(&read).is_none());
+    ready_draft(&r, "g2");
+    for kind in IMPL_AGENTS {
+        assert!(
+            denial(&pre_agent(&r, "Agent", kind)).is_none(),
+            "{kind} at ready"
+        );
+    }
+}
+
+#[test]
+fn contract_gate_exempts_noncode_editor_comment_only() {
+    let r = gate_repo();
+    // Control: another editing role is gated with no task.
+    assert!(gate_denial(&pre_edit(&r, "Edit", "writer", "src/example.py")).is_some());
+    for tool in ["Edit", "MultiEdit"] {
+        let o = pre_edit(&r, tool, "noncode-editor", "src/example.py");
+        assert!(
+            denial(&o).is_none(),
+            "{tool}: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+    }
+    assert!(denial(&pre_agent(&r, "Agent", "noncode-editor")).is_none());
+}
+
+fn waive(r: &Repo, args: &[&str]) -> Output {
+    let mut argv = vec!["task-waive"];
+    argv.extend_from_slice(args);
+    r.call(&argv)
+}
+
+#[test]
+fn task_waive_allows_listed_path_only_and_revoke_denies() {
+    let r = gate_repo();
+    let dir = new_draft(&r, "w1");
+    write_docs(&dir, &["intent"]);
+    assert!(gate_denial(&pre_edit(&r, "Edit", "writer", "src/example.py")).is_some());
+    let o = waive(
+        &r,
+        &[
+            "--task",
+            "w1",
+            "--decision",
+            "Engineer allows a hotfix",
+            "--path",
+            "src/example.py",
+            "--path",
+            "lib/",
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(denial(&pre_edit(&r, "Edit", "writer", "src/example.py")).is_none());
+    assert!(denial(&pre_edit(&r, "Edit", "writer", "lib/sub/a.py")).is_none());
+    assert!(gate_denial(&pre_edit(&r, "Edit", "writer", "src/other.py")).is_some());
+    assert!(denial(&pre_agent(&r, "Agent", "mechanical-editor")).is_none());
+    let revoked = waive(&r, &["--task", "w1", "--revoke"]);
+    assert!(
+        revoked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&revoked.stderr)
+    );
+    assert!(gate_denial(&pre_edit(&r, "Edit", "writer", "src/example.py")).is_some());
+    assert!(gate_denial(&pre_agent(&r, "Agent", "mechanical-editor")).is_some());
+}
+
+#[test]
+fn task_waive_requires_decision_and_path() {
+    let r = gate_repo();
+    new_draft(&r, "w2");
+    for args in [
+        vec!["--task", "w2", "--path", "src/example.py"],
+        vec!["--task", "w2", "--decision", "", "--path", "src/example.py"],
+        vec![
+            "--task",
+            "w2",
+            "--decision",
+            "  ",
+            "--path",
+            "src/example.py",
+        ],
+        vec!["--task", "w2", "--decision", "Engineer allows it"],
+    ] {
+        let o = waive(&r, &args);
+        assert_eq!(
+            o.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(gate_denial(&pre_edit(&r, "Edit", "writer", "src/example.py")).is_some());
+    }
+    let ok = waive(
+        &r,
+        &[
+            "--task",
+            "w2",
+            "--decision",
+            "Engineer allows it",
+            "--path",
+            "src/example.py",
+        ],
+    );
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+/// Files under `dir` whose bytes contain `needle`.
+fn files_containing(dir: &std::path::Path, needle: &str, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            files_containing(&path, needle, found);
+        } else if kind.is_file()
+            && fs::read(&path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(needle))
+        {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn waiver_record_not_writable_by_edit_or_shell() {
+    let r = gate_repo();
+    new_draft(&r, "w3");
+    let marker = "ENGINEER-WAIVER-TEXT-7731";
+    let o = waive(
+        &r,
+        &[
+            "--task",
+            "w3",
+            "--decision",
+            marker,
+            "--path",
+            "src/example.py",
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let paths = json_out(&r.call(&["paths", "--json"]));
+    let mut found = vec![];
+    for key in ["runtime", "shared", "drafts"] {
+        files_containing(
+            &PathBuf::from(paths[key].as_str().unwrap()),
+            marker,
+            &mut found,
+        );
+    }
+    assert!(
+        !found.is_empty(),
+        "no waiver record holds the decision text"
+    );
+    for file in &found {
+        for role in ["", "writer", "mechanical-editor"] {
+            for tool in ["Edit", "Write"] {
+                let o = r.hook(
+                    "pre-tool",
+                    json!({"tool_name": tool, "tool_input": {"file_path": file}, "agent_type": role}),
+                );
+                assert!(
+                    denial(&o).is_some(),
+                    "{tool} by {role:?} on {}",
+                    file.display()
+                );
+            }
+        }
+        let shell = r.hook(
+            "pre-tool",
+            json!({"tool_name": "Bash", "tool_input": {"command": format!("echo x > \"{}\"", file.display())}, "agent_type": ""}),
+        );
+        assert!(
+            denial(&shell).is_some(),
+            "shell redirect into {}",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn policy_protects_build_templates_kconfig_presets_module_yml() {
+    let policy: Value = serde_json::from_slice(
+        &fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../harness/harness.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut r = Repo::new();
+    r.config["hooks"]["protected_prefixes"] = json!(["src/"]);
+    r.config["hooks"]["protected_suffixes"] = policy["hooks"]["protected_suffixes"].clone();
+    r.config["hooks"]["protected_names"] = policy["hooks"]["protected_names"].clone();
+    r.config["hooks"]["editing_roles"] = json!(["writer"]);
+    r.save();
+    for rel in [
+        "src/pubnub_config.h.in",
+        "boards/Kconfig",
+        "boards/Kconfig.projbuild",
+        "CMakePresets.json",
+        "zephyr/module.yml",
+    ] {
+        let o = pre_edit(&r, "Edit", "mechanical-editor", rel);
+        assert!(
+            denial(&o).is_some(),
+            "{rel} must be protected: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+        assert!(
+            denial(&pre_edit(&r, "Edit", "writer", rel)).is_none(),
+            "{rel} by an editing role"
+        );
+    }
+    assert!(denial(&pre_edit(&r, "Edit", "mechanical-editor", "src/notes.txt")).is_none());
+}
+
+#[test]
+fn task_next_separates_write_now_from_stop() {
+    let r = Repo::new();
+    let o = r.call(&["task-init", "--kind", "change", "--id", "nx"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let init = json_out(&o);
+    let next = init["next"].to_string().to_lowercase();
+    assert!(next.contains("now") && next.contains("present"), "{next}");
+    let dir = drafts_dir(&r).join("nx");
+    approve_by_hand(&r, &dir, &["intent"]);
+    let assess = json_out(&r.call(&[
+        "task-assess",
+        "--input",
+        dir.join("task.json").to_str().unwrap(),
+    ]));
+    assert_eq!(assess["stage"], "spec");
+    let text = assess["next"].as_str().unwrap().to_lowercase();
+    assert!(text.contains("write") && text.contains("now"), "{text}");
+    assert!(text.contains("present"), "{text}");
+    assert!(text.contains("stop"), "{text}");
+}
+
+#[test]
+fn contract_gate_absent_is_inert() {
+    let mut r = Repo::new();
+    r.config["hooks"]["editing_roles"] = json!(["writer"]);
+    commit_config(&r);
+    assert!(denial(&pre_edit(&r, "Edit", "writer", "src/example.py")).is_none());
+    assert!(denial(&pre_agent(&r, "Agent", "main-codegen-architect")).is_none());
+    new_draft(&r, "inert");
+    let marker = "INERT-WAIVER-TEXT-5512";
+    let o = waive(
+        &r,
+        &[
+            "--task",
+            "inert",
+            "--decision",
+            marker,
+            "--path",
+            "src/example.py",
+        ],
+    );
+    assert!(
+        o.status.success(),
+        "task-waive must be a no-op: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let paths = json_out(&r.call(&["paths", "--json"]));
+    let mut found = vec![];
+    for key in ["runtime", "shared", "drafts"] {
+        files_containing(
+            &PathBuf::from(paths[key].as_str().unwrap()),
+            marker,
+            &mut found,
+        );
+    }
+    assert!(
+        found.is_empty(),
+        "no waiver is recorded without policy: {found:?}"
+    );
+    assert!(denial(&pre_edit(&r, "Edit", "writer", "src/example.py")).is_none());
+}
+
+#[test]
+fn harness_kind_completes_against_harness_profile_others_keep_global() {
+    let mut r = Repo::new();
+    r.config["profiles"]["harnessp"] = json!(["static"]);
+    r.config["task_types"]["harness"] = json!({
+        "required_decisions": [], "fixed_decisions": {}, "required_coverage": [],
+        "required_reviews": [], "required_approvals": ["intent", "spec", "plan"],
+        "completion_profile": "harnessp"
+    });
+    commit_config(&r);
+    let profiles = |kind: &str, id: &str| {
+        let file = init_task(&r, kind, id);
+        let task: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        task["profiles"].clone()
+    };
+    assert_eq!(profiles("harness", "hk"), json!(["harnessp"]));
+    assert_eq!(profiles("change", "sk"), json!(["phase"]));
+    let tasks = json_out(&r.call(&["inspect", "--section", "tasks", "--json"]));
+    assert_eq!(
+        tasks["task_types"]["harness"]["completion_profile"],
+        "harnessp"
+    );
+    assert_eq!(tasks["completion_profile"], "phase");
+}
+
+/// Repository root of the real checkout, derived from this crate's manifest directory.
+fn real_repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..")
+}
+
+#[test]
+fn harness_tests_stage_runs_nextest_with_junit_output() {
+    let root = real_repo_root();
+    let policy: Value =
+        serde_json::from_slice(&fs::read(root.join("tools/harness/policy/harness.json")).unwrap())
+            .unwrap();
+    for stage in ["harness-tests", "harness-repo-tests"] {
+        let argv: Vec<String> = policy["stages"][stage]["argv"]
+            .as_array()
+            .unwrap_or_else(|| panic!("stage {stage} has no argv"))
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(&argv[..3], ["cargo", "nextest", "run"], "{stage}: {argv:?}");
+        let profile = argv
+            .iter()
+            .position(|a| a == "--profile")
+            .unwrap_or_else(|| panic!("{stage} lacks --profile: {argv:?}"));
+        assert_eq!(argv[profile + 1], "ci", "{stage}: {argv:?}");
+    }
+    let config = fs::read_to_string(root.join("tools/harness/nextest.toml"))
+        .expect("tools/harness/nextest.toml declares the ci profile");
+    let section = config
+        .split("[profile.ci.junit]")
+        .nth(1)
+        .expect("nextest config lacks [profile.ci.junit]");
+    let body = section.split("\n[").next().unwrap();
+    assert!(body.contains("path"), "junit section needs a path: {body}");
+}
+
+#[test]
+fn harness_tests_junit_lands_in_run_directory() {
+    // nextest writes JUnit under its store directory (`<target dir>/nextest/<profile>`),
+    // which cannot name the run directory, so the stage lists the file in `collect` and the runner
+    // copies it into the run directory after the stage.
+    let root = real_repo_root();
+    let policy: Value =
+        serde_json::from_slice(&fs::read(root.join("tools/harness/policy/harness.json")).unwrap())
+            .unwrap();
+    let stage = &policy["stages"]["harness-tests"];
+    let collect: Vec<&str> = stage["collect"]
+        .as_array()
+        .expect("harness-tests lacks collect")
+        .iter()
+        .map(|c| c.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        collect,
+        ["{root}/tools/harness-cli/target/nextest/ci/junit.xml"],
+        "collect must name the nextest ci junit file under the harness-cli target dir"
+    );
+    let schema =
+        fs::read_to_string(root.join("tools/harness-cli/schemas/repository.schema.json")).unwrap();
+    assert!(schema.contains("\"collect\""), "schema lacks stage.collect");
+}
+
+#[cfg(unix)]
+#[test]
+fn harness_tests_stage_records_junit_tests_for_completion() {
+    // `complete` reads passing tests from the stage record's `details.tests`, so a collected JUnit
+    // file must reach that field, not only the run directory.
+    let mut r = Repo::new();
+    let junit = "<testsuite><testcase name='passes_for_completion'/></testsuite>";
+    // build/ is git-ignored in the fixture, so the written file leaves the fingerprint unchanged.
+    let script =
+        format!("mkdir -p \"$1/build\" && printf '%s' \"{junit}\" > \"$1/build/junit.xml\"");
+    r.config["stages"]["test"] = json!({
+        "argv": ["sh", "-c", script, "sh", "{root}"],
+        "collect": ["{root}/build/junit.xml"],
+        "coverage": ["unit-tests"]
+    });
+    commit_config(&r);
+    let o = r.call(&["verify", "--json"]);
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let v = json_out(&o);
+    let stage = v["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "test")
+        .expect("test stage is recorded");
+    assert_eq!(stage["status"], "passed", "{stage}");
+    let tests = stage["details"]["tests"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        tests.contains(&json!({"name": "passes_for_completion", "status": "passed"})),
+        "details.tests lacks the collected junit test: {stage}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bootstrap_reports_missing_cargo_nextest_with_install_command() {
+    // Bootstrap rebuilds the binaries and then reports missing tools through `doctor --tools`;
+    // run that read-only report against the real policy with a PATH holding no cargo tools.
+    // /usr/bin:/bin keeps the system shell that repository tools need but excludes ~/.cargo/bin.
+    let out = Command::new(BIN)
+        .arg("--root")
+        .arg(real_repo_root().canonicalize().unwrap())
+        .args(["doctor", "--tools"])
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("HARNESS_TASK_JOB_ID")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("cargo-nextest"), "{text}");
+    assert!(
+        text.contains("cargo install --locked cargo-nextest"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_cli_reports_missing_cargo_nextest_with_install_command() {
+    // The fixture policy has no repository check at all, so the report can only come from the
+    // shared CLI. /usr/bin:/bin excludes ~/.cargo/bin, so cargo-nextest is missing.
+    let r = Repo::new();
+    let out = r
+        .command()
+        .args(["doctor", "--tools"])
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("cargo-nextest"), "{text}");
+    assert!(
+        text.contains("cargo install --locked cargo-nextest"),
+        "{text}"
+    );
+}
+
+// ---- task outcome and archive ----
+
+/// Newest run id the fixture recorded, from `status --json`.
+fn last_run_id(r: &Repo) -> String {
+    let status = json_out(&r.call(&["status", "--json"]));
+    let run = &status["last_run"];
+    run.as_str()
+        .or_else(|| run["run_id"].as_str())
+        .or_else(|| run["id"].as_str())
+        .unwrap_or_else(|| panic!("status has no last run id: {status}"))
+        .to_owned()
+}
+
+/// Prepare task `fixture` with its drafts folder and three current approvals, and verify it once.
+/// Returns the drafts folder and the id of the verification run.
+fn verified_task(r: &Repo) -> (PathBuf, String) {
+    r.prepare();
+    let folder = r.root.join(".git/harness/tasks/fixture");
+    fs::create_dir_all(&folder).unwrap();
+    write_docs(&folder, &["intent", "spec", "plan"]);
+    let mut task: Value = serde_json::from_slice(&fs::read(r.task()).unwrap()).unwrap();
+    task["approvals"] = approvals_of(r, &folder, &["intent", "spec", "plan"]);
+    fs::write(r.task(), serde_json::to_vec(&task).unwrap()).unwrap();
+    r.replan();
+    let v = r.call(&["task-verify"]);
+    assert!(v.status.success(), "{}", String::from_utf8_lossy(&v.stderr));
+    let run = last_run_id(r);
+    (folder, run)
+}
+
+/// Verify, review and complete task `fixture`; returns the drafts folder and the run id.
+fn completed_task(r: &Repo) -> (PathBuf, String) {
+    let (folder, run) = verified_task(r);
+    r.approve("general");
+    r.approve("compatibility");
+    let done = r.call(&["complete"]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stdout)
+    );
+    (folder, run)
+}
+
+fn outcome_text(o: &Output) -> String {
+    assert!(
+        o.status.success(),
+        "task-outcome failed: {}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn task_outcome_renders_requirements_runs_profiles_and_plan_hash() {
+    let r = Repo::new();
+    let (_, run) = completed_task(&r);
+    let plan: Value = serde_json::from_slice(&fs::read(r.plan()).unwrap()).unwrap();
+    let hash = plan["plan_hash"].as_str().unwrap().to_owned();
+    let text = outcome_text(&r.call(&["task-outcome", "--id", "fixture", "--json"]));
+    assert!(text.contains("R1"), "requirement id missing: {text}");
+    assert!(
+        text.contains("Selected behavior passes"),
+        "requirement text missing: {text}"
+    );
+    assert!(text.contains(&run), "run id {run} missing: {text}");
+    assert!(text.contains("phase"), "profile missing: {text}");
+    assert!(text.contains(&hash), "plan hash {hash} missing: {text}");
+}
+
+#[test]
+fn task_outcome_prints_and_stores_outcome() {
+    let r = Repo::new();
+    let (folder, _) = completed_task(&r);
+    let o = r.call(&["task-outcome", "--id", "fixture"]);
+    let printed = outcome_text(&o);
+    assert!(printed.contains("R1"), "{printed}");
+    let stored = fs::read_to_string(folder.join("outcome.md"))
+        .expect("task-outcome stores outcome.md in the task folder");
+    assert!(stored.contains("R1"), "{stored}");
+    assert!(
+        printed.contains(stored.trim()),
+        "stdout must carry the stored Markdown\nprinted: {printed}\nstored: {stored}"
+    );
+}
+
+#[test]
+fn task_outcome_lists_only_current_task_deviations() {
+    let r = Repo::new();
+    // Current plan: an extra Red target and a changed path outside `## Edit paths`.
+    let plan = PLAN_MD
+        .replace(
+            "|---|---|---|\n",
+            "|---|---|---|\n| R1 | extra_red_test | fails before the change |\n",
+        )
+        .replace(
+            "| R1 | fixture exercises the workflow, not test coverage |\n",
+            "",
+        );
+    // task-plan rejects a Red row before a red baseline exists, so the plan the fixture opens
+    // stays the waiver-only PLAN_MD; the approved plan.md in the task folder carries the extra row.
+    r.prepare();
+    let folder = r.root.join(".git/harness/tasks/fixture");
+    fs::create_dir_all(folder.join("superseded")).unwrap();
+    // A superseded plan version holds a Red target that must not surface in the outcome.
+    fs::write(
+        folder.join("superseded/plan-20260101T000000Z.md"),
+        PLAN_MD.replace(
+            "|---|---|---|\n",
+            "|---|---|---|\n| R1 | superseded_only_test | x |\n",
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(r.root.join("scripts")).unwrap();
+    fs::write(r.root.join("scripts/extra.txt"), "outside edit paths\n").unwrap();
+    write_docs(&folder, &["intent", "spec"]);
+    fs::write(folder.join("plan.md"), &plan).unwrap();
+    // The extra Red row needs its own recorded failing run for the plan to be ready.
+    red_iteration(&r, "iteration-1", "extra_red_test", true);
+    fs::write(
+        folder.join("red-baseline.md"),
+        "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n| R1 | extra_red_test | failed | iteration-1 | test_case_rejects_moved_member |\n",
+    )
+    .unwrap();
+    let mut task: Value = serde_json::from_slice(&fs::read(r.task()).unwrap()).unwrap();
+    task["approvals"] = approvals_of(&r, &folder, &["intent", "spec", "plan"]);
+    fs::write(r.task(), serde_json::to_vec(&task).unwrap()).unwrap();
+    let planned = r.call(&[
+        "task-plan",
+        "--input",
+        r.task().to_str().unwrap(),
+        "--output",
+        r.plan().to_str().unwrap(),
+    ]);
+    assert!(
+        planned.status.success(),
+        "task-plan: {}{}",
+        String::from_utf8_lossy(&planned.stdout),
+        String::from_utf8_lossy(&planned.stderr)
+    );
+    r.replan();
+    let v = r.call(&["task-verify"]);
+    assert!(v.status.success(), "{}", String::from_utf8_lossy(&v.stderr));
+    let run = last_run_id(&r);
+    let text = outcome_text(&r.call(&["task-outcome", "--id", "fixture"]));
+    assert!(text.contains("scripts/extra.txt"), "changed path: {text}");
+    assert!(text.contains("extra_red_test"), "extra Red target: {text}");
+    assert!(
+        text.contains(&run) || text.contains("approv"),
+        "each deviation names a run id or approval record: {text}"
+    );
+    assert!(
+        !text.contains("superseded_only_test"),
+        "superseded plan versions are not deviations: {text}"
+    );
+}
+
+#[test]
+fn task_archive_runs_outcome_first_and_stores_it() {
+    let r = Repo::new();
+    let (_, _) = completed_task(&r);
+    let summary = r.root.join(".git/harness/summary.md");
+    fs::write(&summary, "# Done").unwrap();
+    let o = r.call(&[
+        "task-archive",
+        "--id",
+        "fixture",
+        "--summary",
+        summary.to_str().unwrap(),
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let entry = json_out(&o)["entry"].as_str().unwrap().to_owned();
+    let shared = PathBuf::from(
+        json_out(&r.call(&["paths", "--json"]))["shared"]
+            .as_str()
+            .unwrap(),
+    );
+    let record: Value = serde_json::from_slice(
+        &fs::read(shared.join("history").join(format!("{entry}.json"))).unwrap(),
+    )
+    .unwrap();
+    let outcome = record["outcome"]
+        .as_str()
+        .unwrap_or_else(|| panic!("archive entry stores no outcome: {record}"));
+    assert!(outcome.contains("R1"), "{outcome}");
+}
+
+#[test]
+fn task_archive_refuses_when_complete_fails() {
+    let r = Repo::new();
+    // Verified but not reviewed: `complete` reports missing review evidence.
+    let (folder, _) = verified_task(&r);
+    assert!(!r.call(&["complete"]).status.success());
+    let summary = r.root.join(".git/harness/summary.md");
+    fs::write(&summary, "# Done").unwrap();
+    let o = r.call(&[
+        "task-archive",
+        "--id",
+        "fixture",
+        "--summary",
+        summary.to_str().unwrap(),
+    ]);
+    assert!(!o.status.success(), "archive must refuse");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(
+        text.contains("review"),
+        "report the missing evidence: {text}"
+    );
+    assert!(folder.join("task.json").is_file() || folder.join("intent.md").is_file());
+    assert!(folder.join("intent.md").is_file(), "task files must stay");
+    assert!(
+        r.root.join(".git/harness/active-task.json").is_file(),
+        "task stays open"
+    );
+    assert_eq!(
+        json_out(&r.call(&["task-history", "--task", "fixture"]))["entries"],
+        json!([]),
+        "no archive entry"
+    );
+    assert!(
+        folder.join("outcome.md").is_file(),
+        "the outcome step ran and stored its Markdown before the refusal"
+    );
 }

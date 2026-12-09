@@ -710,20 +710,17 @@ const HARNESS_PROGRAMS: [&str; 3] = ["harness.sh", "sdk-harness", "harness"];
 const OUTPUT_FILTERS: [&str; 12] = [
     "head", "tail", "grep", "egrep", "fgrep", "cut", "awk", "gawk", "mawk", "sed", "tr", "rg",
 ];
-/// Programs that list or enter `.harness/runs` or `.harness/jobs`, which is a guess at an ID.
+/// Programs that list or enter a runtime `runs` or `jobs` directory, which is a guess at an ID.
 const STATE_LISTERS: [&str; 4] = ["ls", "find", "stat", "cd"];
 /// Programs that read files; a specific file path the CLI named is allowed, a directory or glob is not.
 const STATE_READERS: [&str; 2] = ["cat", "jq"];
 /// State directories whose entries are found with `job list`, `status` and command output.
-const STATE_DIRS: [&str; 4] = [
-    ".harness/runs",
-    ".harness/jobs",
-    "harness/runs",
-    "harness/jobs",
-];
+/// The names match as a path suffix, so both the git-private runtime (`.git/harness/runs`) and the
+/// checkout-local one are covered.
+const STATE_DIRS: [&str; 2] = ["harness/runs", "harness/jobs"];
 
 /// The path text after a state directory in `arg` (empty for the directory itself), when `arg`
-/// names one as a whole path component: `.harness/runs-old` does not match `.harness/runs`.
+/// names one as a whole path component: `harness/runs-old` does not match `harness/runs`.
 fn state_rest(arg: &str) -> Option<&str> {
     for dir in STATE_DIRS {
         let mut from = 0;
@@ -766,8 +763,51 @@ const REDIRECT_MARK: &str = "__HARNESS_REDIRECT__";
 /// one must not point at `help --json --command` for it.
 pub const LAUNCHER_COMMANDS: [&str; 1] = ["bootstrap"];
 /// Why a pipe or redirect is denied, appended after the replacement the denial opens with.
-const OUTPUT_RULE: &str = "Harness output is not filtered with head/tail/grep/cut/awk/sed/tr or redirected outside .harness/: stdout is the result, stderr is diagnostics, the exit code is the verdict.";
-/// Table key of the replacement for guessing a run or job ID in `.harness/`.
+fn output_rule(runtime: &RuntimeDir) -> String {
+    format!(
+        "Harness output is not filtered with head/tail/grep/cut/awk/sed/tr or redirected outside the runtime directory {}: stdout is the result, stderr is diagnostics, the exit code is the verdict.",
+        runtime.shown
+    )
+}
+
+/// The runtime directory the output rule names, as `paths --json` reports it. Redirects into it
+/// are allowed, by its absolute path or by its path relative to the repository root.
+pub struct RuntimeDir {
+    shown: String,
+    prefixes: Vec<String>,
+}
+
+/// Conventional runtime directory inside the Git directory, used when the caller has no root to
+/// ask; `paths --json` is the source of the real value.
+const GIT_RUNTIME: &str = ".git/harness";
+
+impl RuntimeDir {
+    /// The runtime directory of the repository at `root`; `runtime` is the `paths --json` value.
+    pub fn new(root: &std::path::Path, runtime: &std::path::Path) -> Self {
+        let shown = runtime.display().to_string();
+        let mut prefixes = vec![shown.clone()];
+        if let Ok(relative) = runtime.strip_prefix(root) {
+            prefixes.push(relative.display().to_string());
+        }
+        Self { shown, prefixes }
+    }
+
+    fn fallback() -> Self {
+        Self {
+            shown: GIT_RUNTIME.into(),
+            prefixes: vec![GIT_RUNTIME.into()],
+        }
+    }
+
+    fn contains(&self, target: &str) -> bool {
+        self.prefixes.iter().any(|prefix| {
+            !prefix.is_empty()
+                && (target.starts_with(&format!("{prefix}/"))
+                    || (!prefix.starts_with('/') && target.contains(&format!("/{prefix}/"))))
+        })
+    }
+}
+/// Table key of the replacement for guessing a run or job ID in the runtime directory.
 const RUN_DISCOVERY: &str = "run-discovery";
 /// Table key of the replacement for a harness command that has no entry of its own.
 const FALLBACK: &str = "fallback";
@@ -846,10 +886,11 @@ fn harness_command(rest: &[String]) -> Option<String> {
 /// The denial text for filtered or redirected harness output. It opens with the runnable
 /// replacement for the command that was seen (the discovery fallback when it has no entry), then
 /// states the rule. `ALTERNATIVES` is checked against `help --json` by a contract test.
-fn output_message(command: Option<&str>) -> String {
+fn output_message(command: Option<&str>, runtime: &RuntimeDir) -> String {
     format!(
-        "Run instead: {}. {OUTPUT_RULE}",
-        alternative(command.unwrap_or(FALLBACK))
+        "Run instead: {}. {}",
+        alternative(command.unwrap_or(FALLBACK)),
+        output_rule(runtime)
     )
 }
 
@@ -877,10 +918,11 @@ impl Analysis {
     }
 }
 
-struct Scanner {
+struct Scanner<'a> {
     frames: Vec<Frame>,
     out: Analysis,
     depth: usize,
+    runtime: &'a RuntimeDir,
 }
 
 /// Deny harness output being filtered or discovered by guesswork. Quote-aware scan of pipelines,
@@ -894,26 +936,35 @@ pub fn harness_output_reason(command: &str) -> Result<Option<String>> {
 /// Like [`harness_output_reason`], with the rule name to record: [`RULE_OUTPUT_FILTER`] or
 /// [`RULE_STATE_DISCOVERY`].
 pub fn harness_output_denial(command: &str) -> Result<Option<(&'static str, String)>> {
-    match scan_output(command, 0) {
+    harness_output_denial_in(command, &RuntimeDir::fallback())
+}
+
+/// Like [`harness_output_denial`], naming and allowing the repository's runtime directory.
+pub fn harness_output_denial_in(
+    command: &str,
+    runtime: &RuntimeDir,
+) -> Result<Option<(&'static str, String)>> {
+    match scan_output(command, 0, runtime) {
         Ok(analysis) => Ok(analysis.reason.map(|reason| (analysis.rule, reason))),
         Err(_) if command.contains("harness.sh") || command.contains("sdk-harness") => Ok(Some((
             RULE_OUTPUT_FILTER,
             format!(
                 "{} (the command could not be parsed; use a simple explicit command)",
-                output_message(None)
+                output_message(None, runtime)
             ),
         ))),
         Err(_) => Ok(None),
     }
 }
 
-fn scan_output(command: &str, depth: usize) -> Result<Analysis> {
+fn scan_output(command: &str, depth: usize, runtime: &RuntimeDir) -> Result<Analysis> {
     let command = without_heredoc_bodies(command)?;
     let chars: Vec<char> = command.chars().collect();
     let mut scanner = Scanner {
         frames: vec![Frame::default()],
         out: Analysis::default(),
         depth,
+        runtime,
     };
     let mut current = String::new();
     let mut quote = None;
@@ -1000,7 +1051,7 @@ fn scan_output(command: &str, depth: usize) -> Result<Analysis> {
     Ok(scanner.out)
 }
 
-impl Scanner {
+impl Scanner<'_> {
     /// Start a group that inherits the pipe state of the position where it opens.
     fn open(&mut self, tick: bool) {
         let parent = self.frames.last().expect("root frame");
@@ -1045,7 +1096,7 @@ impl Scanner {
         let mut nested_harness = false;
         if self.depth < 3 {
             if let Some(script) = shell_script(&argv) {
-                let nested = scan_output(&script, self.depth + 1)?;
+                let nested = scan_output(&script, self.depth + 1, self.runtime)?;
                 if let Some(reason) = nested.reason {
                     self.out.deny(nested.rule, reason);
                 }
@@ -1063,13 +1114,15 @@ impl Scanner {
         if linked && pipeline_has_harness && filter {
             self.out.deny(
                 RULE_OUTPUT_FILTER,
-                output_message(pipeline_command.as_deref()),
+                output_message(pipeline_command.as_deref(), self.runtime),
             );
         }
         let harness = direct || nested_harness || pending;
-        if harness && targets.iter().any(|t| !redirect_allowed(t)) {
-            self.out
-                .deny(RULE_OUTPUT_FILTER, output_message(seen_command.as_deref()));
+        if harness && targets.iter().any(|t| !redirect_allowed(t, self.runtime)) {
+            self.out.deny(
+                RULE_OUTPUT_FILTER,
+                output_message(seen_command.as_deref(), self.runtime),
+            );
         }
         let first = invocation(&argv).first().map(|w| program_name(w));
         // `job list`, `job wait` and `status --profile P` give every run and job id, so reading
@@ -1123,13 +1176,10 @@ fn split_redirects(words: &[String]) -> (Vec<String>, Vec<String>) {
     (argv, targets)
 }
 
-/// A redirect is harmless to the harness contract when it stays in `.harness/`, discards output or
-/// duplicates a descriptor.
-fn redirect_allowed(target: &str) -> bool {
-    target.starts_with('&')
-        || target == "/dev/null"
-        || target.starts_with(".harness/")
-        || target.contains("/.harness/")
+/// A redirect is harmless to the harness contract when it stays in the runtime directory, discards
+/// output or duplicates a descriptor.
+fn redirect_allowed(target: &str, runtime: &RuntimeDir) -> bool {
+    target.starts_with('&') || target == "/dev/null" || runtime.contains(target)
 }
 
 /// Skip launchers and their options to reach the program they run.
@@ -1197,19 +1247,19 @@ mod output_guard_tests {
             "bash tools/harness.sh verify &> /tmp/out",
             "bash tools/harness.sh verify 2>/tmp/err",
             "bash tools/harness.sh verify | \\\n tail",
-            "ls -t .harness/runs | head -1",
-            "ls .harness/runs",
-            "ls -t /repo/.harness/runs/",
-            "bash -c 'ls .harness/runs'",
-            "ls .harness/jobs",
-            "cat .harness/jobs/active.json",
-            "find .harness/runs -maxdepth 1 -newer x",
-            "stat .harness/runs/run-1/verify.json",
-            "jq .status .harness/jobs/*/status.json",
-            "cat .harness/runs/*/verify.json",
-            "jq . .harness/jobs",
-            "cd .harness/runs",
-            "ls /repo/.harness/jobs/job-1-2",
+            "ls -t .git/harness/runs | head -1",
+            "ls .git/harness/runs",
+            "ls -t /repo/.git/harness/runs/",
+            "bash -c 'ls .git/harness/runs'",
+            "ls .git/harness/jobs",
+            "cat .git/harness/jobs/active.json",
+            "find .git/harness/runs -maxdepth 1 -newer x",
+            "stat .git/harness/runs/run-1/verify.json",
+            "jq .status .git/harness/jobs/*/status.json",
+            "cat .git/harness/runs/*/verify.json",
+            "jq . .git/harness/jobs",
+            "cd .git/harness/runs",
+            "ls /repo/.git/harness/jobs/job-1-2",
             "bash tools/harness.sh verify | 'tail' -1",
             "bash tools/harness.sh \"verify' | tail",
         ] {
@@ -1223,8 +1273,8 @@ mod output_guard_tests {
             "bash tools/harness.sh verify --profile cpp",
             "bash tools/harness.sh verify --profile cpp 2>&1",
             "bash tools/harness.sh verify --profile cpp > /dev/null 2>&1",
-            "bash tools/harness.sh verify > .harness/out.txt",
-            "bash tools/harness.sh verify > /repo/.harness/tmp/out.txt",
+            "bash tools/harness.sh verify > .git/harness/out.txt",
+            "bash tools/harness.sh verify > /repo/.git/harness/tmp/out.txt",
             "bash tools/harness.sh verify --profile cpp --detach",
             "bash tools/harness.sh progress --wait RUN",
             "bash tools/harness.sh explain RUN --stage cpp-test",
@@ -1237,12 +1287,12 @@ mod output_guard_tests {
             "grep -rn harness.sh docs",
             "echo tools/harness.sh | grep x",
             "ls build",
-            "cat .harness/jobs/job-1-2/stdout.log",
-            "jq .status .harness/jobs/job-1-2/status.json",
-            "cat /repo/.harness/runs/run-1-2/verify.json",
-            "ls .harness/runs-old",
-            "cat .harness/runs-old/x.json",
-            "ls .harness/jobsx",
+            "cat .git/harness/jobs/job-1-2/stdout.log",
+            "jq .status .git/harness/jobs/job-1-2/status.json",
+            "cat /repo/.git/harness/runs/run-1-2/verify.json",
+            "ls .git/harness/runs-old",
+            "cat .git/harness/runs-old/x.json",
+            "ls .git/harness/jobsx",
             "ls -t build/runs",
             "bash tools/harness.sh verify --profile cpp; git log | head -1",
             "bash tools/harness.sh verify && echo done | grep done",
@@ -1270,7 +1320,7 @@ mod output_guard_tests {
             "bash tools/harness.sh version --json | cat | head -2"
         ));
         assert!(denied(
-            "bash tools/harness.sh version --json | tee .harness/x | tail -1"
+            "bash tools/harness.sh version --json | tee .git/harness/x | tail -1"
         ));
         assert!(!denied(
             "bash tools/harness.sh version --json | wc -l | head -1"
@@ -1280,7 +1330,7 @@ mod output_guard_tests {
     #[test]
     fn run_id_guessing_is_recorded_under_its_own_rule() {
         let rule = |c: &str| harness_output_denial(c).unwrap().unwrap().0;
-        assert_eq!(rule("ls .harness/runs"), RULE_STATE_DISCOVERY);
+        assert_eq!(rule("ls .git/harness/runs"), RULE_STATE_DISCOVERY);
         assert_eq!(
             rule("bash tools/harness.sh verify | tail"),
             RULE_OUTPUT_FILTER
@@ -1341,7 +1391,7 @@ mod output_guard_tests {
             "bash tools/harness.sh version 2>&1 | head -3",
             "bash tools/harness.sh frobnicate | head",
             "bash tools/harness.sh verify > /tmp/out",
-            "ls .harness/runs",
+            "ls .git/harness/runs",
         ] {
             let reason = harness_output_reason(command).unwrap().unwrap();
             assert!(reason.starts_with("Run instead: `"), "{command}: {reason}");
@@ -1365,7 +1415,9 @@ mod output_guard_tests {
             .unwrap()
             .unwrap();
         assert!(reason.contains("--detach") && reason.contains("progress --wait"));
-        let reason = harness_output_reason("ls .harness/runs").unwrap().unwrap();
+        let reason = harness_output_reason("ls .git/harness/runs")
+            .unwrap()
+            .unwrap();
         assert!(reason.contains("progress --wait"));
         assert!(reason.contains("job list") && reason.contains("profile_last_run"));
         // The task-verify block names its own follow-up, not the verify one.

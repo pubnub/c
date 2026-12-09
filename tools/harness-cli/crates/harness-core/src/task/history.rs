@@ -34,6 +34,14 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
         .as_str()
         .ok_or("active task missing plan")?;
     let result = super::completion(root, config)?;
+    // The outcome step runs first and is stored before anything else changes, so a refused
+    // archive still leaves the outcome of the work done so far. A task without a drafts folder
+    // keeps its outcome only in the archive entry.
+    let input = selection["input"]
+        .as_str()
+        .ok_or("active task missing input")?;
+    let outcome = super::outcome::render(root, config, &id, input, &result)?;
+    super::outcome::store(root, &id, &outcome, false)?;
     if result["complete"] != true {
         println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(1);
@@ -54,6 +62,11 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
     let _lock = operations::shared_lock(&shared)?;
     let created = !path.try_exists()?;
     if created {
+        let task_file = selection["input"].as_str().and_then(|p| fs::read(p).ok());
+        let task_json: Value = task_file
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        let superseded = superseded_records(root, &id, &task_json);
         write_json(
             &path,
             &json!({
@@ -65,10 +78,12 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
                 "source_fingerprint": plan["source_fingerprint"],
                 "profiles": plan["profiles"],
                 "summary": summary,
+                "outcome": outcome,
                 "verdict": "passed",
                 "requirement_count": result["requirements"].as_array().map_or(0, Vec::len),
                 "summary_kind": "historical_handoff",
-
+                "superseded": superseded,
+                "approvals": task_json["approvals"],
             }),
         )?;
     }
@@ -81,6 +96,42 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
     }
     println!("{}", json!({"entry": entry, "created": created}));
     Ok(0)
+}
+
+/// Records in `<drafts root>/ID/superseded/` as `{name, text[, approval]}`, sorted by name. The
+/// approval block comes from the matching `superseded:STAGE:STAMP` entry in task.json decisions.
+fn superseded_records(root: &Path, id: &str, task: &Value) -> Vec<Value> {
+    let folder = super::documents::drafts_root(root)
+        .join(id)
+        .join(super::approve::SUPERSEDED);
+    let mut names: Vec<String> = fs::read_dir(folder.as_path())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|file| file.path().is_file())
+        .filter_map(|file| file.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let text = fs::read_to_string(folder.join(&name)).ok()?;
+            let stem = name
+                .rsplit_once('.')
+                .map_or(name.as_str(), |(stem, _)| stem);
+            let key = stem
+                .split_once('-')
+                .map(|(stage, stamp)| format!("{}{stage}:{stamp}", super::approve::SUPERSEDED_KEY));
+            let approval = key
+                .and_then(|key| task["decisions"][key].as_str().map(str::to_owned))
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+            let mut row = json!({"name": name, "text": text});
+            if let Some(approval) = approval {
+                row["approval"] = approval;
+            }
+            Some(row)
+        })
+        .collect()
 }
 
 fn entries(dir: &Path, task: Option<&str>) -> Result<Vec<Value>> {

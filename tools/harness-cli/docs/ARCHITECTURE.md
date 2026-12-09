@@ -71,8 +71,9 @@ nothing. Repository usage: [coverage.md](../../harness/docs/coverage.md).
 
 ## Evidence and clients
 
-One Config, Stage/Record, task/plan/review evaluator and .harness store is used by every language
-and client. Focused feedback cannot satisfy final evidence. Missing, malformed, empty and skipped
-native reports are not successful test evidence. Source, policy, runner, helper or accepted-contract
-changes invalidate relevant records. Reviews remain local records, not authenticated attestations.
-Client hooks add observations/guards; explicit verification and acceptance work without Claude.
+One Config, Stage/Record, task/plan/review evaluator and runtime store (.git/harness) is used by
+every language and client. Focused feedback cannot satisfy final evidence. Missing, malformed, empty
+and skipped native reports are not successful test evidence. Source, policy, runner, helper or
+accepted-contract changes invalidate relevant records. Reviews remain local records, not
+authenticated attestations. Client hooks add observations/guards; explicit verification and
+acceptance work without Claude.

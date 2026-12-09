@@ -50,7 +50,8 @@ savings.
   `explain RUN --stage ID --tail 40`, never shell `tail`.
 - Latest run: `progress --wait` without an ID. Use command output to find run IDs.
 - Freshness: `status --json | jq '{fresh, last_run}'`.
-- Keep harness output redirects inside `.harness/`. Use `paths --json` to locate harness files.
+- Keep harness output redirects inside the runtime directory from `paths --json`. Use `paths --json`
+  to locate harness files.
 - Result shape: `help --json --command ID | jq .output.schema` names the schema for a command's JSON
   result (`null` means none). Read it with `schema --name NAME`. Files:
   `tools/harness-cli/schemas/`.
@@ -77,6 +78,10 @@ savings.
 - For SDK implementation, obtain human approval of intent, spec, and plan in order before test
   writing or source edits. Before drafting: MUST read docs/development/task-workflow.md § Before
   editing.
+- After an approval, write the next artifact in the same turn and present it for review, or report
+  BLOCKED and the reason. Never end a turn with an announced artifact unwritten.
+- Every review request for intent.md, spec.md or plan.md gives its full absolute path, a
+  one-paragraph summary and the open questions inline.
 - On a bare Continue with a pending review for this branch: MUST read
   docs/development/task-workflow.md § Resume from intent.
 - For issue intake, PR work, SDK documentation, testing or migration: MUST read
@@ -84,6 +89,9 @@ savings.
 - Final handoff: `task-plan`, `task-open`, `task-verify`, independent reviews, `task-review`,
   `complete`. Only `complete` exiting 0 is the final gate (owner: docs/development/task-workflow.md
   § Task-aware completion).
+- When the engineer asks in the prompt to archive or complete a task ("archive task", "archive it",
+  "complete the task"), run `task-outcome`, print the outcome to the console, then run
+  `task-archive`. A bare "task completed" runs `complete` only; ask before archiving.
 - Preserve pre-existing edits and pass checkpoint and dirty-path information to every worker.
 - Before handing a change to a reviewer (reviewers have no shell, so the patch file comes from you):
   MUST read docs/development/agent-routing.md § Review handoff.

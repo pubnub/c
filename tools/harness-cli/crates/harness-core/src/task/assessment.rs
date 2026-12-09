@@ -6,8 +6,8 @@
 use super::{
     contract::{Approvals, Contract, STAGES},
     documents::{
-        cmake_corpus, drafts_root, edit_paths, has_row, legacy_gaps, literal_present,
-        outside_scope, plan_edit_paths, plan_file, section, table_rows,
+        cmake_corpus, drafts_root, edit_paths, has_row, literal_present, outside_scope,
+        plan_edit_paths, plan_file, section, table_rows,
     },
     proof::{resolve, Resolved},
 };
@@ -36,7 +36,6 @@ pub(super) fn assess_with_evidence(
     // Evidence that depends on the worktree or on where drafts live; `assess` must not read it,
     // because the plan embeds `assess`.
     let mut extra = red_run_gaps(root, c, task, input);
-    extra.extend(legacy_gaps(root));
     if let Some(entries) = plan_edit_paths(root, task, input) {
         if let Ok(files) = changed(root, Some(&task.baseline), false) {
             let scope = outside_scope(root, &entries, &files, &task.preexisting);
@@ -429,10 +428,10 @@ pub(super) fn assess(root: &Path, c: &Config, task: &Contract, input: &str) -> R
         Some(profiles) => format!("(supplied by: {})", profiles.join(", ")),
         None => "(no configured profile supplies it: policy error)".to_owned(),
     };
-    if !task.profiles.contains(&c.completion_profile) {
+    let completion_profile = c.completion_profile_for(&task.kind);
+    if !task.profiles.iter().any(|p| p == completion_profile) {
         gaps.push(format!(
-            "profiles must include completion profile {}",
-            c.completion_profile
+            "profiles must include completion profile {completion_profile}"
         ));
     }
     for profile in &task.profiles {
@@ -505,15 +504,15 @@ pub(super) fn assess(root: &Path, c: &Config, task: &Contract, input: &str) -> R
     let (next_artifact, next) = match stage {
         "intent" => (
             Some("intent.md"),
-            "Write intent.md; ask the user targeted questions; stop for approval.",
+            "Write intent.md now, then present it to the user with targeted questions. Stop for approval only after it is written; if you cannot write it, report BLOCKED and the reason.",
         ),
         "spec" => (
             Some("spec.md"),
-            "Write spec.md from the approved intent.md; ask questions; stop for approval.",
+            "Write spec.md from the approved intent.md now, then present it to the user with targeted questions. Stop for approval only after it is written; if you cannot write it, report BLOCKED and the reason.",
         ),
         "plan" => (
             Some("plan.md"),
-            "Write plan.md from the approved spec.md; ask questions; stop for approval.",
+            "Write plan.md from the approved spec.md now, then present it to the user with targeted questions. Stop for approval only after it is written; if you cannot write it, report BLOCKED and the reason.",
         ),
         _ if !gaps.is_empty() => (
             Some("task.json"),

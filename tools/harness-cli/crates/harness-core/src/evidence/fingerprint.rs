@@ -77,8 +77,7 @@ pub fn paths(bytes: Vec<u8>) -> Vec<String> {
 /// # Parameters
 /// - `path`: Input or output path for this operation.
 pub fn ignored(path: &str) -> bool {
-    path.starts_with(".harness/")
-        || path.contains("/target/")
+    path.contains("/target/")
         || path.contains("/agent-memory/")
         || crate::extensions::client().ignored(path)
         || path.ends_with(".pyc")

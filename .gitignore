@@ -98,7 +98,6 @@ SUMMARY.md
 # Harness CLI
 tools/harness/target/
 # Local harness and agent state (definitions, rules and skills remain shared)
-.harness/
 .claude/agent-memory/
 .claude/agent-memory-local/
 .claude/settings.local.json

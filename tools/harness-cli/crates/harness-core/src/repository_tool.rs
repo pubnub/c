@@ -92,6 +92,7 @@ fn query(root: &Path, spec: &ToolSpec, operation: &str, payload: Value) -> Resul
             env: BTreeMap::from([(process::HARNESS_CLI_EXE.to_string(), cli_exe())]),
             coverage: vec![],
             report: None,
+            collect: vec![],
         },
         root,
         &dir,
@@ -316,6 +317,30 @@ impl extensions::RepositoryAdapter for External {
     }
     fn doctor_tools(&self, root: &Path, args: &[String]) -> Result<i32> {
         invoke(root, "doctor", args)
+    }
+    fn doctor_report(&self, root: &Path, args: &[String]) -> Result<(i32, Option<Value>)> {
+        let c = context()?;
+        let mut cmd = argv(root, &c.spec)?;
+        cmd.extend([
+            "--root".into(),
+            root.to_string_lossy().into(),
+            "doctor".into(),
+        ]);
+        cmd.extend_from_slice(args);
+        let out = Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .env(process::HARNESS_CLI_EXE, cli_exe())
+            .current_dir(root)
+            .output()?;
+        std::io::Write::write_all(&mut std::io::stderr(), &out.stderr)?;
+        let code = out.status.code().unwrap_or(1);
+        match serde_json::from_slice::<Value>(&out.stdout) {
+            Ok(report) if report.is_object() => Ok((code, Some(report))),
+            _ => {
+                std::io::Write::write_all(&mut std::io::stdout(), &out.stdout)?;
+                Ok((code, None))
+            }
+        }
     }
     fn iterate(&self, root: &Path, _: &Config, args: &[String]) -> Result<i32> {
         invoke(root, "iterate", args)

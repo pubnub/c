@@ -62,13 +62,17 @@ Task operations:
     Locate runtime, task drafts, and shared evidence.
   task-archive --id TASK --summary FILE [--json]
     Copy the Markdown handoff and passing evidence for the current plan to shared local history.
+  task-outcome --id TASK [--json]
+    Render the active task's outcome from its records only (requirements with test results and
+    run IDs, profiles, plan hash, changed paths, deviations of this task), print it and store
+    outcome.md in the task folder. task-archive runs this step first and stores it in the entry.
   task-history [--limit N] [--task ID] [--json]
     To preview retention use --prune-keep N; add --apply to prune.
     List archived completions. Use --entry ENTRY by itself to read the full handoff.
   task-init --kind KIND [--id ID] [--baseline REF] [--preexisting adopt|carry] [--json]
     Scaffold DRAFTS/ID/task.json (DRAFTS is the drafts root from `paths`); placeholders stay
     assessment gaps. Also checkpoints the working tree and lists protected files holding
-    uncommitted work. A tree with changes outside .harness/ is refused (reason dirty_tree) unless
+    uncommitted work. A tree with uncommitted changes is refused (reason dirty_tree) unless
     --preexisting adopt (they become task changes) or carry (they stay out of scope while their
     bytes are unchanged; needs the HEAD baseline) is given.
   task-approve --input TASK.json --stage intent|spec|plan --approver-ref REF --decision TEXT [--json]
@@ -76,9 +80,6 @@ Task operations:
     digest, prerequisites, decision). Run it only after the human approved that exact file; earlier
     stages must be recorded and current. The plan stage also refuses changes outside the plan's
     Edit paths and a red baseline that cannot be verified. It never approves anything by itself.
-  task-migrate-drafts [--json]
-    Move task folders from .harness/tasks into the drafts root and rewrite approval paths; refuses
-    a name collision. Rerun task-plan for each moved task.
   checkpoint [--id NAME | --list | --dirty] [--json]
     Commit the whole working tree to refs/harness/checkpoint/NAME. A name is create-only: an
     existing one is refused (exit 2). --dirty only lists the protected files holding uncommitted
@@ -87,7 +88,7 @@ Task operations:
     List per-edit backups or restore a file.
   task-brief [--patch [--split top-level]] [--json]
     Reviewer handoff for the active task: requirements, run IDs, evidence, changes. Read-only
-    unless --patch: that writes .harness/tasks/ID/changes.diff (baseline to worktree, untracked
+    unless --patch: that writes DRAFTS/ID/changes.diff (baseline to worktree, untracked
     files included, real Git index untouched) and changes.json (fingerprint, sha256, bytes per
     path); --split adds one patch per top-level directory. task-review records the patch sha256
     and complete reports a mismatch.

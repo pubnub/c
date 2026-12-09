@@ -1,0 +1,9 @@
+[profile.default]
+test-threads = 1
+
+[profile.ci]
+test-threads = 1
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

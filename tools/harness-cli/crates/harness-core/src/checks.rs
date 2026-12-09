@@ -19,6 +19,7 @@ fn execute(root: &Path, argv: Vec<String>) -> Result<i32> {
             env: BTreeMap::new(),
             coverage: vec![],
             report: None,
+            collect: vec![],
         },
         root,
         &dir,

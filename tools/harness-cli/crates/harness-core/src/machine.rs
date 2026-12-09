@@ -19,10 +19,10 @@ pub const COMMANDS: &[&str] = &[
     "iterate",
     "task-init",
     "task-approve",
-    "task-migrate-drafts",
     "paths",
     "task-history",
     "task-archive",
+    "task-outcome",
     "task-assess",
     "task-plan",
     "task-open",
@@ -64,12 +64,10 @@ fn summary(command: &str) -> &'static str {
         "iterate" => "Run focused edit-loop checks; never final acceptance evidence",
         "task-init" => "Scaffold an incomplete task contract and checkpoint existing work",
         "task-approve" => "Record a human approval of the exact intent, spec or plan file",
-        "task-migrate-drafts" => {
-            "Move task drafts from .harness/tasks into the drafts root and rewrite approval paths"
-        }
         "paths" => "Locate runtime, task drafts, and shared evidence",
         "task-history" => "List, read, or explicitly prune archived completions",
         "task-archive" => "Archive a successful current completion and its Markdown handoff",
+        "task-outcome" => "Print and store the Markdown outcome of the active task from its records",
         "task-assess" => "List explicit decision and configured-evidence gaps",
         "task-plan" => "Bind acceptance criteria to current policy, baseline and source state",
         "task-open" => "Select a current ready task plan for this checkout",
@@ -124,10 +122,10 @@ fn output(command: &str) -> Value {
         "explain"=>("text",Some("--json"),"Diagnostics were read; this does not change the run's verdict"),
         "task-history"=>("json",None,"Exit 0 means the history operation completed; archived outcomes are historical"),
         "task-archive"=>("json",None,"Exit 0 means the currently verified plan has an archive entry"),
+        "task-outcome"=>("text",None,"Exit 0 means the Markdown outcome was printed and stored in the task folder; it approves nothing. --json is accepted and changes nothing"),
         "task-assess"=>("json",None,"Exit 0 means assessment ran; inspect ready and gaps"),
         "task-plan"=>("json",None,"Exit 0 requires a ready plan; edits can make it stale"),
         "task-approve"=>("json",None,"Exit 0 means the approval was written to task.json; it records the human's decision and approves nothing itself. Exit 2 means nothing was written"),
-        "task-migrate-drafts"=>("json",None,"Exit 0 means nothing was left to move or every folder moved; exit 2 means a name collision or unreadable folder and nothing of that folder moved"),
         "complete"|"task-status"=>("json",None,"Exit 0 requires complete=true and missing=[]; no tests or reviews are executed"),
         "status"=>("json",None,"Exit 0 requires fresh=true for the requested profile and environment"),
         "doctor"=>("json",None,"Exit 0 for profile inspection means prerequisites are ready, not that tests passed; --tools/--fix are repository recipe output"),
@@ -328,10 +326,6 @@ fn fields(command: &str) -> Option<Value> {
             ("jobs", "array<object>", "job list only: newest first, with job_id, status, active, profiles, next_argv"),
             ("active_job_id", "string|null", "job list only: the running job, or null"),
         ],
-        "task-migrate-drafts" => &[
-            ("drafts_dir", "string", "Absolute drafts root the folders moved into"),
-            ("moved", "array<object>", "Per moved task: id, from, to, rewritten approval stages, next (rerun task-plan)"),
-        ],
         "task-init" => &[
             ("created", "string", "Path of the new task.json"),
             ("task_dir", "string", "Absolute task folder; write intent.md, spec.md and plan.md beside task.json"),
@@ -463,7 +457,7 @@ fn side_effects(command: &str) -> Vec<&'static str> {
             vec!["executes_tools", "writes_logs_or_evidence"]
         }
         "task-init" | "checkpoint" => vec!["writes_local_state", "writes_checkpoint_ref"],
-        "task-approve" | "task-migrate-drafts" => vec!["writes_local_state"],
+        "task-approve" => vec!["writes_local_state"],
         "task-plan" | "task-open" | "task-review" | "review-pack" | "review-record" => {
             vec!["writes_local_state"]
         }
@@ -503,7 +497,7 @@ fn value_type(name: &str, command: &str) -> Value {
         }
         "--scope" => json!({"type":"string","choices_argv":["task-brief"]}),
         "--preexisting" => {
-            json!({"type":"string","enum":["adopt","carry"],"note":"Only when the tree already holds changes outside .harness/. adopt makes them task changes; carry keeps them out of scope while their bytes stay as recorded and requires the HEAD baseline."})
+            json!({"type":"string","enum":["adopt","carry"],"note":"Only when the tree already holds uncommitted changes. adopt makes them task changes; carry keeps them out of scope while their bytes stay as recorded and requires the HEAD baseline."})
         }
         "--stage" if command == "task-approve" => {
             json!({"type":"string","enum":["intent","spec","plan"],"note":"Earlier stages must already be recorded and current."})
@@ -570,6 +564,7 @@ pub fn command(command: &str) -> Result<Value> {
         "task-init" => &["--kind"],
         "task-approve" => &["--input", "--stage", "--approver-ref", "--decision"],
         "task-archive" => &["--id", "--summary"],
+        "task-outcome" => &["--id"],
         "task-assess" => &["--input"],
         "task-plan" => &["--input", "--output"],
         "task-open" => &["--input", "--plan", "--reviews-dir"],

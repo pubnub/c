@@ -41,14 +41,17 @@
     "harness-tests": {
       "argv": [
         "cargo",
-        "test",
+        "nextest",
+        "run",
+        "--config-file",
+        "tools/harness/nextest.toml",
+        "--profile",
+        "ci",
         "--release",
         "--locked",
         "--workspace",
         "--manifest-path",
-        "tools/harness-cli/Cargo.toml",
-        "--",
-        "--test-threads=1"
+        "tools/harness-cli/Cargo.toml"
       ],
       "needs": [
         "harness-repo-clippy"
@@ -56,6 +59,9 @@
       "env": {
         "CARGO_TARGET_DIR": "{root}/tools/harness-cli/target/contracts"
       },
+      "collect": [
+        "{root}/tools/harness-cli/target/nextest/ci/junit.xml"
+      ],
       "coverage": [
         "rust-harness-contracts"
       ],
@@ -123,7 +129,12 @@
     "harness-repo-tests": {
       "argv": [
         "cargo",
-        "test",
+        "nextest",
+        "run",
+        "--config-file",
+        "tools/harness/nextest.toml",
+        "--profile",
+        "ci",
         "--release",
         "--locked",
         "--manifest-path",
@@ -137,6 +148,10 @@
         "HARNESS_CONTRACT_BINARY": "{harness}",
         "CARGO_TARGET_DIR": "{root}/tools/harness/target/contracts"
       },
+      "timeout_seconds": 1200,
+      "collect": [
+        "{root}/tools/harness/target/nextest/ci/junit.xml"
+      ],
       "coverage": [
         "rust-harness-contracts"
       ],

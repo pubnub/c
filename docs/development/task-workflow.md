@@ -69,7 +69,7 @@ table names its ID:
 
 - **`## Edit paths`.** The checkout-relative files and `DIR/` prefixes the work may change.
   `task-plan` records them as `edit_paths`; `task-brief` and `complete` report "changed outside plan
-  edit paths: PATH" for any other changed path. Paths under `.harness/` are ignored.
+  edit paths: PATH" for any other changed path. Paths under the runtime directory are ignored.
 - **`## Red targets`.** A table `| Requirement | CTest test | Expected failure |`, one row per
   requirement and test, written before plan approval. The test cell is exactly one registered CTest
   name (the executable junit reports), not a cmocka case. Several requirements may share a test. A
@@ -308,8 +308,8 @@ Review fields: `reviews[]` and `routing_audit` in `schema --name completion`, `r
 
 ### Pre-existing changes
 
-`task-init` stops when the working tree holds uncommitted files outside `.harness/` that the task
-does not own. It exits 2 with reason `dirty_tree` and lists the files. Choose one of:
+`task-init` stops when the working tree holds uncommitted files outside the runtime directory that
+the task does not own. It exits 2 with reason `dirty_tree` and lists the files. Choose one of:
 
 - `--preexisting adopt`: the files become task changes. They must be in `## Edit paths` and are
   scope-checked.
@@ -432,11 +432,6 @@ checkout and `.git/worktrees/NAME/harness/tasks` in a linked worktree. Runtime s
 use the private Git directory. Shared receipts and completion history use the common Git directory.
 Worktree removal discards private runtime state and drafts. Archive outcomes that should survive,
 and save any unfinished drafts you want to keep.
-
-Drafts from before this location are found under `.harness/tasks/`. `task-init` and `task-assess`
-report each one as a gap, `legacy draft location`. Run `bash tools/harness.sh task-migrate-drafts`
-once: it moves each folder, rewrites its approval paths, and asks you to rerun `task-plan` for each
-moved task, because the plan binds the task file.
 
 ## Feedback and repair loops
 

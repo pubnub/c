@@ -21,7 +21,7 @@ pub fn reviewer_text_path(agent_id: &str) -> Option<String> {
 ///
 /// Hook receipts for reviewers and their final texts go here because the hook runs in the session's
 /// project root, which is not necessarily the worktree whose task is being reviewed. Outside Git the
-/// store falls back to `<root>/.harness/shared`.
+/// store falls back to `harness-shared` beside the runtime directory.
 pub fn shared_dir(root: &Path) -> PathBuf {
     let common = std::process::Command::new("git")
         .arg("-C")
@@ -34,7 +34,7 @@ pub fn shared_dir(root: &Path) -> PathBuf {
         .map(|text| PathBuf::from(text.trim()));
     match common {
         Some(git_dir) => git_dir.join("harness-shared"),
-        None => root.join(".harness/shared"),
+        None => root.join(".git").join("harness-shared"),
     }
 }
 /// Append one non-sensitive receipt under the checkout lock. Never record prompts, argv or env values.
@@ -340,6 +340,7 @@ fn compare(root: &Path, input: &str) -> Result<Value> {
                 env: BTreeMap::new(),
                 coverage: vec![],
                 report: None,
+                collect: vec![],
             };
             let result = process::run(&format!("case-{index}-{kind}"), &stage, root, &dir, 1);
             let mut bytes = fs::read(&result.stdout).unwrap_or_default();

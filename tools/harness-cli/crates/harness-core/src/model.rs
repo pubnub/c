@@ -20,6 +20,11 @@ pub struct Stage {
     #[serde(default)]
     pub coverage: Vec<String>,
     pub report: Option<String>,
+    /// Files the stage's own tool writes outside the run directory (placeholders expand). After
+    /// the stage the runner copies each to `{run}/{stage}-{file name}`, whatever the exit status;
+    /// a missing file fails the stage.
+    #[serde(default)]
+    pub collect: Vec<String>,
 }
 /// Return the default stage timeout in seconds (600).
 fn timeout_default() -> u64 {
@@ -240,6 +245,21 @@ pub struct HookPolicy {
     /// Agent-dispatch guard; absent means no restriction.
     #[serde(default)]
     pub agent_model_guard: Option<AgentModelGuard>,
+    /// Contract gate; absent means the gate and `task-waive` do nothing.
+    #[serde(default)]
+    pub contract_gate: Option<ContractGate>,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+/// Denies edits of protected paths and dispatch of implementation agents until a draft or the
+/// active task is at `ready`, unless `task-waive` recorded the engineer's waiver.
+pub struct ContractGate {
+    /// `subagent_type` values whose dispatch is gated.
+    #[serde(default)]
+    pub implementation_agents: Vec<String>,
+    /// Roles exempt from the edit gate because their edits are checked as comment-only.
+    #[serde(default)]
+    pub comment_only_agents: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -294,7 +314,7 @@ pub struct DeletionGuard {
     /// Smallest share (percent) of the file that must be removed to trigger the guard.
     #[serde(default = "default_guard_percent")]
     pub percent: usize,
-    /// Pre-edit backups kept per file under `.harness/backups`.
+    /// Pre-edit backups kept per file under `backups` in the runtime directory.
     #[serde(default = "default_guard_keep")]
     pub keep_backups: usize,
 }
@@ -378,6 +398,22 @@ pub struct TaskPolicy {
     /// task.json. Absent key means none required; a present approvals block is still checked.
     #[serde(default)]
     pub required_approvals: Vec<String>,
+    /// Profile this kind completes against; absent means the global `completion_profile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_profile: Option<String>,
+}
+
+impl Config {
+    /// Profile that completion requires for a task of `kind`.
+    ///
+    /// # Parameters
+    /// - `kind`: Task kind; unknown or unregistered kinds use the global completion profile.
+    pub fn completion_profile_for(&self, kind: &str) -> &str {
+        self.task_types
+            .get(kind)
+            .and_then(|policy| policy.completion_profile.as_deref())
+            .unwrap_or(&self.completion_profile)
+    }
 }
 
 fn default_true() -> bool {

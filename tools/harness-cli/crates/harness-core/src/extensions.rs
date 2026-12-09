@@ -53,6 +53,11 @@ pub trait RepositoryAdapter: Sync + Send {
         Ok(())
     }
     fn doctor_tools(&self, root: &Path, args: &[String]) -> Result<i32>;
+    /// Like `doctor_tools` for `--json`: the exit code and the parsed prerequisites report, so
+    /// the shared CLI can add its own tools. `None` leaves the adapter's output as printed.
+    fn doctor_report(&self, root: &Path, args: &[String]) -> Result<(i32, Option<Value>)> {
+        Ok((self.doctor_tools(root, args)?, None))
+    }
     fn iterate(&self, root: &Path, c: &Config, args: &[String]) -> Result<i32>;
     fn focused(&self, _: &Stage, _: &str) -> Option<Result<Stage>> {
         None

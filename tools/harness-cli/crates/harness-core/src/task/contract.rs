@@ -5,7 +5,7 @@
 //! Which requirements are tested and by which CTest target is not a contract field: it is derived
 //! from plan.md (see `proof`).
 
-use crate::Result;
+use crate::{model::Config, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -218,7 +218,26 @@ fn refuse_removed_keys(doc: &serde_json::Value) -> Result<()> {
     }
     Ok(())
 }
+const MALFORMED: &str =
+    "task requires schema_version 1, kind, baseline, profiles, requirements and review_scopes";
+/// Read a task and apply the policy-dependent review scope rule.
+///
+/// Empty `review_scopes` is valid only for a registered kind whose policy lists no
+/// `required_reviews`; an unregistered kind or one that requires reviews is refused.
+pub(super) fn read_for(path: &str, c: &Config) -> Result<Contract> {
+    let task = read(path)?;
+    let optional = c
+        .task_types
+        .get(&task.kind)
+        .is_some_and(|p| p.required_reviews.is_empty());
+    if task.review_scopes.is_empty() && !optional {
+        return Err(MALFORMED.into());
+    }
+    Ok(task)
+}
 /// Read and validate a task document. Relative input paths follow the process working directory.
+///
+/// Review scope presence depends on policy; callers with a `Config` use `read_for`.
 pub(super) fn read(path: &str) -> Result<Contract> {
     let bytes = fs::read(path)?;
     refuse_removed_keys(&serde_json::from_slice(&bytes)?)?;
@@ -228,9 +247,8 @@ pub(super) fn read(path: &str) -> Result<Contract> {
         || task.baseline.trim().is_empty()
         || task.profiles.is_empty()
         || task.requirements.is_empty()
-        || task.review_scopes.is_empty()
     {
-        return Err("task requires schema_version 1, kind, baseline, profiles, requirements and review_scopes".into());
+        return Err(MALFORMED.into());
     }
     let mut ids = BTreeSet::new();
     for r in &task.requirements {
