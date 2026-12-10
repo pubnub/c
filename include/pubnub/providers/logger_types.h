@@ -25,6 +25,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 // clang-format off
@@ -198,6 +199,12 @@ typedef struct pubnub_log_value {
     struct pubnub_log_value* next;
 } pubnub_log_value_t;
 
+/*
+ * The *_INIT macros below are C-only: they use designated initializers and
+ * are meant for C initializers or C99 compound literals. C++ code must use
+ * the pubnub_log_value_*() helper functions instead.
+ */
+
 /** Initialize a null log value. */
 #define PUBNUB_LOG_VALUE_NULL_INIT() {PUBNUB_LOG_VALUE_NULL, {0}, NULL}
 
@@ -279,7 +286,9 @@ static inline void pubnub_log_map_prepend(pubnub_log_value_t** map_head,
  */
 static inline pubnub_log_value_t pubnub_log_value_null(void)
 {
-    pubnub_log_value_t v = (pubnub_log_value_t)PUBNUB_LOG_VALUE_NULL_INIT();
+    pubnub_log_value_t v;
+    memset(&v, 0, sizeof v);
+    v.type = PUBNUB_LOG_VALUE_NULL;
     return v;
 }
 
@@ -291,7 +300,10 @@ static inline pubnub_log_value_t pubnub_log_value_null(void)
  */
 static inline pubnub_log_value_t pubnub_log_value_bool(int b)
 {
-    pubnub_log_value_t v = (pubnub_log_value_t)PUBNUB_LOG_VALUE_BOOL_INIT(b);
+    pubnub_log_value_t v;
+    memset(&v, 0, sizeof v);
+    v.type          = PUBNUB_LOG_VALUE_BOOL;
+    v.data.bool_val = b;
     return v;
 }
 
@@ -305,7 +317,10 @@ static inline pubnub_log_value_t pubnub_log_value_bool(int b)
  */
 static inline pubnub_log_value_t pubnub_log_value_number(int64_t n)
 {
-    pubnub_log_value_t v = (pubnub_log_value_t)PUBNUB_LOG_VALUE_NUM_INIT(n);
+    pubnub_log_value_t v;
+    memset(&v, 0, sizeof v);
+    v.type            = PUBNUB_LOG_VALUE_NUMBER;
+    v.data.number_val = n;
     return v;
 }
 
@@ -319,7 +334,11 @@ static inline pubnub_log_value_t pubnub_log_value_number(int64_t n)
  */
 static inline pubnub_log_value_t pubnub_log_value_string(const char* s)
 {
-    pubnub_log_value_t v = (pubnub_log_value_t)PUBNUB_LOG_VALUE_STR_INIT(s);
+    pubnub_log_value_t v;
+    memset(&v, 0, sizeof v);
+    v.type                = PUBNUB_LOG_VALUE_STRING;
+    v.data.string_val.ptr = s;
+    v.data.string_val.len = 0;
     return v;
 }
 
@@ -334,7 +353,11 @@ static inline pubnub_log_value_t pubnub_log_value_string(const char* s)
  */
 static inline pubnub_log_value_t pubnub_log_value_string_n(const char* s, size_t len)
 {
-    pubnub_log_value_t v = (pubnub_log_value_t)PUBNUB_LOG_VALUE_STRN_INIT(s, len);
+    pubnub_log_value_t v;
+    memset(&v, 0, sizeof v);
+    v.type                = PUBNUB_LOG_VALUE_STRING;
+    v.data.string_val.ptr = s;
+    v.data.string_val.len = len;
     return v;
 }
 
@@ -345,7 +368,10 @@ static inline pubnub_log_value_t pubnub_log_value_string_n(const char* s, size_t
  */
 static inline pubnub_log_value_t pubnub_log_value_array_init(void)
 {
-    pubnub_log_value_t v = (pubnub_log_value_t)PUBNUB_LOG_VALUE_ARRAY_INIT(NULL);
+    pubnub_log_value_t v;
+    memset(&v, 0, sizeof v);
+    v.type                = PUBNUB_LOG_VALUE_ARRAY;
+    v.data.array_val.head = NULL;
     return v;
 }
 
@@ -652,9 +678,9 @@ typedef struct pubnub_log_entry_net_response {
 
 /* Overload dispatch: select 2-arg or 3-arg variant by argument count. */
 #define PUBNUB_LOG_IMPL_PICK(A1, A2, A3, N, ...) N
-#define PUBNUB_LOG_IMPL_NARG2(...)               PUBNUB_LOG_IMPL_PICK(__VA_ARGS__, 3, 2, 1)
-#define PUBNUB_LOG_IMPL_CAT2(A, B)               A##B
-#define PUBNUB_LOG_IMPL_CAT(A, B)                PUBNUB_LOG_IMPL_CAT2(A, B)
+#define PUBNUB_LOG_IMPL_NARG2(...) PUBNUB_LOG_IMPL_PICK(__VA_ARGS__, 3, 2, 1)
+#define PUBNUB_LOG_IMPL_CAT2(A, B) A##B
+#define PUBNUB_LOG_IMPL_CAT(A, B)  PUBNUB_LOG_IMPL_CAT2(A, B)
 #define PUBNUB_LOG_IMPL_DISPATCH(base, ...) \
     PUBNUB_LOG_IMPL_CAT(base, PUBNUB_LOG_IMPL_NARG2(__VA_ARGS__))(__VA_ARGS__)
 

@@ -204,10 +204,10 @@ pubnub_future_t pubnub_send_file(pubnub_context_t*              ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* file_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->file_name, file_name)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "send_file params", file_head_);
+        pubnub_log_value_t* file_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->file_name, file_name)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "send_file params", file_head);
     }
 #endif
 
@@ -338,6 +338,7 @@ pubnub_future_t pubnub_send_file(pubnub_context_t*              ctx,
 
     entry->on_complete = pn_file_send_on_generate_complete;
     entry->user_data   = state;
+    entry->multi_step  = 1;
 
     return pn_dispatch_or_enqueue(ctx, entry);
 }
@@ -370,9 +371,9 @@ pubnub_future_t pubnub_list_files(pubnub_context_t*               ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* file_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->channel, channel)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "list_files params", file_head_);
+        pubnub_log_value_t* file_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->channel, channel)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "list_files params", file_head);
     }
 #endif
 
@@ -395,6 +396,21 @@ pubnub_future_t pubnub_list_files(pubnub_context_t*               ctx,
     return pn_dispatch_or_enqueue(ctx, prep.entry);
 }
 
+#if PUBNUB_LOG_ENABLED(DEBUG)
+/** @brief Emit the DEBUG-level parameter log for pubnub_delete_file(). */
+static void delete_file_log_params(pubnub_context_t*                ctx,
+                                   const pubnub_delete_file_opts_t* opts)
+{
+    if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
+        pubnub_log_value_t* file_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->file_id, file_id)
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->file_name, file_name)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "delete_file params", file_head);
+    }
+}
+#endif
+
 pubnub_future_t pubnub_delete_file(pubnub_context_t*                ctx,
                                    const pubnub_delete_file_opts_t* opts)
 {
@@ -413,13 +429,7 @@ pubnub_future_t pubnub_delete_file(pubnub_context_t*                ctx,
     }
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
-    if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* file_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->file_id, file_id)
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->file_name, file_name)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "delete_file params", file_head_);
-    }
+    delete_file_log_params(ctx, opts);
 #endif
 
     pn_pipeline_t* pipeline = pn_context_pipeline(ctx);
@@ -503,11 +513,11 @@ pubnub_future_t pubnub_download_file(pubnub_context_t*                  ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* file_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->file_id, file_id)
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->file_name, file_name)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "download_file params", file_head_);
+        pubnub_log_value_t* file_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->file_id, file_id)
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->file_name, file_name)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "download_file params", file_head);
     }
 #endif
 
@@ -582,12 +592,12 @@ pubnub_future_t pubnub_publish_file_message(pubnub_context_t* ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* file_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->file_id, file_id)
-        PUBNUB_LOG_MAP_SET_STRING(file_head_, opts->file_name, file_name)
+        pubnub_log_value_t* file_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->file_id, file_id)
+        PUBNUB_LOG_MAP_SET_STRING(file_head, opts->file_name, file_name)
         PN_LOG_OBJECT(
-            ctx, PUBNUB_LOG_LEVEL_DEBUG, "publish_file_message params", file_head_);
+            ctx, PUBNUB_LOG_LEVEL_DEBUG, "publish_file_message params", file_head);
     }
 #endif
 
@@ -930,6 +940,8 @@ pubnub_download_file_result_t pubnub_download_file_result(pubnub_future_t future
                                              &dl->decrypted,
                                              &dl->decrypted_len,
                                              dl->allocator);
+                /* Dead when PUBNUB_ENABLE_CRYPTO is 0: the toggle pattern keeps line numbers stable. */
+                /* cppcheck-suppress knownConditionTrueFalse */
                 if (PUBNUB_OK == dec_rc && NULL != dl->decrypted) {
                     result.data      = dl->decrypted;
                     result.data_len  = dl->decrypted_len;

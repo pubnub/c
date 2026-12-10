@@ -746,10 +746,10 @@ static int proxy_parse_ntlm_challenge(pn_proxy_connect_session_t* session)
     /* Decode base64 into ntlm_type2_buf. */
     size_t       decoded_len = 0;
     pubnub_res_t res         = pn_base64_decode(hdr,
-                                        b64_len,
-                                        session->ntlm_type2_buf,
-                                        sizeof(session->ntlm_type2_buf),
-                                        &decoded_len);
+                                                b64_len,
+                                                session->ntlm_type2_buf,
+                                                sizeof(session->ntlm_type2_buf),
+                                                &decoded_len);
     if (PUBNUB_OK != res || 0 == decoded_len) {
         return 0;
     }
@@ -799,13 +799,13 @@ static uint16_t proxy_build_ntlm_type3_request(pn_proxy_connect_session_t* sessi
     /* Domain auto-discovered from the Type 2 TargetName security buffer. */
     uint8_t type3_msg[PN_NTLM_MAX_MSG_SIZE];
     size_t  type3_len = pn_ntlm_type3_build(&type2,
-                                           config->username,
-                                           config->password,
-                                           type2.target_name,
-                                           client_challenge,
-                                           timestamp,
-                                           type3_msg,
-                                           sizeof(type3_msg));
+                                            config->username,
+                                            config->password,
+                                            type2.target_name,
+                                            client_challenge,
+                                            timestamp,
+                                            type3_msg,
+                                            sizeof(type3_msg));
     if (0 == type3_len) {
         return 0;
     }

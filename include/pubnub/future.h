@@ -189,8 +189,26 @@ PUBNUB_API void pubnub_future_release(pubnub_future_t future);
  * Returns immediately when the future is already terminal or carries
  * an immediate error (ctx == NULL or status != PUBNUB_IN_PROGRESS).
  *
+ * @warning Never wait on a pending future from a callback that the SDK
+ * delivers (a @c pubnub_async callback, a subscribe listener, a completion
+ * run by @c pubnub_process): the thread that would complete the request is
+ * the one blocked. Chain instead: start the follow-up request from the
+ * callback and register it with @c pubnub_async.
+ * - With a background thread (PUBNUB_CFG_THREAD_SAFETY=1 and the platform's
+ *   @c thread_is_current), a wait on a pending future from that thread returns
+ *   @c PUBNUB_ERR_INVALID_ARGUMENT immediately. A future that is already
+ *   terminal is still answered normally.
+ * - Cooperative builds (PUBNUB_CFG_THREAD_SAFETY=0) have a single pump: a wait
+ *   on a pending future from inside any callback delivered by
+ *   @c pubnub_process (or by another @c pubnub_await) returns
+ *   @c PUBNUB_ERR_INVALID_ARGUMENT as well.
+ * - A threaded build without a background thread, or a platform without
+ *   @c thread_is_current, cannot be detected; the rule still holds.
+ *
  * @param future Future to await.
- * @return Final status code from the completed future.
+ * @return Final status code from the completed future, or
+ *         @c PUBNUB_ERR_INVALID_ARGUMENT for a refused nested wait (the
+ *         future itself is untouched and still pending).
  */
 PUBNUB_API pubnub_res_t pubnub_await(pubnub_future_t future);
 
@@ -203,6 +221,30 @@ PUBNUB_API pubnub_res_t pubnub_await(pubnub_future_t future);
  *
  * Only one callback may be registered per future. Calling pubnub_async
  * on a future that already has a callback registered is undefined.
+ *
+ * The callback runs on the SDK thread: the background thread this call may
+ * start (threaded builds), otherwise the thread that drives
+ * @c pubnub_process. Keep it short, do not block in it (see
+ * @c pubnub_await), and chain follow-up work by issuing the next request and
+ * registering it with @c pubnub_async. If a cooperative tick is running when
+ * the background thread would start (another thread inside @c pubnub_await or
+ * @c pubnub_process, or a callback of that pump), the start is deferred: the
+ * thread is started when the outermost tick returns, so the callback is
+ * delivered by that pump until then and by the background thread after it.
+ *
+ * A multi-step operation such as @c pubnub_send_file keeps advancing its steps
+ * after registration; the callback fires once, after the last step, and
+ * @c pubnub_future_is_ready becomes true only then.
+ *
+ * The callback also fires with @c PUBNUB_ERR_CANCELLED when the request is
+ * cancelled, released while queued, or torn down by @c pubnub_destroy /
+ * @c pubnub_deinit (including requests still in flight). Treat it as a
+ * teardown notification: free user-side resources only, do not use the
+ * context, and do not issue new requests from it. Such a callback may run on
+ * the thread that destroys the context. Once teardown has begun the SDK never
+ * starts a background thread, so a @c pubnub_async registered by any callback
+ * delivered during @c pubnub_destroy / @c pubnub_deinit gets no thread (and the
+ * context is gone right after).
  *
  * @param future    Future to observe.
  * @param callback  Completion handler (must be non-NULL).
@@ -227,6 +269,12 @@ PUBNUB_API pubnub_res_t pubnub_async(pubnub_future_t   future,
  * The slot is NOT released by this call. After the completion callback
  * fires (or after @c pubnub_future_is_ready returns @c true), call
  * @c pubnub_future_release to return the slot to the pool.
+ *
+ * A multi-step operation (such as @c pubnub_send_file) is cancelled at its
+ * next step: a cancel made between two steps, or in the tick that completes a
+ * step, is kept and applies to the step that follows. A cancel that meets the
+ * last step may return @c PUBNUB_OK and still complete with the real result,
+ * because the operation finished before the tick serviced it.
  *
  * In cooperative mode (no background thread), the cancel is serviced on
  * your next @c pubnub_process or @c pubnub_await tick: the transport

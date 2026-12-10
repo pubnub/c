@@ -136,7 +136,8 @@ static void build_here_now_groups_only_uses_4_segments_plus_query(void** state)
     /* Verify channel-group query param was added. */
     int found = 0;
     for (unsigned int i = 0; i < request.query_param_count; i++) {
-        if (0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
+        if (13 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
             assert_memory_equal(request.query_params[i].value.ptr, "g1", 2);
             found = 1;
         }
@@ -164,7 +165,8 @@ static void build_here_now_adds_disable_uuids_query(void** state)
 
     int found = 0;
     for (unsigned int i = 0; i < request.query_param_count; i++) {
-        if (0 == memcmp(request.query_params[i].key.ptr, "disable_uuids", 13)) {
+        if (13 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "disable_uuids", 13)) {
             assert_memory_equal(request.query_params[i].value.ptr, "1", 1);
             found = 1;
         }

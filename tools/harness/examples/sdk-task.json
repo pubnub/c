@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "kind": "sdk",
+  "baseline": "HEAD",
+  "profiles": ["phase"],
+  "requirements": [
+    {"id": "R1", "outcome": "Replace with the ticket's observable behavior and regression test expectation", "evidence_required": ["native-curl-unit-tests", "native-socket-unit-tests"], "tests": ["test_core_client_units"], "verification": "tested"}
+  ],
+  "decisions": {},
+  "unresolved": ["Replace the example requirement and add task-specific checks/profiles before planning"],
+  "review_scopes": ["sdk-contract", "embedded-compatibility"]
+}

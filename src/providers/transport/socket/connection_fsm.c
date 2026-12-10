@@ -458,23 +458,22 @@ static int conn_try_connect(pn_socket_connection_t* conn,
 }
 
 /**
- * @brief Extract the hostname without the port suffix.
+ * @brief Locate the hostname part of a host string (no port suffix).
  *
- * Copies at most PUBNUB_CFG_MAX_HOSTNAME_LEN-1 characters of the host
- * portion (excluding any ":port" or "[...]:port" suffix) into dst.
+ * "[...]" literals keep their brackets and end at the first ']'; anything
+ * else ends at the LAST ':' (so "host:port" yields "host"). This is the
+ * single definition of "the name that gets resolved": both
+ * conn_extract_hostname and the redirect host screen use it, so the
+ * screened text and the resolved text cannot diverge.
+ *
+ * @param host NUL-terminated host string (non-NULL).
+ * @return Length of the hostname prefix of @p host.
  */
-static void conn_extract_hostname(const char* host, char* dst, size_t dst_size)
+static size_t conn_hostname_span(const char* host)
 {
-    if (NULL == host || 0 == dst_size) {
-        if (dst_size > 0) {
-            dst[0] = '\0';
-        }
-        return;
-    }
-
     size_t len = strlen(host);
     if ('[' == host[0]) {
-        /* IPv6 literal — copy up to and including ']'. */
+        /* IPv6 literal -- up to and including ']'. */
         const char* bracket = strchr(host, ']');
         if (NULL != bracket) {
             len = (size_t)(bracket - host + 1);
@@ -485,7 +484,27 @@ static void conn_extract_hostname(const char* host, char* dst, size_t dst_size)
             len = (size_t)(colon - host);
         }
     }
+    return len;
+}
 
+/**
+ * @brief Extract the hostname without the port suffix.
+ *
+ * Copies at most PUBNUB_CFG_MAX_HOSTNAME_LEN-1 characters of the host
+ * portion (excluding any ":port" or "[...]:port" suffix) into dst.
+ */
+static void conn_extract_hostname(const char* host, char* dst, size_t dst_size)
+{
+    size_t len;
+
+    if (NULL == host || 0 == dst_size) {
+        if (dst_size > 0) {
+            dst[0] = '\0';
+        }
+        return;
+    }
+
+    len = conn_hostname_span(host);
     if (len >= dst_size) {
         len = dst_size - 1;
     }
@@ -515,6 +534,375 @@ static int pn_ascii_casecmp(const char* a, const char* b, size_t n)
         }
     }
     return 0;
+}
+
+/**
+ * @brief Sensitivity class of a literal host, ordered least to most sensitive.
+ *
+ * The numeric order is used by the redirect policy for the LINK_LOCAL and
+ * LOOPBACK classes: such a target is refused unless the host the request is
+ * currently talking to is of the same or a more sensitive class. PRIVATE
+ * targets are never refused (see pn_redirect_host_allowed).
+ */
+typedef enum {
+    /** DNS name or public literal address. */
+    PN_HOST_CLASS_PUBLIC = 0,
+    /** 10/8, 172.16/12, 192.168/16, fc00::/7. */
+    PN_HOST_CLASS_PRIVATE = 1,
+    /** 169.254/16 (cloud metadata), fe80::/10. */
+    PN_HOST_CLASS_LINK_LOCAL = 2,
+    /** 127/8, ::1, localhost, 0.0.0.0, ::. */
+    PN_HOST_CLASS_LOOPBACK = 3,
+    /** Malformed or non-canonical literal. */
+    PN_HOST_CLASS_INVALID = 4
+} pn_host_class_t;
+
+/** @brief Classify a canonical IPv4 address. */
+static pn_host_class_t pn_classify_ipv4(const uint8_t a[4])
+{
+    if (0 == a[0] || 127 == a[0]) {
+        /* 0.0.0.0/8 reaches the local host on Linux; treat as unspecified. */
+        return PN_HOST_CLASS_LOOPBACK;
+    }
+    if (169 == a[0] && 254 == a[1]) {
+        return PN_HOST_CLASS_LINK_LOCAL;
+    }
+    if (10 == a[0] || (172 == a[0] && a[1] >= 16 && a[1] <= 31)
+        || (192 == a[0] && 168 == a[1])) {
+        return PN_HOST_CLASS_PRIVATE;
+    }
+    return PN_HOST_CLASS_PUBLIC;
+}
+
+/**
+ * @brief Parse a canonical dotted-decimal IPv4 quad.
+ *
+ * Exactly four octets, 1-3 digits each, value <= 255, no leading zeros
+ * (a leading zero is octal to inet_aton), nothing else.
+ *
+ * @return 1 and fills @p out on success, 0 otherwise.
+ */
+static int pn_parse_canonical_ipv4(const char* s, size_t len, uint8_t out[4])
+{
+    size_t i = 0;
+    int    octet;
+
+    for (octet = 0; octet < 4; ++octet) {
+        unsigned val    = 0;
+        size_t   digits = 0;
+
+        if (octet > 0) {
+            if (i >= len || '.' != s[i]) {
+                return 0;
+            }
+            ++i;
+        }
+        while (i < len && s[i] >= '0' && s[i] <= '9') {
+            if (1 == digits && 0 == val) {
+                return 0; /* leading zero */
+            }
+            val = val * 10 + (unsigned)(s[i] - '0');
+            if (++digits > 3 || val > 255) {
+                return 0;
+            }
+            ++i;
+        }
+        if (0 == digits) {
+            return 0;
+        }
+        out[octet] = (uint8_t)val;
+    }
+    return i == len;
+}
+
+static int pn_hex_value(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+/**
+ * @brief Parse an IPv6 literal (no brackets, no zone id) into 16 bytes.
+ *
+ * Accepts every textual form inet_pton accepts: full, "::" compressed
+ * (at most once, standing for at least one group), mixed case, and a
+ * trailing dotted-quad. Anything else (zone ids, stray characters,
+ * ":::", a lone leading/trailing colon, groups over 4 digits) fails.
+ *
+ * @return 1 and fills @p out on success, 0 otherwise.
+ */
+static int pn_parse_ipv6_literal(const char* s, size_t len, uint8_t out[16])
+{
+    size_t i   = 0;
+    int    pos = 0;
+    int    gap = -1;
+
+    memset(out, 0, 16);
+    if (0 == len) {
+        return 0;
+    }
+    if (':' == s[0]) {
+        if (len < 2 || ':' != s[1]) {
+            return 0;
+        }
+        gap = 0;
+        i   = 2;
+    }
+
+    while (i < len) {
+        size_t   start  = i;
+        unsigned val    = 0;
+        size_t   digits = 0;
+        size_t   j;
+        int      has_dot = 0;
+        int      has_col = 0;
+
+        for (j = start; j < len; ++j) {
+            if ('.' == s[j]) {
+                has_dot = 1;
+            } else if (':' == s[j]) {
+                has_col = 1;
+                break;
+            }
+        }
+        if (has_dot && !has_col) {
+            /* Embedded IPv4 must be the final 32 bits. */
+            if (pos > 12
+                || !pn_parse_canonical_ipv4(s + start, len - start, out + pos)) {
+                return 0;
+            }
+            pos += 4;
+            break;
+        }
+
+        while (i < len && pn_hex_value(s[i]) >= 0) {
+            val = val * 16 + (unsigned)pn_hex_value(s[i]);
+            if (++digits > 4) {
+                return 0;
+            }
+            ++i;
+        }
+        if (0 == digits || pos > 14) {
+            return 0;
+        }
+        out[pos++] = (uint8_t)(val >> 8);
+        out[pos++] = (uint8_t)(val & 0xff);
+
+        if (i == len) {
+            break;
+        }
+        if (':' != s[i]) {
+            return 0;
+        }
+        ++i;
+        if (i == len) {
+            return 0; /* single trailing colon */
+        }
+        if (':' == s[i]) {
+            if (gap >= 0) {
+                return 0; /* second "::" */
+            }
+            gap = pos;
+            ++i;
+        }
+    }
+
+    if (gap < 0) {
+        return 16 == pos;
+    }
+    if (pos >= 16) {
+        return 0;
+    }
+    memmove(out + 16 - (pos - gap), out + gap, (size_t)(pos - gap));
+    memset(out + gap, 0, (size_t)(16 - pos));
+    return 1;
+}
+
+/** @brief Classify a parsed IPv6 address; IPv4-embedding forms use the IPv4 rules. */
+static pn_host_class_t pn_classify_ipv6(const uint8_t a[16])
+{
+    static const uint8_t zeros[12] = {0};
+    int                  zero_pfx  = (0 == memcmp(a, zeros, 10));
+
+    if (zero_pfx && 0 == a[10] && 0 == a[11] && 0 == memcmp(a + 12, zeros, 3)
+        && (0 == a[15] || 1 == a[15])) {
+        return PN_HOST_CLASS_LOOPBACK; /* :: and ::1 */
+    }
+    if (zero_pfx && 0xff == a[10] && 0xff == a[11]) {
+        return pn_classify_ipv4(a + 12); /* ::ffff:a.b.c.d */
+    }
+    if (zero_pfx && 0 == a[10] && 0 == a[11]) {
+        return pn_classify_ipv4(a + 12); /* deprecated ::a.b.c.d */
+    }
+    if (0x00 == a[0] && 0x64 == a[1] && 0xff == a[2] && 0x9b == a[3]
+        && 0 == memcmp(a + 4, zeros, 8)) {
+        return pn_classify_ipv4(a + 12); /* NAT64 64:ff9b::/96 */
+    }
+    if (0xfe == a[0] && 0x80 == (a[1] & 0xc0)) {
+        return PN_HOST_CLASS_LINK_LOCAL;
+    }
+    if (0xfc == (a[0] & 0xfe) || (0xfe == a[0] && 0xc0 == (a[1] & 0xc0))) {
+        return PN_HOST_CLASS_PRIVATE; /* fc00::/7 and deprecated fec0::/10 */
+    }
+    return PN_HOST_CLASS_PUBLIC;
+}
+
+/**
+ * @brief True when every dot-separated label starts with a digit and holds
+ *        only digits, hex digits and x/X (one trailing dot tolerated).
+ *
+ * Such a host is something inet_aton-style resolvers read as a number
+ * ("2130706433", "0x7f.1", "0177.0.0.1", "127.1"). Requiring a leading
+ * digit in every label keeps real names like "7.de" out of this class.
+ */
+static int pn_host_looks_numeric(const char* s, size_t len)
+{
+    size_t i = 0;
+
+    if (0 == len) {
+        return 0;
+    }
+    while (i < len) {
+        if (s[i] < '0' || s[i] > '9') {
+            return 0;
+        }
+        while (i < len && '.' != s[i]) {
+            if (pn_hex_value(s[i]) < 0 && 'x' != s[i] && 'X' != s[i]) {
+                return 0;
+            }
+            ++i;
+        }
+        if (i < len) {
+            ++i; /* skip '.'; a trailing dot ends the loop */
+        }
+    }
+    return 1;
+}
+
+/**
+ * @brief Classify the hostname span of a host string.
+ *
+ * Only literal addresses and the names "localhost", "*.localhost",
+ * "ip6-localhost" and "ip6-loopback" are classified; any other name is
+ * PN_HOST_CLASS_PUBLIC because a DNS lookup result cannot be known here.
+ * Malformed bracket forms, unbracketed text that contains a colon but is not
+ * an IPv6 literal, '@'/'%', empty hosts and non-canonical numeric forms are
+ * PN_HOST_CLASS_INVALID.
+ *
+ * Spans of PUBNUB_CFG_MAX_HOSTNAME_LEN bytes or more are PN_HOST_CLASS_INVALID:
+ * conn_extract_hostname truncates the name to PUBNUB_CFG_MAX_HOSTNAME_LEN-1
+ * bytes before it is resolved, so a longer span would be screened as one text
+ * and resolved as a different (truncated) one. The screened text must equal
+ * the resolved text.
+ *
+ * @param s   Hostname span as produced by conn_hostname_span.
+ * @param len Span length.
+ */
+static pn_host_class_t pn_classify_host(const char* s, size_t len)
+{
+    uint8_t addr[16];
+    size_t  i;
+    size_t  name_len = len;
+
+    if (0 == len || len >= (size_t)PUBNUB_CFG_MAX_HOSTNAME_LEN) {
+        return PN_HOST_CLASS_INVALID;
+    }
+    if ('[' == s[0]) {
+        if (len < 3 || ']' != s[len - 1]
+            || !pn_parse_ipv6_literal(s + 1, len - 2, addr)) {
+            return PN_HOST_CLASS_INVALID;
+        }
+        return pn_classify_ipv6(addr);
+    }
+    for (i = 0; i < len; ++i) {
+        if ('@' == s[i] || '%' == s[i]) {
+            return PN_HOST_CLASS_INVALID;
+        }
+        if (':' == s[i]) {
+            /* conn_hostname_span cuts at the last colon, so "::1:80" leaves
+             * "::1", which a resolver still reads as an IPv6 literal. */
+            if (!pn_parse_ipv6_literal(s, len, addr)) {
+                return PN_HOST_CLASS_INVALID;
+            }
+            return pn_classify_ipv6(addr);
+        }
+    }
+
+    if (pn_parse_canonical_ipv4(s, len, addr)) {
+        return pn_classify_ipv4(addr);
+    }
+    if (pn_host_looks_numeric(s, len)) {
+        return PN_HOST_CLASS_INVALID;
+    }
+
+    if (len > 1 && '.' == s[len - 1]) {
+        --name_len; /* "localhost." is the fully qualified loopback name */
+    }
+    if ((9 == name_len && 0 == pn_ascii_casecmp(s, "localhost", 9))
+        || (13 == name_len && 0 == pn_ascii_casecmp(s, "ip6-localhost", 13))
+        || (12 == name_len && 0 == pn_ascii_casecmp(s, "ip6-loopback", 12))
+        || (name_len > 10
+            && 0 == pn_ascii_casecmp(s + name_len - 10, ".localhost", 10))) {
+        return PN_HOST_CLASS_LOOPBACK;
+    }
+    return PN_HOST_CLASS_PUBLIC;
+}
+
+/**
+ * @brief Decide whether a redirect may move from @p origin_host to @p target_host.
+ *
+ * Rule: the target is refused when it is malformed/non-canonical. A PRIVATE
+ * target (10/8, 172.16/12, 192.168/16, fc00::/7, fec0::/10) is always allowed:
+ * on-prem setups legitimately keep file storage behind literal private
+ * addresses, so only loopback and link-local (cloud metadata) pivots are
+ * blocked. A LINK_LOCAL or LOOPBACK target is allowed only when its class is
+ * not more sensitive than the class of the host the request is being served
+ * from (PUBLIC < PRIVATE < LINK_LOCAL < LOOPBACK): public/DNS and private
+ * origins cannot reach either; a link-local origin may reach link-local; a
+ * loopback origin (local development) may go anywhere well-formed. An origin
+ * that is itself malformed counts as PUBLIC (strictest). Because
+ * @p origin_host is the effective host of the current hop, a chain cannot
+ * escalate step by step.
+ *
+ * Hosts of PUBNUB_CFG_MAX_HOSTNAME_LEN bytes or more (excluding port) are
+ * refused, matching the truncation applied before resolution.
+ *
+ * Limit: only literals and the localhost names are screened. A DNS name
+ * resolving to a loopback or link-local address cannot be seen here, and an
+ * origin reached through such a name counts as PUBLIC. Also not screened: 100.64/10, multicast, and
+ * IPv6 transition prefixes other than ::ffff:0:0/96, ::/96 and 64:ff9b::/96.
+ *
+ * @param origin_host Host string of the current hop (may carry a port).
+ * @param target_host Host string parsed from Location (may carry a port).
+ * @return 1 when allowed, 0 when refused.
+ */
+static int pn_redirect_host_allowed(const char* origin_host, const char* target_host)
+{
+    pn_host_class_t target;
+    pn_host_class_t origin = PN_HOST_CLASS_PUBLIC;
+
+    target = pn_classify_host(target_host, conn_hostname_span(target_host));
+    if (PN_HOST_CLASS_INVALID == target) {
+        return 0;
+    }
+    if (NULL != origin_host) {
+        origin = pn_classify_host(origin_host, conn_hostname_span(origin_host));
+        if (PN_HOST_CLASS_INVALID == origin) {
+            origin = PN_HOST_CLASS_PUBLIC;
+        }
+    }
+    if (target < PN_HOST_CLASS_LINK_LOCAL) {
+        return 1; /* PUBLIC and PRIVATE targets are never refused. */
+    }
+    return target <= origin;
 }
 #endif /* PUBNUB_CFG_SOCKET_MAX_REDIRECTS > 0 */
 
@@ -574,19 +962,44 @@ static uint16_t conn_effective_port(const pn_socket_connection_t* conn)
  * Extracts an explicit port from the authority component when present;
  * zero means the URL had no port (use scheme default).
  *
- * @param url       NUL-terminated absolute URL.
- * @param allocator Allocator for the output strings.
- * @param out_host  Receives heap-allocated host string.
+ * The parsed host is screened before it is returned (see
+ * pn_redirect_host_allowed): a literal loopback, link-local (cloud metadata)
+ * or unspecified address, or "localhost" / "*.localhost", is refused when the
+ * current host is less sensitive, and any non-canonical numeric host
+ * ("2130706433", "0x7f.1", "0177.0.0.1", "127.1") or malformed bracket
+ * literal is refused outright. Private (RFC 1918 / fc00::/7) literals are
+ * allowed so on-prem deployments keep working. Only literals and "localhost"
+ * are screened: a DNS name that resolves to an internal address cannot be
+ * detected here.
+ * A refused host (screening or header-unsafe byte) is freed and nothing is
+ * returned; the result is PUBNUB_ERR_INVALID_ARGUMENT and *out_refused is set
+ * to 1. The caller must treat that as a security refusal and fail the
+ * request. Every other parse failure (no "://", unsupported scheme, ...)
+ * returns an error with *out_refused == 0 and the caller hands the 3xx back.
+ *
+ * @param url         NUL-terminated absolute URL.
+ * @param origin_host Host string the request is currently being sent to
+ *                    (the effective host of the connection); used to decide
+ *                    whether a loopback or link-local target is a legitimate
+ *                    move.
+ * @param allocator   Allocator for the output strings.
+ * @param out_host    Receives heap-allocated host string.
  * @param out_path  Receives heap-allocated path+query string.
  * @param out_secure Receives 1 for https, 0 for http.
+ * @param out_port   Receives the explicit port, or 0 when absent.
+ * @param out_refused Receives 1 when the URL was refused for security reasons
+ *                    (header-unsafe host or failed host screening), else 0.
  * @return PUBNUB_OK on success, error code on failure.
  */
-static pubnub_res_t pn_parse_redirect_url(const char* url,
-                                          pubnub_allocator_provider_t* allocator,
-                                          char**    out_host,
-                                          char**    out_path,
-                                          uint8_t*  out_secure,
-                                          uint16_t* out_port)
+PUBNUB_NOINLINE static pubnub_res_t
+pn_parse_redirect_url(const char*                  url,
+                      const char*                  origin_host,
+                      pubnub_allocator_provider_t* allocator,
+                      char**                       out_host,
+                      char**                       out_path,
+                      uint8_t*                     out_secure,
+                      uint16_t*                    out_port,
+                      uint8_t*                     out_refused)
 {
     const char* scheme_end;
     const char* host_start;
@@ -597,9 +1010,10 @@ static pubnub_res_t pn_parse_redirect_url(const char* url,
     size_t      host_len;
 
     if (NULL == url || NULL == allocator || NULL == out_host || NULL == out_path
-        || NULL == out_secure || NULL == out_port) {
+        || NULL == out_secure || NULL == out_port || NULL == out_refused) {
         return PUBNUB_ERR_INVALID_ARGUMENT;
     }
+    *out_refused = 0;
 
     *out_host   = NULL;
     *out_path   = NULL;
@@ -673,7 +1087,17 @@ static pubnub_res_t pn_parse_redirect_url(const char* url,
      * which would inject extra lines into the outbound Host: header. */
     if (pn_str_has_header_unsafe_byte(*out_host)) {
         pn_strfree(*out_host, allocator);
-        *out_host = NULL;
+        *out_host    = NULL;
+        *out_refused = 1;
+        return PUBNUB_ERR_INVALID_ARGUMENT;
+    }
+
+    /* Do not let a server-controlled Location steer the request at a
+     * loopback or link-local/metadata address. */
+    if (!pn_redirect_host_allowed(origin_host, *out_host)) {
+        pn_strfree(*out_host, allocator);
+        *out_host    = NULL;
+        *out_refused = 1;
         return PUBNUB_ERR_INVALID_ARGUMENT;
     }
 
@@ -1979,92 +2403,57 @@ static pn_conn_state_t tick_receiving_response(pn_socket_connection_t* conn,
 
 #if PUBNUB_CFG_SOCKET_MAX_REDIRECTS > 0
 /**
- * @brief Handle a 3xx response — parse Location, update redirect state, restart FSM.
+ * @brief Fail the request after a redirect was refused for security reasons.
  *
- * @return 1 if a redirect was started (conn->state already set); 0 to fall through.
+ * Frees the redirect state, closes the connection and completes the response
+ * with PUBNUB_HTTP_ERROR / PUBNUB_ERR_TRANSPORT. The caller frees any
+ * not-yet-adopted new_host / new_path first.
  */
-static int tick_complete_handle_redirect(pn_socket_connection_t* conn,
-                                         pn_socket_transport_t*  transport)
+static void conn_fail_refused_redirect(pn_socket_connection_t* conn,
+                                       pn_socket_transport_t*  transport)
 {
-    unsigned int         hdr_i;
-    pubnub_string_view_t location_val = {NULL, 0};
-    char*                url;
-    char*                new_host;
-    char*                new_path;
-    uint8_t              new_secure;
-    uint16_t             new_port;
-    pubnub_res_t         prc;
-
-    if (conn->redirect_count >= PUBNUB_CFG_SOCKET_MAX_REDIRECTS) {
-        PUBNUB_LOG(
-            transport->logger,
-            PUBNUB_LOG_LEVEL_ERROR,
-            "conn[%d] tick_complete_handle_redirect: redirect limit reached "
-            "for host: %s (redirect_count=%u, max=%u)",
-            (int)(conn - transport->connections),
-            conn_effective_host(conn),
-            (unsigned)conn->redirect_count,
-            (unsigned)PUBNUB_CFG_SOCKET_MAX_REDIRECTS);
-        conn_free_redirect(conn, transport);
-        conn_close_all(conn, transport);
-        if (NULL != conn->response) {
-            conn->response->completion      = PUBNUB_HTTP_ERROR;
-            conn->response->transport_error = PUBNUB_ERR_TRANSPORT;
-        }
-        conn->state = PN_CONN_FAILED;
-        return 1;
+    conn_free_redirect(conn, transport);
+    conn_close_all(conn, transport);
+    if (NULL != conn->response) {
+        conn->response->completion      = PUBNUB_HTTP_ERROR;
+        conn->response->transport_error = PUBNUB_ERR_TRANSPORT;
     }
+    conn->state = PN_CONN_FAILED;
+}
 
-    for (hdr_i = 0; hdr_i < conn->response->header_count; hdr_i++) {
-        if (8 == conn->response->headers[hdr_i].key.len
-            && 0
-                   == pn_ascii_casecmp(
-                       conn->response->headers[hdr_i].key.ptr, "location", 8)) {
-            location_val = conn->response->headers[hdr_i].value;
+/**
+ * @brief Find the Location header value in a response.
+ *
+ * @return Header value view (@b borrowed), or {NULL, 0} when absent.
+ */
+static pubnub_string_view_t conn_find_location_header(const pubnub_http_response_t* response)
+{
+    pubnub_string_view_t location_val = {NULL, 0};
+    unsigned int         hdr_i;
+
+    for (hdr_i = 0; hdr_i < response->header_count; hdr_i++) {
+        if (8 == response->headers[hdr_i].key.len
+            && 0 == pn_ascii_casecmp(response->headers[hdr_i].key.ptr, "location", 8)) {
+            location_val = response->headers[hdr_i].value;
             break;
         }
     }
+    return location_val;
+}
 
-    if (NULL == location_val.ptr || 0 == location_val.len) {
-        return 0;
-    }
-
-    url = pn_strndup(location_val.ptr, location_val.len, transport->allocator);
-    if (NULL == url) {
-        return 0;
-    }
-
-    new_host   = NULL;
-    new_path   = NULL;
-    new_secure = 0;
-    new_port   = 0;
-    prc        = pn_parse_redirect_url(
-        url, transport->allocator, &new_host, &new_path, &new_secure, &new_port);
-    pn_strfree(url, transport->allocator);
-
-    if (PUBNUB_OK != prc) {
-        return 0;
-    }
-
-    /* Refuse an https->http downgrade. A redirect that drops TLS would
-     * silently expose the request (auth token, payload) in plaintext, so a
-     * secure origin must never be talked out of TLS by a Location header. */
-    if (conn_effective_secure(conn) && 0 == new_secure) {
-        PUBNUB_LOG_TEXT(transport->logger,
-                        PUBNUB_LOG_LEVEL_ERROR,
-                        "rejecting redirect: https->http downgrade blocked");
-        pn_strfree(new_host, transport->allocator);
-        pn_strfree(new_path, transport->allocator);
-        conn_free_redirect(conn, transport);
-        conn_close_all(conn, transport);
-        if (NULL != conn->response) {
-            conn->response->completion      = PUBNUB_HTTP_ERROR;
-            conn->response->transport_error = PUBNUB_ERR_TRANSPORT;
-        }
-        conn->state = PN_CONN_FAILED;
-        return 1;
-    }
-
+/**
+ * @brief Adopt a validated redirect target and reset the connection for restart.
+ *
+ * Takes ownership of @p new_host and @p new_path (replacing any previous
+ * redirect strings), closes the current socket and re-arms the response.
+ */
+static void conn_adopt_redirect(pn_socket_connection_t* conn,
+                                pn_socket_transport_t*  transport,
+                                char*                   new_host,
+                                char*                   new_path,
+                                uint8_t                 new_secure,
+                                uint16_t                new_port)
+{
     if (NULL != conn->redirect_host) {
         pn_strfree(conn->redirect_host, transport->allocator);
     }
@@ -2086,6 +2475,92 @@ static int tick_complete_handle_redirect(pn_socket_connection_t* conn,
     conn->response->header_count = 0;
     conn->state                  = PN_CONN_IDLE;
     conn->requests_on_connection = 0;
+}
+
+/**
+ * @brief Handle a 3xx response — parse Location, update redirect state, restart FSM.
+ *
+ * @return 1 if a redirect was started (conn->state already set); 0 to fall through.
+ */
+static int tick_complete_handle_redirect(pn_socket_connection_t* conn,
+                                         pn_socket_transport_t*  transport)
+{
+    pubnub_string_view_t location_val;
+    char*                url;
+    char*                new_host;
+    char*                new_path;
+    uint8_t              new_secure;
+    uint16_t             new_port;
+    uint8_t              refused;
+    pubnub_res_t         prc;
+
+    if (conn->redirect_count >= PUBNUB_CFG_SOCKET_MAX_REDIRECTS) {
+        PUBNUB_LOG(
+            transport->logger,
+            PUBNUB_LOG_LEVEL_ERROR,
+            "conn[%d] tick_complete_handle_redirect: redirect limit reached "
+            "for host: %s (redirect_count=%u, max=%u)",
+            (int)(conn - transport->connections),
+            conn_effective_host(conn),
+            (unsigned)conn->redirect_count,
+            (unsigned)PUBNUB_CFG_SOCKET_MAX_REDIRECTS);
+        conn_fail_refused_redirect(conn, transport);
+        return 1;
+    }
+
+    location_val = conn_find_location_header(conn->response);
+    if (NULL == location_val.ptr || 0 == location_val.len) {
+        return 0;
+    }
+
+    url = pn_strndup(location_val.ptr, location_val.len, transport->allocator);
+    if (NULL == url) {
+        return 0;
+    }
+
+    new_host   = NULL;
+    new_path   = NULL;
+    new_secure = 0;
+    new_port   = 0;
+    refused    = 0;
+    prc        = pn_parse_redirect_url(url,
+                                       conn_effective_host(conn),
+                                       transport->allocator,
+                                       &new_host,
+                                       &new_path,
+                                       &new_secure,
+                                       &new_port,
+                                       &refused);
+    pn_strfree(url, transport->allocator);
+
+    if (PUBNUB_OK != prc) {
+        if (!refused) {
+            return 0;
+        }
+        /* Security refusal (header-unsafe or internal/non-canonical host):
+         * fail the request instead of returning the 3xx. The parser already
+         * freed the host and produced no path. */
+        PUBNUB_LOG_TEXT(transport->logger,
+                        PUBNUB_LOG_LEVEL_ERROR,
+                        "rejecting redirect: target host refused");
+        conn_fail_refused_redirect(conn, transport);
+        return 1;
+    }
+
+    /* Refuse an https->http downgrade. A redirect that drops TLS would
+     * silently expose the request (auth token, payload) in plaintext, so a
+     * secure origin must never be talked out of TLS by a Location header. */
+    if (conn_effective_secure(conn) && 0 == new_secure) {
+        PUBNUB_LOG_TEXT(transport->logger,
+                        PUBNUB_LOG_LEVEL_ERROR,
+                        "rejecting redirect: https->http downgrade blocked");
+        pn_strfree(new_host, transport->allocator);
+        pn_strfree(new_path, transport->allocator);
+        conn_fail_refused_redirect(conn, transport);
+        return 1;
+    }
+
+    conn_adopt_redirect(conn, transport, new_host, new_path, new_secure, new_port);
 
     if (0 != pn_connection_start(conn, conn->request, conn->response, transport)) {
         conn_fail(conn, transport, PUBNUB_ERR_TRANSPORT);

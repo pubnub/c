@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-approve:1",
+  "title": "Harness task approval record",
+  "type": "object",
+  "properties": {
+    "stage": {
+      "enum": ["intent", "spec", "plan"],
+      "description": "The approval stage that was recorded in task.json."
+    },
+    "path": {
+      "type": "string",
+      "description": "Path of the approved Markdown file relative to the drafts root, for example ID/spec.md; editing it afterwards makes the approval stale and the plan must be approved again."
+    },
+    "digest": {
+      "type": "string",
+      "description": "Git blob digest (hash-object --no-filters) of the approved file bytes, recomputed by every assessment."
+    },
+    "prerequisites": {
+      "type": "array",
+      "description": "Digests of the earlier approved stages in order; changing an earlier approval makes this record stale.",
+      "items": {
+        "type": "string",
+        "description": "One earlier stage digest."
+      }
+    },
+    "decision_recorded": {
+      "const": true,
+      "description": "True when the approver reference and decision text were written to task.json; absent results mean the command failed and wrote nothing."
+    }
+  },
+  "required": ["stage", "path", "digest", "prerequisites", "decision_recorded"],
+  "additionalProperties": true,
+  "description": "Result of task-approve: the approval record that was written to task.json for one stage."
+}

@@ -1,0 +1,153 @@
+name: Harness contracts
+
+# Harness CLI self-check. Not a merge gate and not a notifier: the CLI is dev tooling, so its
+# failures must not block PRs. Run manually after harness changes. Native language fixtures are an
+# additional manual opt-in.
+on:
+  workflow_dispatch:
+    inputs:
+      run_native_adapters:
+        description: Run native language fixtures, including the macOS XCTest job
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    if: ${{ !github.event.pull_request.draft }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check shared extraction layout and launcher mode
+        shell: bash
+        run: bash tools/check-harness-layout.sh
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          components: rustfmt, clippy
+      - name: Cache cargo registry and build output
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/harness/target
+            tools/harness-cli/target
+          key: harness-${{ runner.os }}-${{ hashFiles('tools/harness/Cargo.lock', 'tools/harness-cli/Cargo.lock') }}
+          restore-keys: harness-${{ runner.os }}-
+      - name: Install libclang for required Linux AST contract
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libclang-dev
+          echo 'HARNESS_REQUIRE_LIBCLANG=1' >> "$GITHUB_ENV"
+      - run: cargo fmt --all --manifest-path tools/harness-cli/Cargo.toml --check
+      - run: cargo fmt --all --manifest-path tools/harness/Cargo.toml --check
+      - run: cargo clippy --locked --workspace --manifest-path tools/harness-cli/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path tools/harness/Cargo.toml --all-targets -- -D warnings
+      - name: Build independent runner and repository checks
+        shell: bash
+        run: bash tools/harness.sh bootstrap
+      - run: cargo test --locked --release --workspace --manifest-path tools/harness-cli/Cargo.toml -- --test-threads=1
+      - name: Run repository integration contracts against the shared runner
+        shell: bash
+        run: cargo test --locked --release --manifest-path tools/harness/Cargo.toml -- --test-threads=1
+
+  portable-no-clang:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Build and test portable packages without installing libclang
+        shell: bash
+        run: |
+          cp -R tools/harness-cli "$RUNNER_TEMP/harness-cli-export"
+          cargo test --locked --release --workspace --manifest-path "$RUNNER_TEMP/harness-cli-export/Cargo.toml"
+
+  portable-native:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_native_adapters }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          components: rustfmt, clippy
+      - name: Install fixture Python tools
+        run: python3 -m pip install pytest==9.2.0 ruff==0.17.4 mypy==2.4.1
+      - name: Build portable CLI only
+        run: cargo build --locked --manifest-path tools/harness-cli/Cargo.toml -p harness-cli
+      - name: Run native C, Rust and Python fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$PWD/tools/harness-cli/target/debug/harness"
+          for language in c rust python; do
+            fixture="$(mktemp -d)"
+            cp -R "tools/harness-cli/fixtures/portable/$language/." "$fixture/"
+            printf '.harness/\nbuild/\ntarget/\n__pycache__/\n.pytest_cache/\n.mypy_cache/\n.ruff_cache/\n' > "$fixture/.gitignore"
+            git -C "$fixture" init -q
+            git -C "$fixture" add .
+            git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
+            "$bin" --root "$fixture" --config harness.json verify --profile phase
+          done
+
+  portable-xctest:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_native_adapters }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Build portable CLI only
+        run: cargo build --locked --manifest-path tools/harness-cli/Cargo.toml -p harness-cli
+      - name: Run native XCTest fixture with selected Xcode
+        shell: bash
+        run: |
+          fixture="$RUNNER_TEMP/portable-objective-c"
+          mkdir -p "$fixture"
+          cp -R tools/harness-cli/fixtures/portable/objective-c/. "$fixture/"
+          printf '.harness/\nbuild/\n' > "$fixture/.gitignore"
+          git -C "$fixture" init -q
+          git -C "$fixture" add .
+          git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
+          tools/harness-cli/target/debug/harness --root "$fixture" --config harness.json verify --profile phase
+      - name: Preserve XCTest and harness records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-xctest
+          path: ${{ runner.temp }}/portable-objective-c/.harness/runs
+
+  portable-ruby:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_native_adapters }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - name: Install native Ruby fixture dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ruby-full ruby-bundler
+          cd tools/harness-cli/fixtures/portable/ruby
+          bundle config set --local path vendor/bundle
+          bundle install
+      - name: Build portable CLI only
+        run: cargo build --locked --manifest-path tools/harness-cli/Cargo.toml -p harness-cli
+      - name: Exercise native RSpec and Minitest
+        run: |
+          bin="$PWD/tools/harness-cli/target/debug/harness"
+          fixture="$(mktemp -d)"
+          cp -R tools/harness-cli/fixtures/portable/ruby/. "$fixture/"
+          printf '.harness/\nvendor/\n.bundle/\n' > "$fixture/.gitignore"
+          git -C "$fixture" init -q
+          git -C "$fixture" add .
+          git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
+          "$bin" --root "$fixture" --config harness.json verify --profile phase
+          "$bin" --root "$fixture" --config harness.json verify --profile minitest

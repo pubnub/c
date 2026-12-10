@@ -49,12 +49,12 @@ static void test_tinfl_gzip_hello(void** state)
     uint8_t out[64] = {0};
     size_t  out_len = 0;
     int     rc      = pn_inflate_gzip(FIXTURE_GZIP_HELLO,
-                             FIXTURE_GZIP_HELLO_len,
-                             out,
-                             sizeof(out),
-                             &out_len,
-                             &g_alloc,
-                             NULL);
+                                      FIXTURE_GZIP_HELLO_len,
+                                      out,
+                                      sizeof(out),
+                                      &out_len,
+                                      &g_alloc,
+                                      NULL);
     assert_int_equal(rc, 0);
     assert_int_equal((int)out_len, 13);
     assert_memory_equal(out, "Hello, World!", 13);
@@ -67,12 +67,12 @@ static void test_tinfl_deflate_hello(void** state)
     uint8_t out[64] = {0};
     size_t  out_len = 0;
     int     rc      = pn_inflate_deflate(FIXTURE_DEFLATE_HELLO,
-                                FIXTURE_DEFLATE_HELLO_len,
-                                out,
-                                sizeof(out),
-                                &out_len,
-                                &g_alloc,
-                                NULL);
+                                         FIXTURE_DEFLATE_HELLO_len,
+                                         out,
+                                         sizeof(out),
+                                         &out_len,
+                                         &g_alloc,
+                                         NULL);
     assert_int_equal(rc, 0);
     assert_int_equal((int)out_len, 13);
     assert_memory_equal(out, "Hello, World!", 13);
@@ -85,12 +85,12 @@ static void test_tinfl_empty_gzip(void** state)
     uint8_t out[8]  = {0};
     size_t  out_len = 0;
     int     rc      = pn_inflate_gzip(FIXTURE_GZIP_EMPTY,
-                             FIXTURE_GZIP_EMPTY_len,
-                             out,
-                             sizeof(out),
-                             &out_len,
-                             &g_alloc,
-                             NULL);
+                                      FIXTURE_GZIP_EMPTY_len,
+                                      out,
+                                      sizeof(out),
+                                      &out_len,
+                                      &g_alloc,
+                                      NULL);
     assert_int_equal(rc, 0);
     assert_int_equal((int)out_len, 0);
 }
@@ -102,12 +102,12 @@ static void test_tinfl_output_too_small(void** state)
     uint8_t out[5]  = {0};
     size_t  out_len = 0;
     int     rc      = pn_inflate_gzip(FIXTURE_GZIP_HELLO,
-                             FIXTURE_GZIP_HELLO_len,
-                             out,
-                             sizeof(out),
-                             &out_len,
-                             &g_alloc,
-                             NULL);
+                                      FIXTURE_GZIP_HELLO_len,
+                                      out,
+                                      sizeof(out),
+                                      &out_len,
+                                      &g_alloc,
+                                      NULL);
     assert_int_equal(rc, -1);
 }
 
@@ -118,12 +118,12 @@ static void test_tinfl_invalid_data(void** state)
     uint8_t out[64] = {0};
     size_t  out_len = 0;
     int     rc      = pn_inflate_gzip(FIXTURE_GZIP_BAD_MAGIC,
-                             FIXTURE_GZIP_BAD_MAGIC_len,
-                             out,
-                             sizeof(out),
-                             &out_len,
-                             &g_alloc,
-                             NULL);
+                                      FIXTURE_GZIP_BAD_MAGIC_len,
+                                      out,
+                                      sizeof(out),
+                                      &out_len,
+                                      &g_alloc,
+                                      NULL);
     assert_int_equal(rc, -2);
 }
 
@@ -134,12 +134,12 @@ static void test_tinfl_truncated(void** state)
     uint8_t out[64] = {0};
     size_t  out_len = 0;
     int     rc      = pn_inflate_gzip(FIXTURE_GZIP_TRUNCATED,
-                             FIXTURE_GZIP_TRUNCATED_len,
-                             out,
-                             sizeof(out),
-                             &out_len,
-                             &g_alloc,
-                             NULL);
+                                      FIXTURE_GZIP_TRUNCATED_len,
+                                      out,
+                                      sizeof(out),
+                                      &out_len,
+                                      &g_alloc,
+                                      NULL);
     assert_int_equal(rc, -2);
 }
 

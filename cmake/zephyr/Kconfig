@@ -39,29 +39,15 @@ config PUBNUB_ENABLE_SECURE_TRANSPORT
     help
       Enables TLS for all PubNub connections (HTTPS/WSS).
 
-      For CA certificate loading on NCS targets, also enable:
-        CONFIG_MBEDTLS_BUILTIN_ROOT_CERTIFICATES=y
-      This embeds the Mozilla root CA bundle in firmware flash and is
-      selected automatically by the PubNub echo app prj.conf. Without it,
-      TLS connections fail certificate verification at runtime and a
-      compile-time notice is emitted.
+      CA certificates: the SDK embeds a small root bundle
+      (src/providers/transport/socket/tls/certs/pubnub_roots.pem) by
+      default. CONFIG_MBEDTLS_BUILTIN_ROOT_CERTIFICATES is NOT needed.
+      Set the CMake variable PUBNUB_TLS_CA_CERT_FILE to a PEM file to
+      replace the bundle (a bundle trimmed to the roots your application
+      needs uses less flash and heap), or call pubnub_set_tls_ca_bundle()
+      to replace it at run time.
 
       Requires: CONFIG_ENTROPY_HAS_DRIVER=y (for RNG seeding).
-
-config PUBNUB_ZEPHYR_CA_CERT_PATH
-    string "Filesystem path to PEM CA bundle (Zephyr only)"
-    default ""
-    depends on FILE_SYSTEM
-    help
-      When non-empty and CONFIG_FILE_SYSTEM=y, the SDK loads CA certificates
-      from this path instead of the embedded bundle. This allows OTA-updating
-      the CA bundle without reflashing firmware.
-
-      Example: "/lfs/pubnub_ca.pem" for a LittleFS mount at /lfs.
-
-      Leave empty to use the SDK's built-in bundle (Starfield Root CA G2,
-      Starfield Services Root CA G2, Amazon Root CA 1, Amazon Root CA 3).
-      The built-in bundle covers all current PubNub/AWS endpoint chains.
 
 config PUBNUB_ENABLE_CUSTOM_DNS
     bool "Enable built-in UDP DNS resolver"

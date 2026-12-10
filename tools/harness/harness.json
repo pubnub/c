@@ -1,0 +1,1122 @@
+{
+  "version": 1,
+  "completion_profile": "phase",
+  "fingerprint_env": [
+    "PATH",
+    "CC",
+    "CXX",
+    "CFLAGS",
+    "CPPFLAGS",
+    "LDFLAGS",
+    "CMAKE_TOOLCHAIN_FILE",
+    "OPENSSL_ROOT_DIR",
+    "LIBCLANG_PATH"
+  ],
+  "profiles": {
+    "edit": {
+      "run_mode": "foreground",
+      "description": "Changed-file source formatting, mechanical lint and CMake formatting checks.",
+      "when": "During editing, for quick feedback.",
+      "stages": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "limitations": [
+        "No compilation or tests."
+      ]
+    },
+    "phase": {
+      "run_mode": "detach",
+      "description": "Build and unit-test curl and socket; run affected-file clang-tidy, C AST rules and the public C surface gate.",
+      "when": "After each coherent SDK implementation phase and before completion.",
+      "stages": [
+        "format",
+        "lint",
+        "cmake-format",
+        "curl-test",
+        "socket-test",
+        "curl-tidy",
+        "socket-tidy",
+        "curl-ast",
+        "socket-ast",
+        "public_surface"
+      ],
+      "limitations": [
+        "No live integration, sanitizer, portability matrix or C++ wrapper consumer coverage."
+      ]
+    },
+    "socket": {
+      "run_mode": "detach",
+      "description": "Build and unit-test socket; run affected-file clang-tidy and C AST rules.",
+      "when": "Intermediate verification for socket work.",
+      "stages": [
+        "format",
+        "lint",
+        "cmake-format",
+        "socket-test",
+        "socket-tidy",
+        "socket-ast"
+      ],
+      "limitations": [
+        "Does not cover curl; does not replace the configured completion profile."
+      ]
+    },
+    "commit": {
+      "run_mode": "foreground",
+      "description": "Changed-line mechanical lint for staged production C sources and headers.",
+      "when": "Run by the file-scoped pre-commit hook after the staged-index guard.",
+      "stages": [
+        "lint"
+      ],
+      "limitations": [
+        "No configure, build, tidy, AST, tests or sanitizers. Separate hooks check formatting."
+      ]
+    },
+    "portable": {
+      "run_mode": "detach",
+      "description": "Minimal C99/C11 builds and tests; embedded host build; retry/result-string disabled tests; curl/socket C99 syntax checks.",
+      "when": "Public headers, feature toggles, CMake or portability changes.",
+      "stages": [
+        "minimal-c99-test",
+        "minimal-c11-test",
+        "embedded-host-build",
+        "no-retry-test",
+        "no-resstr-test",
+        "crypto-mbedtls-test",
+        "cpp-off-c-only",
+        "curl-c99",
+        "socket-c99"
+      ],
+      "limitations": [
+        "Curated matrix, not every feature combination.",
+        "Embedded lane uses host POSIX; no device or embedded compiler verification."
+      ]
+    },
+    "cpp": {
+      "run_mode": "detach",
+      "description": "Configure and build with PUBNUB_ENABLE_CPP_WRAPPER=ON, run the ctest cases whose names match cpp and the cpp-drift manifest check, then install into a scratch prefix and build and run the installed-package consumer (tests/cpp/consumer) and the template-instantiation consumer at C++11, 14 and 17.",
+      "when": "C++ wrapper, tests/cpp, install rules, public C header or wrapper build-option changes; use iterate with an explicit target and test for red/green work.",
+      "stages": [
+        "cpp-test",
+        "cpp-drift",
+        "cpp-installed-consumer",
+        "cpp-template-instantiation"
+      ],
+      "limitations": [
+        "cpp-drift needs libclang and compares names only: it does not check signatures, ownership or behavior.",
+        "cpp-drift reads one configuration (the first C compile-database entry of build/harness-cpp and its feature toggles): a symbol hidden by a toggle that is OFF there reports stale, and a toggle-dependent signature change is unseen.",
+        "Runs only cpp-named ctest cases of one hosted lane; no sanitizer or other-provider coverage.",
+        "The installed consumer needs a system libcurl and zlib and an installable package: a static pubnub whose link closure holds a tree-built target (a fetched libcurl or zlib) installs no CMake package and the stage fails; one host, one compiler, no Windows or cross-compiled consumer.",
+        "The pubnub::cpp_nlohmann consumer is built only when the SDK build found an installed nlohmann_json package; with a fetched copy it is not covered.",
+        "A --tests REGEX run is focused and never counts as profile completion evidence."
+      ]
+    },
+    "cpp-exc-on": {
+      "run_mode": "detach",
+      "description": "Configure and build with PUBNUB_ENABLE_CPP_WRAPPER=ON and PUBNUB_CPP_EXCEPTIONS=ON, run the exceptions-on ctest cases, then install and build/run the external consumer at C++11, C++14 and C++17 with PN_CPP_THROWS asserted to 1.",
+      "when": "Wrapper exception policy, PUBNUB_CPP_EXCEPTIONS option, exception-mode tests or installed-package exception propagation changes.",
+      "stages": [
+        "cpp-exc-on-build",
+        "cpp-exc-on-effective",
+        "cpp-exc-on-test",
+        "cpp-exc-on-installed-consumer",
+        "cpp-exc-on-template-instantiation"
+      ],
+      "limitations": [
+        "Hosted lane, one compiler; no sanitizer coverage in this lane (sanitizer ON coverage is in cpp-asan and cpp-tsan via _exc_on lifetime targets)."
+      ]
+    },
+    "cpp-tidy": {
+      "run_mode": "detach",
+      "description": "Configure build/harness-cpp (compile database only) and run the pinned clang-tidy 22 over the wrapper C++ units affected by the changed files: a changed unit under tests/cpp or src/cpp selects itself, a changed wrapper header selects every unit; reports diagnostics per check.",
+      "when": "Edit loop after wrapper headers or tests changed. With no changed wrapper file the stage prints NOT_APPLICABLE and exits 0: that is a skip, not an analysed pass, and it supplies no cpp-tidy coverage. Use cpp-tidy-full for the whole wrapper.",
+      "stages": [
+        "cpp-tidy"
+      ],
+      "limitations": [
+        "Needs clang-tidy major 22 (doctor reports it); other versions are rejected, not silently used.",
+        "Analyses only the changed set of the run (committed since the base plus working tree): a unit whose header did not change is not re-analysed, and a clean tree is NOT_APPLICABLE. It never supplies the cpp-tidy coverage label.",
+        "Headers are analysed only through the translation units that include them (tests/cpp), in the one build/harness-cpp configuration: code under a feature toggle that is OFF there, or a header no test includes, is not analysed.",
+        "Hosted Clang syntax only; MSVC, GCC and embedded toolchains are not covered."
+      ]
+    },
+    "cpp-tidy-full": {
+      "run_mode": "detach",
+      "description": "Configure build/harness-cpp (compile database only) and run the pinned clang-tidy 22 over every wrapper C++ unit under tests/cpp, src/cpp and include/pubnub/cpp (headers via the tests), with the C++ sections of the nested .clang-tidy files; reports diagnostics per check.",
+      "when": "CI tidy lane, the final review, and changes to the C++ clang-tidy configuration; not part of profile cpp. Supplies the cpp-tidy coverage label.",
+      "stages": [
+        "cpp-tidy-full"
+      ],
+      "limitations": [
+        "Needs clang-tidy major 22 (doctor reports it); other versions are rejected, not silently used.",
+        "Headers are analysed only through the translation units that include them (tests/cpp), in the one build/harness-cpp configuration: code under a feature toggle that is OFF there, or a header no test includes, is not analysed.",
+        "Hosted Clang syntax only; MSVC, GCC and embedded toolchains are not covered."
+      ]
+    },
+    "cpp-tidy-analyzer": {
+      "run_mode": "detach",
+      "description": "Configure build/harness-cpp (compile database only) and run the pinned clang-tidy 22 with only clang-analyzer-* over every wrapper C++ unit, using a filtered compile database with exactly one entry per source file (C++17 with exceptions preferred) instead of one per test executable; reports diagnostics per check.",
+      "when": "Opt-in: wrapper changes touching moved-from, ownership or lifetime logic, and before a release. Not part of cpp, cpp-tidy, cpp-tidy-full or CI.",
+      "stages": [
+        "cpp-tidy-analyzer"
+      ],
+      "limitations": [
+        "Needs clang-tidy major 22 (doctor reports it); other versions are rejected, not silently used.",
+        "Analyses one language standard and one exception flavor per file (the chosen compile entry): a path that exists only under another standard or with -fno-exceptions is not explored.",
+        "Evidence is from macOS (Apple silicon) with clang-tidy 22; other hosts are untested.",
+        "Supplies the cpp-analyzer coverage label, which no task type requires yet.",
+        "Hosted Clang syntax only; MSVC, GCC and embedded toolchains are not covered."
+      ]
+    },
+    "cpp-features-off": {
+      "run_mode": "detach",
+      "description": "Configure the dev preset with every optional feature (presence, history, message actions, signal, PAM, app context, files, channel groups, crypto, push, time, compression) OFF and the wrapper ON; build and run the cpp ctest cases.",
+      "when": "Wrapper feature headers, feature toggles or tests that depend on a feature being absent.",
+      "stages": [
+        "cpp-features-off-test"
+      ],
+      "limitations": [
+        "One all-OFF combination only, not each toggle alone; publish and subscribe stay ON.",
+        "Hosted lane and provider; no installed-consumer run against this configuration."
+      ]
+    },
+    "cpp-asan": {
+      "run_mode": "detach",
+      "description": "Wrapper-ON build with AddressSanitizer and UndefinedBehaviorSanitizer; run the ctest cases whose names match cpp.",
+      "when": "Wrapper ownership, lifetime, callback or buffer changes; supplies cpp-lifetime-tests together with cpp-tsan. Supports verify --tests REGEX.",
+      "stages": [
+        "cpp-asan-test",
+        "cpp-asan-lifetime-tests"
+      ],
+      "limitations": [
+        "The lifetime stage runs the ctest cases named test_cpp_future_*, test_cpp_listener_*, test_cpp_client_* and test_cpp_feature_files_lifetime_*; it fails when none match, but a lifetime test under another name is not selected.",
+        "One hosted lane and provider; supported sanitizer runtime required; a --tests REGEX run is focused and never counts as profile completion evidence."
+      ]
+    },
+    "cpp-tsan": {
+      "run_mode": "detach",
+      "description": "Wrapper-ON build with ThreadSanitizer and thread safety enabled; run the ctest cases whose names match cpp.",
+      "when": "Wrapper callbacks, listeners, cancellation or shared-state changes; supplies cpp-lifetime-tests together with cpp-asan. Supports verify --tests REGEX.",
+      "stages": [
+        "cpp-tsan-test",
+        "cpp-tsan-lifetime-tests"
+      ],
+      "limitations": [
+        "Most cpp-named tests are single-threaded. The lifetime stage runs the future, listener, client and file-lifetime cases excluded from the primary stage (name filter, fails on zero matches).",
+        "One hosted lane and provider; supported sanitizer runtime required; exercised schedules do not prove race freedom; a --tests REGEX run never counts as completion evidence."
+      ]
+    },
+    "gcc": {
+      "run_mode": "detach",
+      "description": "Build and unit-test curl/socket with GNU gcc and verify the detected compiler is GNU.",
+      "when": "C source, public headers or CMake changes, to catch gcc-only diagnostics and behavior.",
+      "stages": [
+        "gcc-curl-test",
+        "gcc-socket-test"
+      ],
+      "limitations": [
+        "Requires CC to name a real gcc, for example CC=gcc-14; on macOS plain gcc is Apple clang and fails the compiler check.",
+        "Build and unit tests only; no tidy/AST analysis, sanitizers or live integration."
+      ]
+    },
+    "asan": {
+      "run_mode": "detach",
+      "description": "Build and unit-test curl/socket with AddressSanitizer and UndefinedBehaviorSanitizer; check instrumentation.",
+      "when": "Memory ownership, allocation, buffers or undefined behavior changes.",
+      "stages": [
+        "asan-curl-test",
+        "asan-socket-test"
+      ],
+      "limitations": [
+        "Supported compiler/runtime required; no tidy/AST analysis or live integration."
+      ]
+    },
+    "tsan": {
+      "run_mode": "detach",
+      "description": "Build and unit-test curl/socket with ThreadSanitizer and thread safety enabled; check instrumentation.",
+      "when": "Locks, callbacks, threads, cancellation or shared-state changes.",
+      "stages": [
+        "tsan-curl-test",
+        "tsan-socket-test"
+      ],
+      "limitations": [
+        "Supported compiler/runtime required; exercised schedules do not prove race freedom."
+      ]
+    },
+    "integration": {
+      "run_mode": "detach",
+      "description": "Build curl/socket and run tests labeled integration against live services.",
+      "when": "Changes needing real PubNub behavior; explicit task intent.",
+      "stages": [
+        "integration-curl-test",
+        "integration-socket-test"
+      ],
+      "limitations": [
+        "Network and all configured PUBNUB/PAM credentials required.",
+        "No ordinary unit suites in this profile."
+      ]
+    },
+    "harness": {
+      "run_mode": "detach",
+      "description": "Rust formatting, Clippy with warnings denied, then unit and actual-CLI contract tests.",
+      "when": "Changes to harness Rust code, contracts or orchestration policy.",
+      "stages": [
+        "harness-repo-tests",
+        "agent-docs"
+      ],
+      "limitations": [
+        "Rust toolchain and libclang required; does not verify SDK behavior."
+      ]
+    },
+    "coverage": {
+      "run_mode": "detach",
+      "description": "Advisory changed-line coverage: build the socket lane with LLVM source-based instrumentation in build/harness-coverage, run the pilot unit tests (pn_string, timer_list) and report per changed line whether they executed it.",
+      "when": "Optional, on request, to see which changed production lines a cited test executes. Not part of any task matrix unless a requirement sets coverage_mode gate; advisory by default.",
+      "stages": [
+        "coverage-report"
+      ],
+      "limitations": [
+        "Advisory by default: the report stage always exits 0 and supplies no coverage label. A requirement with coverage_mode gate makes complete read this profile's fresh report (see tools/harness/docs/coverage.md).",
+        "Clang source-based coverage: Apple clang uses llvm-profdata and llvm-cov on PATH or via xcrun; upstream clang needs llvm tools of the same major version (plain or -N suffixed), else unavailable. For gcc use profile coverage-gcc.",
+        "The pilot cites two core unit tests only; a changed line in any other file reports reason not covered.",
+        "A missing tool, failing test or unreadable diff reports unavailable."
+      ]
+    },
+    "coverage-gcc": {
+      "run_mode": "detach",
+      "description": "Advisory changed-line coverage with gcc: build the socket lane with --coverage in build/harness-coverage-gcc (compiler from CC), run the pilot unit tests and report per changed line whether they executed it, reading data with the GNU gcov of the compiler's major version.",
+      "when": "Optional, on request, with CC naming a real gcc. Advisory only: gcc is not in coverage_gate_toolchains, so a gate requirement cannot use this profile.",
+      "stages": [
+        "coverage-gcc-report"
+      ],
+      "limitations": [
+        "Advisory only: the report stage always exits 0 and supplies no coverage label.",
+        "Requires CC; a clang CC (including macOS gcc, which is Apple clang) or a gcov of another major version reports unavailable, never a guess.",
+        "The pilot cites two core unit tests only; a changed line in any other file reports reason not covered."
+      ]
+    },
+    "clang": {
+      "run_mode": "detach",
+      "description": "Build and test curl/socket with LLVM Clang; verify actual CMake compiler identity.",
+      "when": "Explicit compiler-compatibility milestone or final requirement; never every edit or commit.",
+      "stages": [
+        "clang-curl-test",
+        "clang-socket-test"
+      ],
+      "limitations": [
+        "This lane does not enable sanitizers.",
+        "Unavailable or mismatched toolchains block; no fallback to a different compiler."
+      ]
+    },
+    "appleclang": {
+      "run_mode": "detach",
+      "description": "Build and test curl/socket with AppleClang; verify actual CMake compiler identity.",
+      "when": "Explicit compiler-compatibility milestone or final requirement; never every edit or commit.",
+      "stages": [
+        "appleclang-curl-test",
+        "appleclang-socket-test"
+      ],
+      "limitations": [
+        "This lane does not enable sanitizers.",
+        "Unavailable or mismatched toolchains block; no fallback to a different compiler."
+      ]
+    },
+    "config-contracts": {
+      "run_mode": "detach",
+      "description": "Offline configuration contracts for OpenSSL discovery and provider compatibility.",
+      "when": "Dependency resolution, provider validation or build configuration changes; milestone and CI.",
+      "stages": [
+        "dependency-contracts"
+      ],
+      "limitations": [
+        "Tests real CMake resolver functions in isolated projects, not a whole SDK build.",
+        "No installed dependency, download fallback, link or runtime coverage."
+      ]
+    },
+    "no-optional-deps": {
+      "run_mode": "detach",
+      "description": "Build a minimal plaintext socket SDK with crypto/compression disabled and optional package discovery blocked.",
+      "when": "Feature gates, dependency or build changes; milestone and CI, never every commit.",
+      "stages": [
+        "no-optional-deps-effective"
+      ],
+      "limitations": [
+        "Compile-only: no unit/runtime coverage.",
+        "Still needs the pinned cJSON source and platform C toolchain; this is not a dependency-free SDK.",
+        "Package discovery isolation is not proof that all dependency headers/libraries are absent from the machine."
+      ]
+    }
+  },
+  "stages": {
+    "format": {
+      "argv": [
+        "{harness}",
+        "check",
+        "format"
+      ],
+      "needs": [],
+      "coverage": [
+        "format-changed-inputs"
+      ],
+      "description": "Check formatting of changed C/C++ files during edit feedback and selected verification profiles."
+    },
+    "lint": {
+      "argv": [
+        "{harness}",
+        "check",
+        "lint"
+      ],
+      "needs": [],
+      "coverage": [
+        "lint-changed-inputs"
+      ],
+      "description": "Check mechanical rules on changed production C lines; also used for staged checkpoint lint."
+    },
+    "cmake-format": {
+      "argv": [
+        "{harness}",
+        "check",
+        "cmake-format"
+      ],
+      "needs": [],
+      "coverage": [
+        "cmake-format-changed-inputs"
+      ],
+      "description": "Check formatting when CMake inputs change; no build or tests."
+    }
+  },
+  "fingerprint_tools": [
+    "cmake",
+    "ctest",
+    "clang",
+    "gcc",
+    "clang-format-22",
+    "clang-tidy-22",
+    "gersemi",
+    "clang-tidy",
+    "clang-format",
+    "c++",
+    "clang++"
+  ],
+  "owned_build_dirs": [
+    "build/harness-coverage",
+    "build/harness-coverage-gcc",
+    "build/harness-asan-curl",
+    "build/harness-asan-socket",
+    "build/harness-cpp",
+    "build/harness-cpp-asan",
+    "build/harness-cpp-features-off",
+    "build/harness-cpp-off",
+    "build/harness-cpp-tsan",
+    "build/harness-crypto-mbedtls",
+    "build/harness-curl",
+    "build/harness-embedded-host",
+    "build/harness-gcc-curl",
+    "build/harness-gcc-socket",
+    "build/harness-integration-curl",
+    "build/harness-integration-socket",
+    "build/harness-minimal-c11",
+    "build/harness-minimal-c99",
+    "build/harness-no-resstr",
+    "build/harness-no-retry",
+    "build/harness-socket",
+    "build/harness-tsan-curl",
+    "build/harness-tsan-socket",
+    "build/harness-clang-curl",
+    "build/harness-clang-socket",
+    "build/harness-appleclang-curl",
+    "build/harness-appleclang-socket",
+    "build/harness-no-optional-deps"
+  ],
+  "review_scope": "embedded-compatibility",
+  "review_roles": {
+    "sdk-contract": "sdk-contract-reviewer",
+    "embedded-compatibility": "embedded-arch-reviewer"
+  },
+  "require_review_provenance": true,
+  "coverage_gate_toolchains": [
+    "c-apple-clang-llvm"
+  ],
+  "hooks": {
+    "shell_rules": "Shell rules (a denied command still costs a turn):\n- Run harness commands plain, `bash tools/harness.sh CMD`: stdout is the result, the exit code is the verdict.\n- Never pipe or redirect harness output into head, tail, grep, sed, awk, cut or tr. `bootstrap` plain prints its verdict; for fields use `--json | jq`.\n- Discover run and job IDs from command output (`job list`, `status --profile P`).\n- Raw cargo, cmake, prettier and clang-format are denied; use `help --json` to discover the operation.",
+    "session_context": "Follow CLAUDE.md for routing. Read-only explanations, investigations, planning and commit-message drafts do not need task contracts, builds or reviews. For SDK implementation or explicitly requested task verification, use current contracts, required profiles and independent reviews, then complete. Bootstrap explicitly when needed; hook warnings are not verification success. Use plan/recommend/doctor for checks and self-check/activity for hook receipts.",
+    "verification_command": "tools/harness.sh",
+    "protected_prefixes": [
+      "src/",
+      "include/",
+      "tests/",
+      "cmake/",
+      "examples/"
+    ],
+    "protected_suffixes": [
+      ".c",
+      ".h",
+      ".cpp",
+      ".cc",
+      ".cxx",
+      ".hpp",
+      ".hh",
+      ".hxx",
+      ".ipp",
+      ".tpp",
+      ".cmake",
+      ".mk",
+      ".in"
+    ],
+    "protected_names": [
+      "CMakeLists.txt",
+      "Makefile",
+      "makefile",
+      "GNUmakefile",
+      "Kconfig",
+      "Kconfig.projbuild",
+      "CMakePresets.json",
+      "module.yml"
+    ],
+    "contract_gate": {
+      "implementation_agents": [
+        "main-codegen-architect",
+        "c-sdk-test-designer",
+        "mechanical-editor"
+      ],
+      "comment_only_agents": [
+        "noncode-editor"
+      ]
+    },
+    "protected_bash_paths": [
+      ".env",
+      ".env.*"
+    ],
+    "editing_roles": [
+      "main-codegen-architect",
+      "noncode-editor"
+    ],
+    "test_editing_roles": ["c-sdk-test-designer"],
+    "known_roles": [
+      "mechanical-editor",
+      "repo-investigator",
+      "sdk-contract-reviewer",
+      "embedded-arch-reviewer"
+    ],
+    "repair_roles": [
+      "main-codegen-architect"
+    ],
+    "snapshot_role": "noncode-editor",
+    "deletion_guard": {
+      "min_lines": 200,
+      "percent": 30,
+      "keep_backups": 20
+    },
+    "edit_actions": [
+      {
+        "suffixes": [
+          ".c",
+          ".h",
+          ".cpp",
+          ".cc",
+          ".cxx",
+          ".hpp",
+          ".hh",
+          ".hxx",
+          ".ipp",
+          ".tpp"
+        ],
+        "argv": [
+          "bash",
+          "{root}/tools/clang-format.sh",
+          "-i",
+          "{file}"
+        ],
+        "timeout_seconds": 10
+      },
+      {
+        "suffixes": [
+          ".c",
+          ".h",
+          ".cpp",
+          ".cc",
+          ".cxx",
+          ".hpp",
+          ".hh",
+          ".hxx",
+          ".ipp",
+          ".tpp"
+        ],
+        "argv": [
+          "{harness}",
+          "check",
+          "lint",
+          "--file",
+          "{file}"
+        ],
+        "timeout_seconds": 10
+      },
+      {
+        "suffixes": [
+          ".cmake"
+        ],
+        "names": [
+          "CMakeLists.txt"
+        ],
+        "argv": [
+          "gersemi",
+          "--in-place",
+          "{file}"
+        ],
+        "timeout_seconds": 10
+      }
+    ],
+    "agent_model_guard": {
+      "agents_dir": ".claude/agents"
+    },
+    "tool_guard": {
+      "wrappers": [
+        "time",
+        "nice",
+        "nohup",
+        "exec",
+        "xcrun",
+        "sudo"
+      ],
+      "allow_names": [
+        "clang-format.sh"
+      ],
+      "rules": [
+        {
+          "names": [
+            "cmake",
+            "ctest",
+            "ninja",
+            "make",
+            "gmake"
+          ],
+          "allow_args": [
+            "--version",
+            "-version",
+            "--help",
+            "-E",
+            "--system-information"
+          ],
+          "message": "Run instead: `bash tools/harness.sh iterate --profile P --target T --tests REGEX`, `bash tools/harness.sh verify --profile P --tests REGEX --detach` or `bash tools/harness.sh explain RUN --stage ID`. cmake, ctest, ninja and make are denied (`bash tools/harness.sh help --json` lists operations). If no operation does it, stop and report a tooling gap (command tried, capability expected, why existing operations cannot do it); do not change the harness unless the task authorizes it."
+        },
+        {
+          "names": [
+            "gersemi"
+          ],
+          "allow_args": [
+            "--version",
+            "--help"
+          ],
+          "message": "Run instead: `bash tools/harness.sh check cmake-format --file F` or `bash tools/harness.sh verify --profile edit`. gersemi is denied (`bash tools/harness.sh help --json` lists operations). If no operation does it, stop and report a tooling gap (command tried, capability expected, why existing operations cannot do it); do not change the harness unless the task authorizes it."
+        },
+        {
+          "prefixes": [
+            "clang-format"
+          ],
+          "allow_args": [
+            "--version",
+            "--help"
+          ],
+          "message": "Run instead: `bash tools/harness.sh check format --file F` or `bash tools/harness.sh verify --profile edit`; format in place with `bash tools/clang-format.sh -i F` (pinned clang-format 22). Plain clang-format is denied."
+        },
+        {
+          "argv_prefix": [
+            "git",
+            "commit"
+          ],
+          "unless": {
+            "operation": "commit-selection",
+            "argv": [
+              "verify",
+              "--json"
+            ],
+            "json_key": "status",
+            "json_equals": "ok"
+          },
+          "message": "Run instead: `draft-commit-message` skill for the staged files. The skill asks for the picks and records the selection; no current selection record exists for the staged set. Then retry git commit."
+        },
+        {
+          "prefixes": [
+            "clang-tidy",
+            "run-clang-tidy"
+          ],
+          "allow_args": [
+            "--version",
+            "--help"
+          ],
+          "message": "Run instead: `bash tools/harness.sh check lint --file F`, `bash tools/harness.sh verify --profile phase --detach` or `bash tools/harness.sh explain RUN --stage ID`. clang-tidy is denied (`bash tools/harness.sh help --json` lists operations). If no operation does it, stop and report a tooling gap (command tried, capability expected, why existing operations cannot do it); do not change the harness unless the task authorizes it."
+        },
+        {
+          "names": [
+            "cargo"
+          ],
+          "allow_args": [
+            "--version",
+            "--help"
+          ],
+          "message": "Run instead: `bash tools/harness.sh check rustfmt --manifest-path M [--write]` or `bash tools/harness.sh verify --profile harness --detach`. cargo is denied (`bash tools/harness.sh help --json` lists operations). If no operation does it, stop and report a tooling gap (command tried, capability expected, why existing operations cannot do it); do not change the harness unless the task authorizes it."
+        },
+        {
+          "names": [
+            "prettier"
+          ],
+          "allow_args": [
+            "--version",
+            "--help"
+          ],
+          "message": "Run instead: `bash tools/harness.sh check markdown --file F [--write]`. prettier is denied (`bash tools/harness.sh help --json` lists operations). If no operation does it, stop and report a tooling gap (command tried, capability expected, why existing operations cannot do it); do not change the harness unless the task authorizes it."
+        }
+      ]
+    },
+    "require_task": true,
+    "require_tools": [
+      "bash",
+      "jq"
+    ],
+    "control_paths": [
+      ".claude/",
+      "tools/harness/",
+      "tools/harness.sh",
+      ".pre-commit-config.yaml",
+      "tools/c99-check.sh",
+      "CLAUDE.md",
+      "AGENTS.md",
+      "docs/development/",
+      ".github/workflows/",
+      ".prettierrc.json",
+      ".prettierignore",
+      "tools/harness-cli/",
+      "tools/check-agent-docs.py",
+      "tools/check-agent-docs.sh",
+      "tools/check-harness-layout.sh",
+      "tools/clang-format.sh",
+      "tools/public-surface.sh",
+      "tools/public-surface.conf"
+    ],
+    "control_editing_roles": [
+      "",
+      "main-codegen-architect"
+    ],
+    "required_matchers": [
+      {
+        "event": "PreToolUse",
+        "marker": "protect-files.sh",
+        "tools": ["Edit", "MultiEdit", "Write", "NotebookEdit"]
+      },
+      {
+        "event": "PreToolUse",
+        "marker": "hook pre-tool",
+        "tools": ["Edit", "MultiEdit", "Write", "NotebookEdit", "Read", "Bash", "Agent"]
+      },
+      {
+        "event": "PostToolUse",
+        "marker": "hook post-edit",
+        "tools": ["Edit", "Write"]
+      }
+    ]
+  },
+  "source_roots": [
+    "src",
+    "include"
+  ],
+  "recommendation_rules": [
+    {
+      "profiles": [
+        "harness"
+      ],
+      "reason": "Harness implementation or policy changed.",
+      "prefixes": [
+        "tools/harness/",
+        "tools/harness-cli/"
+      ],
+      "names": [
+        "harness.sh"
+      ],
+      "intents": [
+        "harness"
+      ]
+    },
+    {
+      "profiles": [
+        "portable"
+      ],
+      "reason": "Headers/build policy may affect configurations and C compatibility.",
+      "suffixes": [
+        ".h",
+        ".hpp",
+        ".hh",
+        ".hxx",
+        ".cmake"
+      ],
+      "names": [
+        "CMakeLists.txt",
+        "CMakePresets.json",
+        "CMakeUserPresets.json",
+        "Kconfig"
+      ],
+      "intents": [
+        "portability",
+        "cpp"
+      ]
+    },
+    {
+      "profiles": [
+        "cpp",
+        "cpp-tidy",
+        "cpp-tidy-full"
+      ],
+      "reason": "C++ wrapper sources, tests or build option changed. cpp-tidy is the edit-loop lint over the changed units; cpp-tidy-full is the phase-end lint that supplies the cpp-tidy coverage label.",
+      "prefixes": [
+        "tests/cpp/",
+        "include/pubnub/cpp/",
+        "src/cpp/"
+      ],
+      "suffixes": [
+        ".hpp",
+        ".hh",
+        ".hxx",
+        ".cpp",
+        ".cc",
+        ".cxx"
+      ],
+      "intents": [
+        "cpp"
+      ]
+    },
+    {
+      "profiles": [
+        "asan"
+      ],
+      "reason": "SDK source changed or memory-risk verification requested.",
+      "prefixes": [
+        "src/",
+        "include/"
+      ],
+      "intents": [
+        "memory",
+        "cpp"
+      ]
+    },
+    {
+      "profiles": [
+        "tsan"
+      ],
+      "reason": "Task declares concurrency or shared-state risk.",
+      "intents": [
+        "concurrency"
+      ]
+    },
+    {
+      "profiles": [
+        "cpp-asan"
+      ],
+      "reason": "C++ wrapper lifetime or memory risk needs sanitizer coverage.",
+      "intents": [
+        "cpp",
+        "memory"
+      ]
+    },
+    {
+      "profiles": [
+        "cpp-tsan"
+      ],
+      "reason": "C++ wrapper callback, listener or shared-state risk needs ThreadSanitizer coverage.",
+      "intents": [
+        "cpp",
+        "concurrency"
+      ]
+    },
+    {
+      "profiles": [
+        "integration"
+      ],
+      "reason": "Task explicitly requires live-service behavior; prerequisites must be supplied.",
+      "intents": [
+        "live"
+      ]
+    }
+  ],
+  "task_types": {
+    "cpp-wrapper": {
+      "required_decisions": [
+        "platforms",
+        "ownership",
+        "copy_move",
+        "borrowed_lifetimes",
+        "exceptions",
+        "errors",
+        "callbacks",
+        "cancellation",
+        "destruction",
+        "installation",
+        "legacy_compatibility"
+      ],
+      "fixed_decisions": {
+        "minimum_cpp_standard": "c++11"
+      },
+      "required_coverage": [
+        "cpp-off-c-only",
+        "cpp-drift",
+        "cpp-installed-consumer",
+        "cpp-template-instantiation",
+        "cpp-lifetime-tests",
+        "cpp-tidy"
+      ],
+      "required_reviews": [
+        "sdk-contract",
+        "embedded-compatibility"
+      ],
+      "required_approvals": [
+        "intent",
+        "spec",
+        "plan"
+      ]
+    },
+    "harness": {
+      "completion_profile": "harness",
+      "required_decisions": [],
+      "fixed_decisions": {},
+      "required_coverage": [],
+      "required_reviews": [],
+      "required_approvals": [
+        "intent",
+        "spec",
+        "plan"
+      ]
+    },
+    "sdk": {
+      "required_decisions": [],
+      "fixed_decisions": {},
+      "required_coverage": [],
+      "required_reviews": [
+        "sdk-contract",
+        "embedded-compatibility"
+      ],
+      "required_approvals": [
+        "intent",
+        "spec",
+        "plan"
+      ]
+    }
+  },
+  "stage_templates": {
+    "cmake-build": {
+      "argv": [
+        "cmake",
+        "--build",
+        "build/harness-{{lane}}",
+        "--parallel",
+        "{jobs}"
+      ],
+      "needs": [
+        "{{lane}}-configure"
+      ],
+      "coverage": "{{coverage}}",
+      "description": "Compile and link the {{lane}} configuration after its configure stage."
+    }
+  },
+  "stage_instances": {
+    "curl-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "curl",
+        "coverage": []
+      },
+      "description": "Compile and link hosted curl transport after configuration."
+    },
+    "socket-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "socket",
+        "coverage": []
+      },
+      "description": "Compile and link hosted socket transport after configuration."
+    },
+    "asan-curl-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "asan-curl",
+        "coverage": []
+      },
+      "description": "Compile and link curl transport under ASan/UBSan after configuration."
+    },
+    "asan-socket-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "asan-socket",
+        "coverage": []
+      },
+      "description": "Compile and link socket transport under ASan/UBSan after configuration."
+    },
+    "tsan-curl-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "tsan-curl",
+        "coverage": []
+      },
+      "description": "Compile and link curl transport under TSan with assertions and -O1 after configuration."
+    },
+    "tsan-socket-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "tsan-socket",
+        "coverage": []
+      },
+      "description": "Compile and link socket transport under TSan with assertions and -O1 after configuration."
+    },
+    "minimal-c99-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "minimal-c99",
+        "coverage": [
+          "minimal-c99-compile-link"
+        ]
+      },
+      "description": "Compile and link minimal feature set in C99 compatibility mode after configuration."
+    },
+    "minimal-c11-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "minimal-c11",
+        "coverage": [
+          "minimal-c11-compile-link"
+        ]
+      },
+      "description": "Compile and link minimal feature set in C11 mode after configuration."
+    },
+    "embedded-host-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "embedded-host",
+        "coverage": [
+          "embedded-host-compile-link"
+        ]
+      },
+      "description": "Compile and link embedded feature/resource profile using host POSIX (not a device) after configuration."
+    },
+    "no-retry-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "no-retry",
+        "coverage": [
+          "no-retry-compile-link"
+        ]
+      },
+      "description": "Compile and link full feature profile with retry disabled after configuration."
+    },
+    "crypto-mbedtls-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "crypto-mbedtls",
+        "coverage": [
+          "crypto-mbedtls-compile-link"
+        ]
+      },
+      "description": "Compile and link full feature profile with the MbedTLS crypto provider after configuration."
+    },
+    "cpp-off-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "cpp-off",
+        "coverage": [
+          "cpp-off-compile-link"
+        ]
+      },
+      "description": "Compile and link C-only configuration with the C++ wrapper disabled after configuration."
+    },
+    "cpp-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "cpp",
+        "coverage": []
+      },
+      "description": "Compile and link hosted C++ wrapper with the JSON adapter enabled after configuration."
+    },
+    "cpp-exc-on-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "cpp-exc-on",
+        "coverage": []
+      },
+      "description": "Compile and link hosted C++ wrapper with PUBNUB_CPP_EXCEPTIONS=ON after configuration."
+    },
+    "cpp-asan-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "cpp-asan",
+        "coverage": []
+      },
+      "description": "Compile and link C++ wrapper under ASan/UBSan after configuration."
+    },
+    "cpp-tsan-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "cpp-tsan",
+        "coverage": []
+      },
+      "description": "Compile and link C++ wrapper under TSan with assertions and -O1 after configuration."
+    },
+    "cpp-features-off-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "cpp-features-off",
+        "coverage": [
+          "cpp-features-off-compile-link"
+        ]
+      },
+      "description": "Compile and link C++ wrapper with optional API features disabled after configuration."
+    },
+    "no-resstr-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "no-resstr",
+        "coverage": [
+          "no-resstr-compile-link"
+        ]
+      },
+      "description": "Compile and link development profile with result strings disabled after configuration."
+    },
+    "integration-curl-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "integration-curl",
+        "coverage": []
+      },
+      "description": "Compile and link live-service curl integration tests using configured credentials after configuration."
+    },
+    "integration-socket-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "integration-socket",
+        "coverage": []
+      },
+      "description": "Compile and link live-service socket integration tests using configured credentials after configuration."
+    }
+  },
+  "includes": [
+    "policy/native.json",
+    "policy/sanitizers.json",
+    "policy/matrix.json",
+    "policy/compilers.json",
+    "policy/integration.json",
+    "policy/harness.json",
+    "policy/dependencies.json",
+    "policy/coverage.json"
+  ],
+  "repository_adapter": "pubnub",
+  "repository_tool": {
+    "argv": [
+      "bash",
+      "{root}/tools/harness/checks.sh"
+    ],
+    "options": {
+      "tidy_major": 22,
+      "prettier_version": "3.6.2"
+    },
+    "fingerprint_files": [
+      "tools/harness/target/release/pubnub-checks",
+      "tools/harness/target/release/pubnub-checks.exe"
+    ]
+  }
+}

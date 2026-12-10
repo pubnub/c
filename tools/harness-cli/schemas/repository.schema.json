@@ -1,0 +1,929 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "description": "Format version of this document; currently 1."
+    },
+    "source_roots": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Repository-relative production source trees used to scope applicable checks."
+      },
+      "description": "Repository-relative production source trees used to scope applicable checks."
+    },
+    "completion_profile": {
+      "type": "string",
+      "description": "Default profile for profile-based commands; task assessment also requires it in the task profile list."
+    },
+    "review_scope": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Optional scope required by standalone review validation; task completion uses task review scopes."
+    },
+    "owned_build_dirs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Build directories the harness recognizes as owned verification outputs."
+      },
+      "description": "Build directories the harness recognizes as owned verification outputs."
+    },
+    "fingerprint_env": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Environment variable names whose current values affect evidence freshness; this does not set their values."
+      },
+      "description": "Environment variable names whose current values affect evidence freshness; this does not set their values."
+    },
+    "fingerprint_tools": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Tool names whose resolved paths, file sizes and modification times affect evidence freshness."
+      },
+      "description": "Tool names whose resolved paths, file sizes and modification times affect evidence freshness."
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "description": "Either legacy stage identifiers or a profile object with optional operator guidance.",
+        "oneOf": [
+          {
+            "type": "array",
+            "description": "Legacy profile stage list.",
+            "items": {
+              "type": "string",
+              "description": "Selected stage identifier."
+            }
+          },
+          {
+            "$ref": "#/$defs/Profile",
+            "description": "Profile stage list and inline guidance."
+          }
+        ]
+      },
+      "description": "Named groups of stages selected for verification; stage dependencies are expanded before execution."
+    },
+    "stages": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Stage",
+        "description": "Value for each named entry. Executable verification stages, keyed by stage identifier."
+      },
+      "description": "Executable verification stages, keyed by stage identifier."
+    },
+    "profile_info": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ProfileInfo",
+        "description": "Value for each named entry. Human and agent guidance describing each profile and its limits."
+      },
+      "description": "Human and agent guidance describing each profile and its limits."
+    },
+    "recommendation_rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RecommendationRule",
+        "description": "One entry. Rules suggesting profiles from changed paths or declared intent; recommendations are not test results."
+      },
+      "description": "Rules suggesting profiles from changed paths or declared intent; recommendations are not test results."
+    },
+    "hooks": {
+      "$ref": "#/$defs/HookPolicy",
+      "description": "Lifecycle and editing policy consumed by the configured client integration."
+    },
+    "task_types": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/TaskPolicy",
+        "description": "Value for each named entry. Requirements indexed by task kind, including decisions, coverage labels and review scopes."
+      },
+      "description": "Requirements indexed by task kind, including decisions, coverage labels and review scopes."
+    },
+    "review_roles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Value for each named entry. Mapping from review scope to expected client-reported reviewer role."
+      },
+      "description": "Mapping from review scope to expected client-reported reviewer role."
+    },
+    "require_review_provenance": {
+      "type": "boolean",
+      "description": "Require matching reviewer receipts where a review role is configured; receipts are local, not authenticated identity. The reviewer text is read from the host transcript and digest-bound; receipt existence alone does not bind a verdict to its text."
+    },
+    "coverage_gate_toolchains": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One entry. Coverage-report toolchain id a task requirement with coverage_mode gate accepts."
+      },
+      "uniqueItems": true,
+      "description": "Coverage-report toolchain ids that a gated requirement accepts, read from each report entry's toolchain key. Empty or absent means a gate is refused."
+    },
+    "command_mapping": {
+      "type": "array",
+      "description": "CI commands that self-check compares with adapter plans. Report only; empty or absent means no drift check.",
+      "items": {
+        "type": "object",
+        "description": "One mapping: an adapter operation plan compared with one CI command.",
+        "additionalProperties": false,
+        "required": ["id", "adapter", "operation", "source", "expect"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "description": "Unique label for this mapping in the report."},
+          "adapter": {"type": "string", "minLength": 1, "description": "Language adapter that plans the operation."},
+          "operation": {"type": "string", "minLength": 1, "description": "Adapter operation whose plan is compared."},
+          "options": {"type": "object", "description": "Options passed to the adapter operation, as in an adapter request."},
+          "source": {"type": "string", "minLength": 1, "description": "Repository-relative YAML CI file whose run steps are searched."},
+          "expect": {"type": "string", "minLength": 1, "description": "CI command expected in a run step; quotes and whitespace are ignored."},
+          "allowed_extra": {"type": "array", "items": {"type": "string", "minLength": 1, "description": "One flag name, for example --workspace."}, "description": "Flag names the adapter plans that CI does not run."},
+          "allowed_missing": {"type": "array", "items": {"type": "string", "minLength": 1, "description": "One flag name, for example --workspace."}, "description": "Flag names CI runs that the adapter does not plan."},
+          "note": {"type": "string", "description": "Reason for allowed differences; shown to maintainers."}
+        }
+      }
+    },
+    "client_hooks_required": {
+      "type": "boolean",
+      "description": "Whether installation readiness requires the configured client hook integration."
+    },
+    "launcher_required": {
+      "type": "boolean",
+      "description": "Whether installation readiness requires a repository launcher."
+    },
+    "launcher": {
+      "type": "string",
+      "description": "Repository launcher path used by harness integration."
+    },
+    "adapter_tools": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Value for each named entry. Executable overrides keyed by native tool name."
+      },
+      "description": "Executable overrides keyed by native tool name."
+    },
+    "includes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Policy fragment paths resolved by the policy loader; their content participates in policy identity."
+      },
+      "description": "Policy fragment paths resolved by the policy loader; their content participates in policy identity."
+    },
+    "stage_templates": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "description": "Value for each named entry. Reusable stage definitions instantiated through stage_instances."
+      },
+      "description": "Reusable stage definitions instantiated through stage_instances."
+    },
+    "stage_instances": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "template",
+          "bindings"
+        ],
+        "properties": {
+          "template": {
+            "type": "string",
+            "description": "Name of the stage template to instantiate."
+          },
+          "bindings": {
+            "type": "object",
+            "description": "Values substituted into the selected stage template."
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional stage guidance overriding the expanded template description."
+          }
+        },
+        "description": "Value for each named entry. Named stages created by applying bindings to a named stage template."
+      },
+      "description": "Named stages created by applying bindings to a named stage template."
+    },
+    "repository_adapter": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Repository integration identifier, or null for no named repository integration."
+    },
+    "fingerprint_files": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Additional file paths to include in evidence fingerprints beyond normal repository inputs."
+      },
+      "description": "Additional file paths to include in evidence fingerprints beyond normal repository inputs."
+    },
+    "repository_tool": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One entry. Executable and separate argument strings; no shell interpretation unless a shell is explicitly invoked."
+          },
+          "minItems": 1,
+          "description": "Executable and separate argument strings; no shell interpretation unless a shell is explicitly invoked."
+        },
+        "options": {
+          "type": "object",
+          "description": "Repository-defined settings forwarded to the configured check executable."
+        },
+        "fingerprint_files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Helper scripts and local dependencies explicitly hashed with the repository executable identity."
+          },
+          "description": "Helper scripts and local dependencies explicitly hashed with the repository executable identity."
+        }
+      },
+      "required": [
+        "argv"
+      ],
+      "additionalProperties": false,
+      "description": "External repository-specific check executable configuration; null disables this extension."
+    }
+  },
+  "required": [
+    "version",
+    "completion_profile",
+    "profiles",
+    "stages"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:repository:1",
+  "title": "Shared repository policy v1",
+  "$defs": {
+    "Stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Executable and separate argument strings; no shell interpretation unless a shell is explicitly invoked."
+          },
+          "minItems": 1,
+          "description": "Executable and separate argument strings; no shell interpretation unless a shell is explicitly invoked."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Stage identifiers that must complete successfully before this stage runs."
+          },
+          "description": "Stage identifiers that must complete successfully before this stage runs."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum allowed execution time in seconds."
+        },
+        "require_env": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Environment variable names required before this stage can run."
+          },
+          "description": "Environment variable names required before this stage can run."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "description": "Value for each named entry. Environment overrides supplied to the stage process."
+          },
+          "description": "Environment overrides supplied to the stage process."
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Evidence category labels supplied by this stage, not measured line or branch coverage percentages."
+          },
+          "description": "Evidence category labels supplied by this stage, not measured line or branch coverage percentages."
+        },
+        "report": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional stage report location or value supplied with execution evidence."
+        },
+        "collect": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Path (placeholders expand) of a file the stage's tool writes outside the run directory."
+          },
+          "description": "Files copied to {run}/{stage}-{file name} after the stage, whatever its exit status; a missing file fails an otherwise passing stage."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional purpose and usage guidance for this stage; does not affect scheduling."
+        }
+      },
+      "required": [
+        "argv"
+      ],
+      "description": "One executable step in the verification dependency graph."
+    },
+    "ProfileInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "Short explanation of what the profile checks."
+        },
+        "when": {
+          "type": "string",
+          "description": "Guidance on which changes or workflow moments warrant this profile."
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Known configurations or behaviors this profile does not verify."
+          },
+          "description": "Known configurations or behaviors this profile does not verify."
+        },
+        "run_mode": {
+          "enum": [
+            "foreground",
+            "detach"
+          ],
+          "description": "Advisory launch mode: detach profiles run long and should start with verify --detach; verify in the foreground prints a notice and still runs."
+        }
+      },
+      "required": [
+        "description",
+        "when"
+      ],
+      "description": "Purpose, selection guidance and limits for a verification profile."
+    },
+    "RecommendationRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Profile names suggested when this recommendation rule matches."
+          },
+          "description": "Profile names suggested when this recommendation rule matches."
+        },
+        "prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Prefixes used to match relevant repository paths."
+          },
+          "description": "Prefixes used to match relevant repository paths."
+        },
+        "suffixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. File suffixes used to select applicable paths."
+          },
+          "description": "File suffixes used to select applicable paths."
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Exact names used by this matching rule."
+          },
+          "description": "Exact names used by this matching rule."
+        },
+        "intents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Declared intent labels that can trigger this recommendation."
+          },
+          "description": "Declared intent labels that can trigger this recommendation."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Explanation returned when the recommendation matches."
+        }
+      },
+      "required": [
+        "profiles",
+        "reason"
+      ],
+      "description": "Profile recommendation based on changed paths or declared intent."
+    },
+    "TaskPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required_decisions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Decision keys that must have nonempty answers for this task kind."
+          },
+          "description": "Decision keys that must have nonempty answers for this task kind."
+        },
+        "fixed_decisions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "description": "Value for each named entry. Decision keys and exact values required by repository policy."
+          },
+          "description": "Decision keys and exact values required by repository policy."
+        },
+        "required_coverage": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Evidence labels the selected stages must provide for this task kind."
+          },
+          "description": "Evidence labels the selected stages must provide for this task kind."
+        },
+        "required_reviews": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Review scopes required by this task kind."
+          },
+          "description": "Review scopes required by this task kind."
+        },
+        "required_approvals": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["intent", "spec", "plan"],
+            "description": "One approval stage that task.json must record for this task kind."
+          },
+          "description": "Approval stages whose human approval must be recorded in task.json (run task-approve); a missing stage is an assessment gap whether or not task.json has an approvals block. Optional: omitted means none required, and an approvals block that is present is still checked."
+        },
+        "completion_profile": {
+          "type": "string",
+          "description": "Profile that task completion requires for tasks of this kind; absent means the global completion_profile."
+        }
+      },
+      "required": [
+        "required_decisions",
+        "fixed_decisions",
+        "required_coverage",
+        "required_reviews"
+      ],
+      "description": "Repository requirements applied to tasks of one kind."
+    },
+    "AgentModelGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agents_dir": {
+          "type": "string",
+          "description": "Directory of agent definitions used to check requested model routing."
+        }
+      },
+      "required": [
+        "agents_dir"
+      ],
+      "description": "Agent-definition location for model-routing checks."
+    },
+    "ContractGate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "implementation_agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One implementation agent type that the contract gate denies before a task is ready."
+          },
+          "description": "Agent types (subagent_type) whose dispatch is denied before ready."
+        },
+        "comment_only_agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One agent type exempt from the contract gate for comment-only edits."
+          },
+          "description": "Roles exempt from the edit gate for comment-only changes."
+        }
+      },
+      "required": [],
+      "description": "Contract gate role lists."
+    },
+    "ToolRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Exact names used by this matching rule."
+          },
+          "description": "Exact names used by this matching rule."
+        },
+        "prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Executable-name prefixes matched by this direct-tool rule."
+          },
+          "description": "Executable-name prefixes matched by this direct-tool rule."
+        },
+        "argv_prefix": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. A leading invocation word; the first matches the program file name."
+          },
+          "description": "Leading words that identify a module or interpreter invocation, for example python3 -m pytest."
+        },
+        "allow_args": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Exact argument tokens that exempt a matching command from this tool rule."
+          },
+          "description": "Exact argument tokens that exempt a matching command from this tool rule."
+        },
+        "unless": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "type": "string",
+              "description": "Repository-declared operation to run when the rule matches."
+            },
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "One argument passed to the operation."
+              },
+              "description": "Arguments passed to the operation."
+            },
+            "json_key": {
+              "type": "string",
+              "description": "Top-level key of the JSON object on the operation's stdout that must equal json_equals; omit to use the exit code alone."
+            },
+            "json_equals": {
+              "type": "string",
+              "description": "Required string value of json_key."
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "description": "Condition that lifts the denial: the operation must exit 0 and, when json_key is set, report json_equals under it. The rule denies when the condition fails, cannot run or the repository executable is unavailable."
+        },
+        "message": {
+          "type": "string",
+          "description": "Diagnostic explaining why the matching direct command is blocked."
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "description": "One rule matching direct executable names or prefixes."
+    },
+    "ToolGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wrappers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One invocation-wrapper executable name."
+          },
+          "description": "Invocation-wrapper executable names, such as time or xcrun, unwrapped before direct-tool rule matching."
+        },
+        "allow_names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Executable names exempted from the configured direct-tool rules."
+          },
+          "description": "Executable names exempted from the configured direct-tool rules."
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolRule",
+            "description": "One entry. Ordered direct-tool rules matched by executable name or prefix."
+          },
+          "description": "Ordered direct-tool rules matched by executable name or prefix."
+        }
+      },
+      "required": [],
+      "description": "Configured wrapper allowances and rules for direct-tool commands."
+    },
+    "DeletionGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_lines": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Minimum deleted-line count for deletion-guard evaluation."
+        },
+        "percent": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Minimum deleted-line percentage for the proportional deletion guard."
+        },
+        "keep_backups": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Requested count of recent file backups to retain; the implementation keeps at least one."
+        }
+      },
+      "required": [],
+      "description": "Thresholds for large-deletion checks and retention of recovery snapshots."
+    },
+    "EditAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "suffixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. File suffixes used to select applicable paths."
+          },
+          "description": "File suffixes used to select applicable paths."
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Exact names used by this matching rule."
+          },
+          "description": "Exact names used by this matching rule."
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Executable and separate argument strings; no shell interpretation unless a shell is explicitly invoked."
+          },
+          "description": "Executable and separate argument strings; no shell interpretation unless a shell is explicitly invoked."
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum allowed execution time in seconds."
+        }
+      },
+      "required": [
+        "argv"
+      ],
+      "description": "Command selected by file name or suffix after an edit."
+    },
+    "HookPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "control_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Harness control files or directory prefixes reserved for control-editing roles."
+          },
+          "description": "Harness control files or directory prefixes reserved for control-editing roles."
+        },
+        "control_editing_roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Client-reported roles allowed to edit harness control paths."
+          },
+          "description": "Client-reported roles allowed to edit harness control paths."
+        },
+        "require_tools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Tool names checked as prerequisites for the hook integration."
+          },
+          "description": "Tool names checked as prerequisites for the hook integration."
+        },
+        "required_matchers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "description": "One entry. A host hook registration the repository expects in its host settings.",
+            "properties": {
+              "event": {"type": "string", "description": "Host hook event name, for example PreToolUse."},
+              "marker": {"type": "string", "description": "Substring that identifies the hook command in host settings."},
+              "tools": {
+                "type": "array",
+                "items": {"type": "string", "description": "One host tool name."},
+                "description": "Host tool names the matcher must include."
+              }
+            },
+            "required": ["event", "marker", "tools"],
+            "additionalProperties": false
+          },
+          "description": "Host hook registrations the repository expects in its host settings; checked by self-check."
+        },
+        "protected_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Repository path prefixes participating in functional-source protection."
+          },
+          "description": "Repository path prefixes participating in functional-source protection."
+        },
+        "protected_suffixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. File suffixes participating in functional-source protection."
+          },
+          "description": "File suffixes participating in functional-source protection."
+        },
+        "protected_names": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Exact filenames participating in functional-source protection."
+          },
+          "description": "Exact filenames participating in functional-source protection."
+        },
+        "editing_roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Client-reported roles allowed to edit protected functional source."
+          },
+          "description": "Client-reported roles allowed to edit protected functional source."
+        },
+        "protected_bash_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. A file name or path, or a prefix ending in *, that Bash commands may not use."
+          },
+          "description": "Files that Bash commands may not read, copy, source or redirect. Closes the Bash route left open by protected_names."
+        },
+        "test_editing_roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "Subagent type permitted to edit SDK test sources."
+          },
+          "description": "Roles restricted to test source edits, excluding shared support, CI fixtures and build registration."
+        },
+        "known_roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Subagent type named for activity attribution."
+          },
+          "description": "Subagent types named for activity attribution. Grants no editing permission."
+        },
+        "repair_roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Role allowed to repair a broken policy under tools/harness/."
+          },
+          "description": "Roles allowed to run the policy-repair path when harness policy fails to load. The empty role is always allowed."
+        },
+        "require_task": {
+          "type": "boolean",
+          "description": "Require task-bound completion when the applicable hook workflow demands verification."
+        },
+        "session_context": {
+          "type": "string",
+          "description": "Instruction text supplied by the session-start integration."
+        },
+        "shell_rules": {
+          "type": "string",
+          "description": "Short rules given to every session after session_context and to every subagent at its start (SubagentStart); the single source of that text."
+        },
+        "verification_command": {
+          "type": "string",
+          "description": "Launcher text used in hook instructions for running verification."
+        },
+        "snapshot_role": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional role for which comment-edit snapshots are captured."
+        },
+        "edit_actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EditAction",
+            "description": "One entry. Commands triggered by applicable post-edit file events."
+          },
+          "description": "Commands triggered by applicable post-edit file events."
+        },
+        "deletion_guard": {
+          "$ref": "#/$defs/DeletionGuard",
+          "description": "Thresholds and backup retention for large-deletion safeguards."
+        },
+        "tool_guard": {
+          "$ref": "#/$defs/ToolGuard",
+          "description": "Rules for discouraging direct native-tool execution outside the harness."
+        },
+        "agent_model_guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentModelGuard",
+              "description": "Configured guard settings."
+            },
+            {
+              "type": "null",
+              "description": "No configured guard."
+            }
+          ],
+          "description": "Optional agent-definition check for model routing; null disables this configured guard."
+        },
+        "contract_gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContractGate",
+              "description": "Configured gate settings."
+            },
+            {
+              "type": "null",
+              "description": "No configured gate."
+            }
+          ],
+          "description": "Optional gate that denies protected edits and implementation dispatch until a draft or the active task is at ready; null or absent disables the gate and task-waive."
+        }
+      },
+      "required": [],
+      "description": "Client lifecycle, routing, editing and verification hook settings."
+    },
+    "Profile": {
+      "type": "object",
+      "description": "Named verification stage selection with optional operator guidance; metadata does not trigger execution.",
+      "additionalProperties": false,
+      "required": [
+        "stages"
+      ],
+      "properties": {
+        "stages": {
+          "type": "array",
+          "description": "Selected stage identifiers; prerequisites are expanded automatically.",
+          "items": {
+            "type": "string",
+            "description": "Selected stage identifier."
+          }
+        },
+        "description": {
+          "type": "string",
+          "description": "What this profile verifies; inline guidance overrides the same legacy profile_info field."
+        },
+        "when": {
+          "type": "string",
+          "description": "When to select this profile; advisory guidance, not automatic scheduling."
+        },
+        "limitations": {
+          "type": "array",
+          "description": "Known coverage exclusions.",
+          "items": {
+            "type": "string",
+            "description": "One unverified behavior or configuration."
+          }
+        },
+        "run_mode": {
+          "enum": [
+            "foreground",
+            "detach"
+          ],
+          "description": "Advisory launch mode: detach profiles run long and should start with verify --detach; verify in the foreground prints a notice and still runs."
+        }
+      }
+    }
+  },
+  "description": "Repository policy for verification stages, task acceptance, evidence identity and client hooks."
+}

@@ -201,11 +201,9 @@ static int mock_socket_check_connect(const pn_socket_platform_ops_t* self,
 
 /*
  * Return the next scripted send result, or the given fallback when no
- * script is active. The script is shared by mock_socket_send and
- * mock_tls_send.
- * TODO(test-infra): the script is a single shared sequence; a test that
- * needs to drive plaintext and TLS sends independently in one run would
- * need a second script array. Not required by any current test.
+ * script is active. The script is a single sequence shared by
+ * mock_socket_send and mock_tls_send, so plaintext and TLS sends within one
+ * test consume it in call order.
  */
 static int mock_next_send_rc(int fallback)
 {
@@ -1587,6 +1585,716 @@ static void test_redirect_loop_capped(void** state)
     assert_int_equal(response.transport_error, PUBNUB_ERR_TRANSPORT);
     /* redirect_count is reset to 0 by conn_free_redirect on cap-exceeded path. */
     assert_int_equal(conn.redirect_count, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Redirect target host screening                                      */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char* origin;
+    const char* target;
+    int         allowed;
+} redirect_screen_case_t;
+
+static void run_redirect_screen_cases(const redirect_screen_case_t* cases,
+                                      size_t                        count)
+{
+    size_t i;
+    for (i = 0; i < count; i++) {
+        if (pn_redirect_host_allowed(cases[i].origin, cases[i].target)
+            != cases[i].allowed) {
+            fail_msg("origin=%s target=%s expected allowed=%d",
+                     cases[i].origin ? cases[i].origin : "(null)",
+                     cases[i].target,
+                     cases[i].allowed);
+        }
+    }
+}
+
+#define PUB "ps.pndsn.com"
+
+/** Every blocked class (loopback, unspecified, link-local) from a public origin. */
+static void test_redirect_screen_blocks_internal_literals(void** state)
+{
+    static const redirect_screen_case_t cases[] = {
+        /* loopback */
+        {PUB, "127.0.0.1",                                 0},
+        {PUB, "127.255.255.254",                           0},
+        {PUB, "127.0.0.1:8080",                            0},
+        {PUB, "localhost",                                 0},
+        {PUB, "LOCALHOST",                                 0},
+        {PUB, "LocalHost:8080",                            0},
+        {PUB, "localhost.",                                0},
+        {PUB, "api.localhost",                             0},
+        {PUB, "A.B.LOCALHOST",                             0},
+        {PUB, "[::1]",                                     0},
+        {PUB, "[::1]:8443",                                0},
+        {PUB, "[0:0:0:0:0:0:0:1]",                         0},
+        {PUB, "[0000:0000:0000:0000:0000:0000:0000:0001]", 0},
+        /* unspecified */
+        {PUB, "0.0.0.0",                                   0},
+        {PUB, "0.1.2.3",                                   0},
+        {PUB, "[::]",                                      0},
+        /* link-local, incl. cloud metadata */
+        {PUB, "169.254.169.254",                           0},
+        {PUB, "169.254.0.1:80",                            0},
+        {PUB, "[fe80::1]",                                 0},
+        {PUB, "[FE80::abcd]:443",                          0},
+        {PUB, "[febf::1]",                                 0},
+        /* IPv4-mapped / embedded, judged by the IPv4 part */
+        {PUB, "[::ffff:127.0.0.1]",                        0},
+        {PUB, "[::ffff:7f00:1]",                           0},
+        {PUB, "[0:0:0:0:0:ffff:169.254.169.254]",          0},
+        {PUB, "[::127.0.0.1]",                             0},
+    };
+    (void)state;
+    run_redirect_screen_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/** Public literals and DNS names stay allowed, including near-miss names. */
+static void test_redirect_screen_allows_public_targets(void** state)
+{
+    static const redirect_screen_case_t cases[] = {
+        {PUB, "cdn.example.com",         1},
+        {PUB, "cdn.example.com:8443",    1},
+        {PUB, "8.8.8.8",                 1},
+        {PUB, "1.1.1.1:443",             1},
+        {PUB, "[2001:4860:4860::8888]",  1},
+        {PUB, "[2001:db8::1]:443",       1},
+        {PUB, "[::ffff:8.8.8.8]",        1},
+        /* private ranges are deliberately allowed (on-prem deployments),
+         * from a public/DNS origin too */
+        {PUB, "10.0.0.1",                1},
+        {PUB, "10.255.255.255",          1},
+        {PUB, "172.16.0.1",              1},
+        {PUB, "172.31.255.255",          1},
+        {PUB, "192.168.1.1",             1},
+        {PUB, "192.168.1.1:8080",        1},
+        {PUB, "[fc00::1]",               1},
+        {PUB, "[fd12:3456:789a::1]",     1},
+        {PUB, "[fec0::1]",               1},
+        {PUB, "[::FFFF:10.1.2.3]",       1},
+        {PUB, "[::ffff:192.168.0.1]:80", 1},
+        {PUB, "[64:ff9b::10.0.0.1]",     1},
+        {PUB, "[::10.1.2.3]",            1},
+        /* just outside the private/link-local ranges */
+        {PUB, "172.15.255.255",          1},
+        {PUB, "172.32.0.1",              1},
+        {PUB, "192.167.1.1",             1},
+        {PUB, "192.169.1.1",             1},
+        {PUB, "11.0.0.1",                1},
+        {PUB, "169.253.1.1",             1},
+        {PUB, "169.255.1.1",             1},
+        {PUB, "126.0.0.1",               1},
+        {PUB, "128.0.0.1",               1},
+        {PUB, "[fe00::1]",               1},
+        {PUB, "[fbff::1]",               1},
+        {PUB, "[fe::1]",                 1},
+        /* names that merely contain "localhost" or look numeric-ish */
+        {PUB, "localhost.evil.com",      1},
+        {PUB, "evil-localhost.com",      1},
+        {PUB, "mylocalhost",             1},
+        {PUB, "notlocalhost",            1},
+        {PUB, "localhostx",              1},
+        {PUB, "127.0.0.1.evil.com",      1},
+        {PUB, "10.0.0.1.nip.io",         1},
+        {PUB, "7.de",                    1},
+        {PUB, "3.cafe",                  1},
+        {PUB, "1a.example.com",          1},
+    };
+    (void)state;
+    run_redirect_screen_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/** Non-canonical numeric forms the resolver would accept are rejected. */
+static void test_redirect_screen_rejects_noncanonical_numeric(void** state)
+{
+    static const redirect_screen_case_t cases[] = {
+        {PUB, "2130706433",     0}, /* 127.0.0.1 as a single integer */
+        {PUB, "0x7f000001",     0}, /* hex integer */
+        {PUB, "0x7f.1",         0}, /* hex + short form */
+        {PUB, "0x7f.0.0.1",     0}, /* hex octet */
+        {PUB, "0177.0.0.1",     0}, /* octal octet */
+        {PUB, "0177.0.0.01",    0},
+        {PUB, "127.1",          0}, /* short form */
+        {PUB, "127.0.1",        0},
+        {PUB, "10.1",           0},
+        {PUB, "3232235521",     0}, /* 192.168.0.1 as integer */
+        {PUB, "8.8.8.8.8",      0}, /* five parts */
+        {PUB, "1.2.3",          0},
+        {PUB, "08.8.8.8",       0}, /* leading zero */
+        {PUB, "010.0.0.1",      0},
+        {PUB, "00.0.0.1",       0},
+        {PUB, "256.1.1.1",      0}, /* octet overflow */
+        {PUB, "1.2.3.1000",     0},
+        {PUB, "127.0.0.1.",     0}, /* trailing dot */
+        {PUB, "1.1.1.1.",       0},
+        {PUB, "0",              0},
+        {PUB, "0x",             0},
+        {PUB, "",               0}, /* empty host */
+        {PUB, "user@127.0.0.1", 0}, /* userinfo */
+        {PUB, "a%31",           0},
+    };
+    (void)state;
+    run_redirect_screen_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/** IPv6 bracket handling: malformed forms are rejected, not guessed. */
+static void test_redirect_screen_ipv6_forms(void** state)
+{
+    static const redirect_screen_case_t cases[] = {
+        /* malformed brackets / literals */
+        {PUB, "[::1",                       0},
+        {PUB, "[]",                         0},
+        {PUB, "[::1]x",                     0}, /* span ends at ]; resolver sees [::1] too */
+        {PUB, "[fe80::1%25eth0]",           0}, /* zone id */
+        {PUB, "[::1::2]",                   0},
+        {PUB, "[:::1]",                     0},
+        {PUB, "[1:2:3:4:5:6:7:8:9]",        0},
+        {PUB, "[12345::1]",                 0},
+        {PUB, "[1:2:3:4:5:6:7]",            0},
+        {PUB, "[1::2:]",                    0},
+        {PUB, "[:1::2]",                    0},
+        {PUB, "[g::1]",                     0},
+        {PUB, "[example.com]",              0},
+        {PUB, "[8.8.8.8]",                  0},
+        {PUB, "[::ffff:127.1]",             0},
+        {PUB, "[::ffff:0177.0.0.1]",        0},
+        {PUB, "[1.2.3.4::]",                0},
+        {PUB, "[::1.2.3.4:1]",              0},
+        /* unbracketed colon text: the resolver sees the part before the
+         * last colon, so "::1:80" is the literal ::1. */
+        {PUB, "::1:80",                     0},
+        {PUB, "::ffff:127.0.0.1:80",        0},
+        {PUB, "a:b:c",                      0},
+        /* valid public compressed forms */
+        {PUB, "[2001:db8::]",               1},
+        {PUB, "[1:2:3:4:5:6:7::]",          1},
+        {PUB, "[1::8]",                     1},
+        {PUB, "[2606:4700:4700::1111]:443", 1},
+    };
+    (void)state;
+    run_redirect_screen_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/** Origin-class rule: loopback/link-local targets need an equally sensitive origin. */
+static void test_redirect_screen_origin_class_rule(void** state)
+{
+    static const redirect_screen_case_t cases[] = {
+        /* private origin: same class and public allowed, escalation refused */
+        {"10.0.0.5",       "10.0.0.6",        1},
+        {"10.0.0.5:8080",  "192.168.1.1:80",  1},
+        {"10.0.0.5",       "[fd00::1]",       1},
+        {"10.0.0.5",       "cdn.example.com", 1},
+        {"10.0.0.5",       "169.254.169.254", 0},
+        {"10.0.0.5",       "[fe80::1]",       0},
+        {"10.0.0.5",       "127.0.0.1",       0},
+        {"10.0.0.5",       "localhost",       0},
+        {"10.0.0.5",       "0x7f.1",          0},
+        {"[fd00::5]:443",  "[fd00::6]",       1},
+        {"[fd00::5]:443",  "10.1.1.1",        1},
+        {"[fd00::5]:443",  "[::1]",           0},
+        /* link-local origin */
+        {"169.254.1.1",    "169.254.169.254", 1},
+        {"169.254.1.1",    "10.0.0.1",        1},
+        {"169.254.1.1",    "127.0.0.1",       0},
+        {"[fe80::1]",      "[fe80::2]",       1},
+        {"[fe80::1]",      "[::1]",           0},
+        /* loopback origin (local development / test server) */
+        {"127.0.0.1",      "127.0.0.1:9000",  1},
+        {"127.0.0.1:8080", "localhost",       1},
+        {"localhost",      "[::1]",           1},
+        {"localhost:8080", "192.168.1.1",     1},
+        {"LOCALHOST",      "169.254.169.254", 1},
+        {"[::1]:8443",     "10.0.0.1",        1},
+        {"dev.localhost",  "127.0.0.1",       1},
+        {"127.0.0.1",      "cdn.example.com", 1},
+        {"127.0.0.1",      "0x7f.1",          0}, /* non-canonical stays rejected */
+        {"127.0.0.1",      "",                0},
+        /* public / DNS origin: private targets allowed, loopback and
+         * link-local refused */
+        {PUB,              "10.0.0.1",        1},
+        {PUB ":443",       "10.0.0.1",        1},
+        {PUB,              "127.0.0.1",       0},
+        {PUB ":443",       "169.254.169.254", 0},
+        /* unclassifiable or missing origin counts as public */
+        {"0x7f.1",         "127.0.0.1",       0},
+        {"2130706433",     "169.254.169.254", 0},
+        {"[bad",           "127.0.0.1",       0},
+        {NULL,             "127.0.0.1",       0},
+        {"2130706433",     "10.0.0.1",        1},
+        {"[bad",           "10.0.0.1",        1},
+        {NULL,             "10.0.0.1",        1},
+        {NULL,             "cdn.example.com", 1},
+    };
+    (void)state;
+    run_redirect_screen_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/** Build "<prefix><fill...>" of exactly @p total bytes into @p buf. */
+static void make_padded_host(char* buf, size_t total, const char* head, const char* tail)
+{
+    size_t head_len = strlen(head);
+    size_t tail_len = strlen(tail);
+    size_t pad      = total - head_len - tail_len;
+
+    memcpy(buf, head, head_len);
+    memset(buf + head_len, '0', pad);
+    memcpy(buf + head_len + pad, tail, tail_len);
+    buf[total] = '\0';
+}
+
+/**
+ * The screened text must equal the resolved text: conn_extract_hostname keeps
+ * only PUBNUB_CFG_MAX_HOSTNAME_LEN-1 bytes, so longer spans are refused.
+ */
+static void test_redirect_screen_hostname_length_bound(void** state)
+{
+    char host[PUBNUB_CFG_MAX_HOSTNAME_LEN + 64];
+    char resolved[PUBNUB_CFG_MAX_HOSTNAME_LEN];
+    char longer[PUBNUB_CFG_MAX_HOSTNAME_LEN + 64];
+
+    (void)state;
+
+    /* (a) zero-padded "0x00..7f.0.0.1" fills MAX-1 bytes exactly, then
+     * ".evil.com" follows: the resolver would see the truncated loopback. */
+    make_padded_host(host, PUBNUB_CFG_MAX_HOSTNAME_LEN - 1, "0x", "7f.0.0.1");
+    conn_extract_hostname(host, resolved, sizeof(resolved));
+    assert_int_equal(pn_classify_host(resolved, strlen(resolved)),
+                     PN_HOST_CLASS_INVALID); /* non-canonical on its own */
+    strcat(host, ".evil.com");
+    assert_int_equal(pn_redirect_host_allowed(PUB, host), 0);
+    assert_int_equal(pn_redirect_host_allowed("127.0.0.1", host), 0);
+
+    /* (b) legal public name, span exactly MAX-1 bytes: still allowed. */
+    make_padded_host(host, PUBNUB_CFG_MAX_HOSTNAME_LEN - 1, "a", ".example.com");
+    assert_int_equal(strlen(host), (size_t)PUBNUB_CFG_MAX_HOSTNAME_LEN - 1);
+    assert_int_equal(pn_redirect_host_allowed(PUB, host), 1);
+    /* with a port suffix the span is unchanged */
+    strcat(host, ":443");
+    assert_int_equal(pn_redirect_host_allowed(PUB, host), 1);
+
+    /* (c) span of MAX bytes, and longer: refused. */
+    make_padded_host(host, PUBNUB_CFG_MAX_HOSTNAME_LEN, "a", ".example.com");
+    assert_int_equal(pn_redirect_host_allowed(PUB, host), 0);
+    make_padded_host(longer, PUBNUB_CFG_MAX_HOSTNAME_LEN + 40, "a", ".example.com");
+    assert_int_equal(pn_redirect_host_allowed(PUB, longer), 0);
+    /* an over-long origin counts as PUBLIC: private target is refused */
+    assert_int_equal(pn_redirect_host_allowed(longer, "127.0.0.1"), 0);
+    assert_int_equal(pn_redirect_host_allowed(longer, "10.0.0.1"), 1);
+}
+
+/** Debian-style IPv6 loopback aliases are LOOPBACK (case-insensitive). */
+static void test_redirect_screen_ip6_loopback_names(void** state)
+{
+    static const redirect_screen_case_t cases[] = {
+        {PUB,             "ip6-localhost",         0},
+        {PUB,             "IP6-LOCALHOST:80",      0},
+        {PUB,             "ip6-localhost.",        0},
+        {PUB,             "ip6-loopback",          0},
+        {PUB,             "Ip6-Loopback.",         0},
+        {PUB,             "ip6-loopback.evil.com", 1},
+        {PUB,             "xip6-localhost",        1},
+        {PUB,             "ip6-loopbackx",         1},
+        {"ip6-localhost", "127.0.0.1",             1},
+        {"10.0.0.1",      "ip6-loopback",          0},
+    };
+    (void)state;
+    run_redirect_screen_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/**
+ * pn_parse_redirect_url: refusal returns PUBNUB_ERR_INVALID_ARGUMENT, leaves
+ * both outputs NULL and does not leak (mock allocator tracks live blocks).
+ */
+static void test_redirect_parse_url_screening(void** state)
+{
+    char*        host    = NULL;
+    char*        path    = NULL;
+    uint8_t      secure  = 0;
+    uint16_t     port    = 0;
+    uint8_t      refused = 9;
+    pubnub_res_t rc;
+
+    (void)state;
+    mock_reset();
+
+    rc = pn_parse_redirect_url("https://169.254.169.254/latest/meta-data",
+                               PUB,
+                               &mock_allocator,
+                               &host,
+                               &path,
+                               &secure,
+                               &port,
+                               &refused);
+    assert_int_equal(rc, PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_null(host);
+    assert_null(path);
+    assert_int_equal(refused, 1);
+
+    rc = pn_parse_redirect_url(
+        "http://[::1]:8080/x", PUB, &mock_allocator, &host, &path, &secure, &port, &refused);
+    assert_int_equal(rc, PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_null(host);
+    assert_null(path);
+    assert_int_equal(refused, 1);
+
+    rc = pn_parse_redirect_url(
+        "https://0x7f.1/", PUB, &mock_allocator, &host, &path, &secure, &port, &refused);
+    assert_int_equal(rc, PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_null(host);
+    assert_null(path);
+    assert_int_equal(refused, 1);
+
+    /* Header-unsafe host byte: refusal. */
+    refused = 0;
+    rc      = pn_parse_redirect_url(
+        "https://a b/x", PUB, &mock_allocator, &host, &path, &secure, &port, &refused);
+    assert_int_equal(rc, PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_null(host);
+    assert_null(path);
+    assert_int_equal(refused, 1);
+
+    refused = 1;
+    rc      = pn_parse_redirect_url(
+        "https://a\r\nX: y/x", PUB, &mock_allocator, &host, &path, &secure, &port, &refused);
+    assert_int_equal(rc, PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_int_equal(refused, 1);
+
+    /* Ordinary parse failures: error but not a security refusal. */
+    refused = 1;
+    rc      = pn_parse_redirect_url(
+        "/relative/path", PUB, &mock_allocator, &host, &path, &secure, &port, &refused);
+    assert_int_equal(rc, PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_int_equal(refused, 0);
+
+    refused = 1;
+    rc      = pn_parse_redirect_url(
+        "ftp://example.com/x", PUB, &mock_allocator, &host, &path, &secure, &port, &refused);
+    assert_int_equal(rc, PUBNUB_ERR_INVALID_ARGUMENT);
+    assert_int_equal(refused, 0);
+
+    /* Same targets with a private origin: allowed and parsed with port. */
+    rc = pn_parse_redirect_url("http://10.2.3.4:8080/a/b?c=d",
+                               "10.0.0.1",
+                               &mock_allocator,
+                               &host,
+                               &path,
+                               &secure,
+                               &port,
+                               &refused);
+    assert_int_equal(rc, PUBNUB_OK);
+    assert_int_equal(refused, 0);
+    assert_string_equal(host, "10.2.3.4:8080");
+    assert_string_equal(path, "a/b?c=d");
+    assert_int_equal(secure, 0);
+    assert_int_equal(port, 8080);
+    pn_strfree(host, &mock_allocator);
+    pn_strfree(path, &mock_allocator);
+
+    rc = pn_parse_redirect_url("https://[::1]:8443/p",
+                               "localhost",
+                               &mock_allocator,
+                               &host,
+                               &path,
+                               &secure,
+                               &port,
+                               &refused);
+    assert_int_equal(rc, PUBNUB_OK);
+    assert_int_equal(refused, 0);
+    assert_string_equal(host, "[::1]:8443");
+    assert_int_equal(port, 8443);
+    pn_strfree(host, &mock_allocator);
+    pn_strfree(path, &mock_allocator);
+}
+
+/**
+ * Drive a first request to a 307 carrying @p location and run the redirect
+ * decision. Returns the connection state after the decision tick.
+ */
+static pn_conn_state_t drive_redirect_decision(pn_socket_connection_t* conn,
+                                               pn_socket_transport_t* transport,
+                                               pubnub_http_request_t* request,
+                                               pubnub_http_response_t* response,
+                                               const char*             location)
+{
+    static char     resp_buf[256];
+    pn_conn_state_t s;
+    int             guard;
+
+    mock_reset();
+    snprintf(resp_buf,
+             sizeof(resp_buf),
+             "HTTP/1.1 307 Temporary Redirect\r\nContent-Length: 0\r\n"
+             "Location: %s\r\n\r\n",
+             location);
+    mock_state.recv_data                 = (const uint8_t*)resp_buf;
+    mock_state.recv_data_len             = strlen(resp_buf);
+    mock_state.resp_headers[0].key.ptr   = "Location";
+    mock_state.resp_headers[0].key.len   = 8;
+    mock_state.resp_headers[0].value.ptr = location;
+    mock_state.resp_headers[0].value.len = strlen(location);
+    mock_state.resp_header_count         = 1;
+
+    *transport                = make_transport();
+    transport->allocator      = &mock_allocator;
+    request->follow_redirects = 1;
+    memset(response, 0, sizeof(*response));
+
+    pn_connection_init(conn);
+    conn->rx_buf.data = mock_rx_buf;
+    conn->rx_buf.cap  = sizeof(mock_rx_buf);
+    assert_int_equal(pn_connection_start(conn, request, response, transport), 0);
+
+    s = conn->state;
+    for (guard = 0; guard < 10 && PN_CONN_COMPLETE != s; guard++) {
+        s = pn_connection_tick(conn, transport);
+    }
+    assert_int_equal(s, PN_CONN_COMPLETE);
+    return pn_connection_tick(conn, transport);
+}
+
+/** Assert the request failed after a security-refused redirect. */
+static void assert_redirect_failed(const pn_socket_connection_t* conn,
+                                   pn_conn_state_t               s,
+                                   const pubnub_http_response_t* response)
+{
+    assert_int_equal(s, PN_CONN_FAILED);
+    assert_int_equal(conn->state, PN_CONN_FAILED);
+    assert_true(PN_INVALID_SOCKET == conn->socket);
+    assert_null(conn->redirect_host);
+    assert_null(conn->redirect_path);
+    assert_int_equal(conn->redirect_count, 0);
+    assert_int_equal(response->completion, PUBNUB_HTTP_ERROR);
+    assert_int_equal(response->transport_error, PUBNUB_ERR_TRANSPORT);
+}
+
+/** A public origin redirected to a loopback literal is not followed. */
+static void test_redirect_fsm_blocks_loopback_from_public_origin(void** state)
+{
+    pn_socket_connection_t conn;
+    pn_socket_transport_t  transport;
+    pubnub_http_request_t  request = make_request();
+    pubnub_http_response_t response;
+    pn_conn_state_t        s;
+
+    (void)state;
+    s = drive_redirect_decision(
+        &conn, &transport, &request, &response, "https://127.0.0.1/secret");
+    /* Security refusal fails the request like the https->http downgrade. */
+    assert_redirect_failed(&conn, s, &response);
+    pn_connection_reset(&conn, &transport);
+}
+
+/** Cloud metadata address and non-canonical numeric host are refused too. */
+static void test_redirect_fsm_blocks_metadata_and_noncanonical(void** state)
+{
+    static const char* const locs[] = {"https://169.254.169.254/latest/",
+                                       "https://2130706433/",
+                                       "https://0x7f.1/",
+                                       "https://[::ffff:127.0.0.1]/",
+                                       "https://LOCALHOST:9/"};
+    size_t                   i;
+
+    (void)state;
+    for (i = 0; i < sizeof(locs) / sizeof(locs[0]); i++) {
+        pn_socket_connection_t conn;
+        pn_socket_transport_t  transport;
+        pubnub_http_request_t  request = make_request();
+        pubnub_http_response_t response;
+        pn_conn_state_t        s;
+
+        s = drive_redirect_decision(&conn, &transport, &request, &response, locs[i]);
+        if (PN_CONN_FAILED != s) {
+            fail_msg("redirect to %s was not refused", locs[i]);
+        }
+        assert_redirect_failed(&conn, s, &response);
+        pn_connection_reset(&conn, &transport);
+    }
+}
+
+/** A header-unsafe host in Location is a security refusal: request fails. */
+static void test_redirect_fsm_header_unsafe_host_fails_request(void** state)
+{
+    static const char* const locs[] = {"https://evil.com\r\nX-Injected: 1/x",
+                                       "https://a b.example.com/x"};
+    size_t                   i;
+
+    (void)state;
+    for (i = 0; i < sizeof(locs) / sizeof(locs[0]); i++) {
+        pn_socket_connection_t conn;
+        pn_socket_transport_t  transport;
+        pubnub_http_request_t  request = make_request();
+        pubnub_http_response_t response;
+        pn_conn_state_t        s;
+
+        s = drive_redirect_decision(&conn, &transport, &request, &response, locs[i]);
+        assert_redirect_failed(&conn, s, &response);
+        pn_connection_reset(&conn, &transport);
+    }
+}
+
+/** Ordinary unparseable Location is not a refusal: the 3xx is returned. */
+static void test_redirect_fsm_unparseable_location_returns_3xx(void** state)
+{
+    static const char* const locs[] = {
+        "/relative/path", "ftp://example.com/x", "example.com/no-scheme"};
+    size_t i;
+
+    (void)state;
+    for (i = 0; i < sizeof(locs) / sizeof(locs[0]); i++) {
+        pn_socket_connection_t conn;
+        pn_socket_transport_t  transport;
+        pubnub_http_request_t  request = make_request();
+        pubnub_http_response_t response;
+        pn_conn_state_t        s;
+
+        s = drive_redirect_decision(&conn, &transport, &request, &response, locs[i]);
+        assert_int_not_equal(s, PN_CONN_FAILED);
+        assert_int_not_equal(s, PN_CONN_CONNECTING);
+        assert_null(conn.redirect_host);
+        assert_int_equal(response.status_code, 307);
+        assert_int_equal(response.completion, PUBNUB_HTTP_COMPLETE);
+        pn_connection_reset(&conn, &transport);
+    }
+}
+
+/** A public redirect from a public origin still works (regression guard). */
+static void test_redirect_fsm_follows_public_target(void** state)
+{
+    pn_socket_connection_t conn;
+    pn_socket_transport_t  transport;
+    pubnub_http_request_t  request = make_request();
+    pubnub_http_response_t response;
+    pn_conn_state_t        s;
+
+    (void)state;
+    s = drive_redirect_decision(
+        &conn, &transport, &request, &response, "https://8.8.8.8:8443/x");
+    assert_int_equal(s, PN_CONN_CONNECTING);
+    assert_string_equal(conn.redirect_host, "8.8.8.8:8443");
+    assert_int_equal(conn.redirect_count, 1);
+    pn_connection_reset(&conn, &transport);
+}
+
+/** A private/loopback origin may follow a redirect within its own class. */
+static void test_redirect_fsm_follows_when_origin_is_private(void** state)
+{
+    static const struct {
+        const char* origin;
+        const char* location;
+        const char* want_host;
+    } cases[] = {
+        {"127.0.0.1:8080", "https://127.0.0.1:9090/files/a", "127.0.0.1:9090"},
+        {"localhost:8080", "https://[::1]:9090/files/a",     "[::1]:9090"    },
+        {"10.0.0.5",       "https://10.0.0.9/files/a",       "10.0.0.9"      },
+        {"192.168.1.10",   "https://172.16.0.4/files/a",     "172.16.0.4"    },
+    };
+
+    size_t i;
+
+    (void)state;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        pn_socket_connection_t conn;
+        pn_socket_transport_t  transport;
+        pubnub_http_request_t  request = make_request();
+        pubnub_http_response_t response;
+        pn_conn_state_t        s;
+
+        request.host = cases[i].origin;
+        s            = drive_redirect_decision(
+            &conn, &transport, &request, &response, cases[i].location);
+        if (PN_CONN_CONNECTING != s || NULL == conn.redirect_host
+            || 0 != strcmp(conn.redirect_host, cases[i].want_host)) {
+            fail_msg("origin %s -> %s not followed", cases[i].origin, cases[i].location);
+        }
+        pn_connection_reset(&conn, &transport);
+    }
+}
+
+/** A public/DNS origin may follow a redirect to a private literal (on-prem). */
+static void test_redirect_fsm_follows_private_target_from_public_origin(void** state)
+{
+    static const struct {
+        const char* location;
+        const char* want_host;
+    } cases[] = {
+        {"https://10.1.2.3:9000/files/a", "10.1.2.3:9000"},
+        {"https://192.168.0.7/files/a",   "192.168.0.7"  },
+        {"https://[fd00::7]/files/a",     "[fd00::7]"    },
+    };
+
+    size_t i;
+
+    (void)state;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        pn_socket_connection_t conn;
+        pn_socket_transport_t  transport;
+        pubnub_http_request_t  request = make_request();
+        pubnub_http_response_t response;
+        pn_conn_state_t        s;
+
+        s = drive_redirect_decision(
+            &conn, &transport, &request, &response, cases[i].location);
+        if (PN_CONN_CONNECTING != s || NULL == conn.redirect_host
+            || 0 != strcmp(conn.redirect_host, cases[i].want_host)) {
+            fail_msg("redirect to %s was not followed", cases[i].location);
+        }
+        pn_connection_reset(&conn, &transport);
+    }
+}
+
+/** A private origin must not escalate to loopback or link-local. */
+static void test_redirect_fsm_blocks_escalation_from_private_origin(void** state)
+{
+    static const char* const locs[] = {"https://127.0.0.1/",
+                                       "https://169.254.169.254/"};
+    size_t                   i;
+
+    (void)state;
+    for (i = 0; i < sizeof(locs) / sizeof(locs[0]); i++) {
+        pn_socket_connection_t conn;
+        pn_socket_transport_t  transport;
+        pubnub_http_request_t  request = make_request();
+        pubnub_http_response_t response;
+        pn_conn_state_t        s;
+
+        request.host = "10.0.0.5";
+        s = drive_redirect_decision(&conn, &transport, &request, &response, locs[i]);
+        if (PN_CONN_FAILED != s) {
+            fail_msg("redirect to %s was not refused", locs[i]);
+        }
+        assert_redirect_failed(&conn, s, &response);
+        pn_connection_reset(&conn, &transport);
+    }
+}
+
+/**
+ * Chain: private origin -> private hop -> loopback is refused on the second
+ * hop because the effective host is now the private hop (no escalation).
+ */
+static void test_redirect_fsm_keeps_effective_host_as_origin(void** state)
+{
+    pn_socket_connection_t conn;
+    pn_socket_transport_t  transport;
+    pubnub_http_request_t  request = make_request();
+    pubnub_http_response_t response;
+    pn_conn_state_t        s;
+
+    (void)state;
+    request.host = "127.0.0.1";
+    s            = drive_redirect_decision(
+        &conn, &transport, &request, &response, "https://10.0.0.9/a");
+    assert_int_equal(s, PN_CONN_CONNECTING);
+    assert_string_equal(conn.redirect_host, "10.0.0.9");
+
+    /* The effective host (10.0.0.9) is now private: loopback is refused. */
+    assert_int_equal(
+        pn_redirect_host_allowed(conn_effective_host(&conn), "127.0.0.1"), 0);
+    assert_int_equal(
+        pn_redirect_host_allowed(conn_effective_host(&conn), "10.9.9.9"), 1);
+    pn_connection_reset(&conn, &transport);
 }
 #endif /* PUBNUB_CFG_SOCKET_MAX_REDIRECTS > 0 */
 
@@ -4294,6 +5002,23 @@ int main(void)
 #if PUBNUB_CFG_SOCKET_MAX_REDIRECTS > 0
         cmocka_unit_test(test_redirect_followed_once),
         cmocka_unit_test(test_redirect_loop_capped),
+        cmocka_unit_test(test_redirect_screen_blocks_internal_literals),
+        cmocka_unit_test(test_redirect_screen_allows_public_targets),
+        cmocka_unit_test(test_redirect_screen_rejects_noncanonical_numeric),
+        cmocka_unit_test(test_redirect_screen_ipv6_forms),
+        cmocka_unit_test(test_redirect_screen_origin_class_rule),
+        cmocka_unit_test(test_redirect_screen_hostname_length_bound),
+        cmocka_unit_test(test_redirect_screen_ip6_loopback_names),
+        cmocka_unit_test(test_redirect_parse_url_screening),
+        cmocka_unit_test(test_redirect_fsm_blocks_loopback_from_public_origin),
+        cmocka_unit_test(test_redirect_fsm_blocks_metadata_and_noncanonical),
+        cmocka_unit_test(test_redirect_fsm_header_unsafe_host_fails_request),
+        cmocka_unit_test(test_redirect_fsm_unparseable_location_returns_3xx),
+        cmocka_unit_test(test_redirect_fsm_follows_public_target),
+        cmocka_unit_test(test_redirect_fsm_follows_private_target_from_public_origin),
+        cmocka_unit_test(test_redirect_fsm_follows_when_origin_is_private),
+        cmocka_unit_test(test_redirect_fsm_blocks_escalation_from_private_origin),
+        cmocka_unit_test(test_redirect_fsm_keeps_effective_host_as_origin),
 #endif
         cmocka_unit_test(test_tls_handshake_serialized_same_host),
         cmocka_unit_test(test_tls_handshake_not_serialized_different_host),

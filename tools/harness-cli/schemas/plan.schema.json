@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:plan:1",
+  "title": "Harness plan",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of this JSON interface; currently 1."
+    },
+    "task_hash": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Hash binding the result to the task contract; null where no bound task is available."
+    },
+    "policy_hash": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Hash binding the plan to the loaded repository policy."
+    },
+    "baseline": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Git reference used as the change baseline; generated task plans bind it to a resolved commit."
+    },
+    "source_fingerprint": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identity of source inputs, configured environment/tools, policy and runner used for freshness checks."
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One entry. Verification profile names selected by the bound task plan."
+      },
+      "minItems": 1,
+      "description": "Verification profile names selected by the bound task plan."
+    },
+    "required_stages": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One entry. Stage identifiers selected by the plan, including transitive prerequisites."
+      },
+      "minItems": 1,
+      "description": "Stage identifiers selected by the plan, including transitive prerequisites."
+    },
+    "review_scopes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "description": "One entry. Distinct review responsibilities required for task acceptance."
+      },
+      "minItems": 1,
+      "description": "Distinct review responsibilities required for task acceptance."
+    },
+    "requirements": {
+      "type": "array",
+      "description": "Task requirements with proof derived from plan.md: verification (tested when listed under ## Red targets, reviewed_only when under ## Reviewed-only exceptions), tests (the CTest names in row order) and exception_reason. Bound by plan_hash, so a plan.md edit changes the plan.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "description": "Requirement ID."},
+          "outcome": {"type": "string", "minLength": 1, "description": "Observable outcome from task.json."},
+          "evidence_required": {"type": "array", "items": {"type": "string", "description": "One evidence label."}, "description": "Evidence labels from task.json."},
+          "coverage_paths": {"type": "array", "items": {"type": "string", "description": "One path or directory prefix."}, "description": "Paths from task.json; absent when not set."},
+          "coverage_mode": {"type": "string", "enum": ["advisory", "gate"], "description": "Mode from task.json; absent when not set."},
+          "verification": {"type": "string", "enum": ["tested", "reviewed_only"], "description": "Derived from plan.md."},
+          "tests": {"type": "array", "items": {"type": "string", "minLength": 1, "description": "One planned CTest name."}, "description": "CTest names from plan.md ## Red targets, matched by exact equality with junit testcase names; empty for reviewed_only."},
+          "exception_reason": {"type": "string", "description": "Reason from plan.md ## Reviewed-only exceptions; present only for reviewed_only."}
+        },
+        "required": ["id", "outcome", "evidence_required", "verification", "tests"],
+        "additionalProperties": false,
+        "description": "One requirement with derived proof."
+      }
+    },
+    "assessment": {
+      "type": "object",
+      "properties": {
+        "ready": {
+          "type": "boolean",
+          "description": "Whether structural assessment found no outstanding gaps; not proof that verification ran."
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One entry. Missing decisions, coverage or other conditions found during assessment."
+          },
+          "description": "Missing decisions, coverage or other conditions found during assessment."
+        },
+        "available_coverage": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "description": "One entry. Coverage labels declared by selected stages; not yet proof of successful execution."
+          },
+          "description": "Coverage labels declared by selected stages; not yet proof of successful execution."
+        },
+        "unverified_static": {
+          "type": "array",
+          "description": "Planned tests (plan.md ## Red targets) whose exact name is not a literal in the tests/ CMake files; informational, since complete verifies every planned name against passing junit results.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "requirement": {"type": "string", "description": "Requirement ID that cites the test."},
+              "test": {"type": "string", "description": "Cited test name that was not found as a literal."},
+              "note": {"type": "string", "description": "Why the name is unverified and what verifies it."}
+            },
+            "required": ["requirement", "test", "note"],
+            "additionalProperties": false,
+            "description": "One cited test name without a static match."
+          }
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Explanatory context or limits on interpreting this result."
+        }
+      },
+      "required": [
+        "ready",
+        "gaps",
+        "available_coverage",
+        "note"
+      ],
+      "additionalProperties": false,
+      "description": "Readiness assessment used to build the task plan."
+    },
+    "documents": {
+      "type": "object",
+      "description": "Digests of the task documents when the plan was written. task-open refuses with 'plan stale: FILE changed; rerun task-plan' when a recorded digest differs from the current file.",
+      "properties": {
+        "task_json": {"type": ["string", "null"], "description": "Digest of task.json bytes."},
+        "plan_md": {"type": ["string", "null"], "description": "Digest of plan.md bytes; null when no plan.md applies."},
+        "approvals": {"type": ["string", "null"], "description": "sha256 of the canonical approvals block; null when task.json has none."}
+      },
+      "required": ["task_json", "plan_md", "approvals"],
+      "additionalProperties": false
+    },
+    "edit_paths": {
+      "type": ["array", "null"],
+      "description": "Checkout-relative files and DIR/ prefixes parsed from plan.md '## Edit paths'; null when no plan.md applies. A changed path outside them is reported by task-brief and complete.",
+      "items": {"type": "string", "description": "One edit path or directory prefix ending with a slash."}
+    },
+    "plan_hash": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Hash binding evidence or approval to a specific execution plan; null when unavailable."
+    },
+    "checkout": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Checkout path to which the generated plan is bound."
+    }
+  },
+  "required": [
+    "schema_version",
+    "task_hash",
+    "policy_hash",
+    "baseline",
+    "source_fingerprint",
+    "profiles",
+    "required_stages",
+    "review_scopes",
+    "requirements",
+    "assessment",
+    "plan_hash",
+    "checkout"
+  ],
+  "additionalProperties": false,
+  "description": "Generated task execution plan binding the contract, policy, source state and required checks."
+}

@@ -136,10 +136,10 @@ static pubnub_buffer_t stdlib_buf_acquire(pubnub_allocator_provider_t* self,
     }
     uint8_t*        data = (uint8_t*)malloc(cap);
     pubnub_buffer_t buf  = {
-         .data    = data,
-         .len     = 0,
-         .cap     = data != NULL ? cap : 0,
-         .purpose = purpose,
+        .data    = data,
+        .len     = 0,
+        .cap     = NULL != data ? cap : 0,
+        .purpose = purpose,
     };
     return buf;
 }

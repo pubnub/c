@@ -86,10 +86,10 @@ static void* cc_publish_thread(void* arg)
     pubnub_future_t fut;
 
     fut       = pubnub_publish(a->ctx,
-                         &(pubnub_publish_opts_t){
+                               &(pubnub_publish_opts_t){
                                    .channel = a->channel,
                                    .message = a->message,
-                         });
+                               });
     a->result = pubnub_await(fut);
     pubnub_future_release(fut);
     return NULL;

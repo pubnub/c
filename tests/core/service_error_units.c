@@ -209,27 +209,28 @@ typedef struct {
     pn_request_t*     slot;
 } fixture_t;
 
-static pubnub_config_t fixture_config(void)
+static pubnub_config_t fixture_config(pubnub_serialization_provider_t* serial)
 {
     pubnub_config_t cfg = pubnub_config_defaults();
     cfg.subscribe_key   = "sub-c-test";
     cfg.user_id         = "test-user";
     cfg.allocator       = &s_alloc;
     cfg.transport       = &s_transport;
-    cfg.serialization   = pn_serialization_default();
+    cfg.serialization   = serial;
     cfg.platform        = &s_platform;
     cfg.crypto_module   = NULL;
     cfg.logger          = NULL;
     return cfg;
 }
 
-static void fixture_init(fixture_t* fix)
+static void fixture_init_with_serial(fixture_t*                       fix,
+                                     pubnub_serialization_provider_t* serial)
 {
     size_t sz = pubnub_context_size();
     fix->ctx  = (pubnub_context_t*)test_calloc(1, sz);
     assert_non_null(fix->ctx);
 
-    pubnub_config_t cfg = fixture_config();
+    pubnub_config_t cfg = fixture_config(serial);
     assert_int_equal(pubnub_init(fix->ctx, &cfg), PUBNUB_OK);
 
     assert_int_equal(pn_request_pool_acquire(
@@ -244,6 +245,11 @@ static void fixture_init(fixture_t* fix)
      * resolves it. */
     fix->slot->state = PN_REQUEST_IN_FLIGHT;
     pn_request_on_success(fix->slot, PUBNUB_OK);
+}
+
+static void fixture_init(fixture_t* fix)
+{
+    fixture_init_with_serial(fix, pn_serialization_default());
 }
 
 static void fixture_teardown(fixture_t* fix)
@@ -279,6 +285,48 @@ static void variant_array_publish_should_fold_failure(void** state)
     assert_int_equal(err.error_flag, 1);
     assert_int_equal(err.message.len, 9);
     assert_int_equal(0, memcmp(err.message.ptr, "Forbidden", 9));
+
+    fixture_teardown(&fix);
+}
+
+/* The default provider is a process-wide singleton: the case clears its
+ * value_as_string hook, and the teardown restores it even when an assertion
+ * fails, so the NULL hook cannot leak into later cases. */
+typedef const char* (*string_hook_fn)(const pubnub_json_value_t* value,
+                                      size_t*                    out_len);
+
+static string_hook_fn s_saved_string_hook;
+static int            s_string_hook_saved;
+
+static int string_hook_teardown(void** state)
+{
+    (void)state;
+    if (0 != s_string_hook_saved) {
+        pn_serialization_default()->value_as_string = s_saved_string_hook;
+        s_string_hook_saved                         = 0;
+    }
+    return 0;
+}
+
+static void array_publish_without_string_hook_should_flag_error(void** state)
+{
+    (void)state;
+    /* Provider lacking the optional value_as_string hook: the failure must
+     * still be flagged, with an empty message and no NULL call. */
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    s_saved_string_hook                     = serial->value_as_string;
+    s_string_hook_saved                     = 1;
+    serial->value_as_string                 = NULL;
+
+    fixture_t fix;
+    fixture_init_with_serial(&fix, serial);
+    fixture_set_body(&fix, "[0,\"Invalid\",\"123\"]", 400);
+
+    pubnub_service_error_t err;
+    assert_int_equal(pubnub_response_service_error(fix.future, &err), PUBNUB_OK);
+    assert_int_equal(err.error_flag, 1);
+    assert_null(err.message.ptr);
+    assert_int_equal(err.message.len, 0);
 
     fixture_teardown(&fix);
 }
@@ -616,6 +664,8 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(variant_array_publish_should_fold_failure),
+        cmocka_unit_test_teardown(array_publish_without_string_hook_should_flag_error,
+                                  string_hook_teardown),
         cmocka_unit_test(variant_array_publish_success_should_not_classify_as_error),
         cmocka_unit_test(variant_push_string_should_fold_message),
         cmocka_unit_test(variant_history_flat_should_fold_message_and_status),

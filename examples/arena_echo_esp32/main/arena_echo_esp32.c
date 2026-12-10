@@ -27,10 +27,16 @@
 #endif
 
 #include "pubnub/client.h"
+#include "pubnub/config.h"
 #include "pubnub/features/publish.h"
 #include "pubnub/features/subscribe.h"
 #include "pubnub/providers/allocator_arena.h"
 #include "pubnub/pubnub_compat.h"
+
+#if PUBNUB_CFG_THREAD_SAFETY
+#error "The echo ring assumes cooperative mode (PUBNUB_CFG_THREAD_SAFETY=0)"
+#endif
+
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -194,6 +200,55 @@ static void handle_led_message(const pubnub_subscribe_event_t* event)
 }
 #endif /* CONFIG_PUBNUB_EXAMPLE_HAS_RGB_LED */
 
+/* Echoes wait in a small fixed ring until the SDK has a free request slot:
+ * the subscribe long-poll holds one in-flight slot and the pending queue is
+ * tiny, so a burst of messages can momentarily exceed both. */
+#define ECHO_RING_DEPTH  4
+#define ECHO_PAYLOAD_MAX 512
+
+static struct {
+    char   payload[ECHO_PAYLOAD_MAX];
+    size_t len;
+} s_echo_ring[ECHO_RING_DEPTH];
+
+static size_t s_echo_head  = 0;
+static size_t s_echo_count = 0;
+
+/* Releasing a future whose request is still queued cancels it, so the future
+ * is released here, once the publish has actually completed. */
+static void on_echo_done(pubnub_future_t fut, pubnub_res_t status, void* user_data)
+{
+    (void)user_data;
+    if (PUBNUB_OK != status) {
+        printf("[PubNub] echo publish failed: %s\n", pubnub_res_str(status));
+    }
+    pubnub_future_release(fut);
+}
+
+/* Call from the main loop: hand queued echoes to the SDK, oldest first. */
+static void echo_pump(void)
+{
+    while (s_echo_count > 0) {
+        pubnub_publish_opts_t opts = PUBNUB_PUBLISH_OPTS_INIT;
+        opts.channel               = "arena-echo-out";
+        opts.message               = s_echo_ring[s_echo_head].payload;
+        opts.message_len           = s_echo_ring[s_echo_head].len;
+
+        pubnub_future_t fut = pubnub_publish(s_ctx, &opts);
+        if (PUBNUB_ERR_QUEUE_FULL == fut.status) {
+            pubnub_future_release(fut);
+            return; /* No slot yet: keep the echo and retry on the next tick. */
+        }
+        if (PUBNUB_IN_PROGRESS != fut.status
+            || PUBNUB_OK != pubnub_async(fut, on_echo_done, NULL)) {
+            printf("[PubNub] echo publish failed: %s\n", pubnub_res_str(fut.status));
+            pubnub_future_release(fut);
+        }
+        s_echo_head = (s_echo_head + 1) % ECHO_RING_DEPTH;
+        s_echo_count--;
+    }
+}
+
 static void on_message(const pubnub_subscribe_event_t* event, void* user_data)
 {
     (void)user_data;
@@ -213,24 +268,21 @@ static void on_message(const pubnub_subscribe_event_t* event, void* user_data)
         return;
     }
 
-    char payload_buf[512] = {0};
-    int  written          = snprintf(
-        payload_buf, sizeof(payload_buf), "{\"echo\":%.*s}", (int)inner_len, inner);
-    if (written <= 0 || (size_t)written >= sizeof(payload_buf)) {
+    if (ECHO_RING_DEPTH == s_echo_count) {
+        printf("[PubNub] echo dropped: ring full\n");
         return;
     }
-
-    pubnub_publish_opts_t opts = PUBNUB_PUBLISH_OPTS_INIT;
-    opts.channel               = "arena-echo-out";
-    opts.message               = payload_buf;
-    opts.message_len           = (size_t)written;
-
-    pubnub_future_t fut = pubnub_publish(s_ctx, &opts);
-    if (PUBNUB_IN_PROGRESS != fut.status) {
-        printf("[PubNub] echo publish failed: %s\n", pubnub_res_str(fut.status));
+    size_t slot    = (s_echo_head + s_echo_count) % ECHO_RING_DEPTH;
+    int    written = snprintf(s_echo_ring[slot].payload,
+                              ECHO_PAYLOAD_MAX,
+                              "{\"echo\":%.*s}",
+                              (int)inner_len,
+                              inner);
+    if (written <= 0 || written >= ECHO_PAYLOAD_MAX) {
+        return;
     }
-    /* Fire-and-forget: safe no-op for dropped futures. */
-    pubnub_future_release(fut);
+    s_echo_ring[slot].len = (size_t)written;
+    s_echo_count++;
 }
 
 static void on_status(const pubnub_subscribe_status_event_t* event, void* user_data)
@@ -431,6 +483,7 @@ static void pubnub_echo_task(void* arg)
     uint32_t tick = 0;
     for (;;) {
         pubnub_process(ctx);
+        echo_pump();
         vTaskDelay(1);
         tick++;
         if (0 == tick % 10000) {

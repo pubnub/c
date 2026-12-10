@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:self-check:1",
+  "title": "Harness self-check",
+  "type": "object",
+  "properties": {
+    "ready": {
+      "type": "boolean",
+      "description": "Whether the installation, Git baseline and required hooks look usable; it is not build or test verification."
+    },
+    "client": {
+      "type": "string",
+      "description": "Present for the none client: the selected client adapter."
+    },
+    "version": {
+      "type": "string",
+      "description": "Runner version."
+    },
+    "policy": {
+      "type": "string",
+      "description": "Path of the selected policy file."
+    },
+    "git_baseline": {
+      "type": "boolean",
+      "description": "Whether HEAD resolves to a commit."
+    },
+    "command_drift": {
+      "type": ["object", "null"],
+      "description": "Adapter plans compared with CI commands. Report only; does not change ready. Null when no language adapter is installed.",
+      "properties": {
+        "checked": {"type": "integer", "minimum": 0, "description": "Number of command mappings compared."},
+        "drift": {"type": "integer", "minimum": 0, "description": "Mappings whose status is not match."},
+        "results": {"type": "array", "description": "One entry per mapping: id, status (match, drift or blocked) and findings."},
+        "note": {"type": "string", "description": "Scope of the report: report only, unmapped operations not checked."}
+      }
+    },
+    "launcher": {
+      "type": "boolean",
+      "description": "Whether the configured launcher exists, or none is required."
+    },
+    "required_hook_tools": {
+      "type": "object",
+      "description": "Tools that hooks need, each mapped to whether it was found.",
+      "additionalProperties": {
+        "type": "boolean",
+        "description": "True when the tool was found."
+      }
+    },
+    "hooks": {
+      "type": "object",
+      "description": "Per host event: configured (registered in settings) and observed (a hook call reached the CLI).",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Whether the host settings register the hook."
+          },
+          "observed": {
+            "type": "boolean",
+            "description": "Whether a receipt shows the hook ran; manual replays count."
+          }
+        },
+        "additionalProperties": true,
+        "description": "Registration and observation of one hook event."
+      }
+    },
+    "reported_roles": {
+      "type": "array",
+      "description": "Roles seen in hook receipts; caller claims, not identities.",
+      "items": {
+        "type": "string",
+        "description": "One reported role."
+      }
+    },
+    "matcher_gaps": {
+      "type": "array",
+      "description": "Registered hooks whose settings matcher lacks a required Claude tool name. Check-only; settings are never written.",
+      "items": {
+        "type": "object",
+        "description": "One registered hook with required tool names absent from its matcher.",
+        "properties": {
+          "event": {"type": "string", "description": "Host hook event."},
+          "hook": {"type": "string", "description": "Command marker that identifies the hook."},
+          "missing": {"type": "array", "items": {"type": "string", "description": "One absent tool name."}, "description": "Tool names absent from the matcher."},
+          "unknown": {"type": "array", "items": {"type": "string", "description": "One unrecognized tool name."}, "description": "Policy tool names this adapter does not recognize."}
+        },
+        "additionalProperties": true
+      }
+    },
+    "role_warnings": {
+      "type": "array",
+      "description": "Roles on both editing_roles and control_editing_roles. Check-only; the role can edit the policy that restricts it.",
+      "items": {"type": "string", "description": "One role name."}
+    },
+    "role_gaps": {
+      "type": "array",
+      "description": "Roles named in policy without a matching agent definition. Check-only; does not change ready.",
+      "items": {
+        "type": "object",
+        "description": "One role with a missing or mismatched agent definition.",
+        "properties": {
+          "role": {"type": "string", "description": "Role name from policy."},
+          "problem": {"type": "string", "description": "missing agent file, frontmatter name differs from file name, or invalid role name."},
+          "path": {"type": "string", "description": "Expected definition path, when the file is missing."},
+          "found": {"type": ["string", "null"], "description": "Frontmatter name found, when it differs."}
+        },
+        "additionalProperties": true
+      }
+    },
+    "broad_local_bash_allow_count": {
+      "type": "integer",
+      "description": "Advisory count of broad local Bash allow rules."
+    },
+    "profiles": {
+      "type": "array",
+      "description": "Configured profile names.",
+      "items": {
+        "type": "string",
+        "description": "One profile name."
+      }
+    },
+    "note": {
+      "type": "string",
+      "description": "Caveats about hook configuration versus observation."
+    }
+  },
+  "required": ["ready", "profiles"],
+  "additionalProperties": true,
+  "description": "Installation and hook receipts; not proof of project correctness."
+}

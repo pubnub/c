@@ -1,0 +1,447 @@
+name: Heavy lanes
+
+# Reusable lane set. Called by heavy-gate.yml (after approval) and weekly.yml (schedule). Lanes that
+# need the PubNub service read repository secrets, which the caller passes with `secrets: inherit`.
+# The only lane that runs the harness is `drift`; it is a product check, not tool self-test.
+
+on:
+  workflow_call:
+    inputs:
+      head_sha:
+        description: Commit to test
+        type: string
+        required: true
+      cross_sdk:
+        description: Also run cross-SDK parity (weekly only)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  sanitizers:
+    name: "ASan + UBSan / curl / ${{ matrix.os }}"
+    runs-on:
+      group: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ organization/Default, macos-gh ]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build \
+            libcurl4-openssl-dev libssl-dev
+
+      - name: Set OpenSSL path (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          OSSL="$(brew --prefix openssl@3 2>/dev/null || echo /usr/local/opt/openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$OSSL" >> $GITHUB_ENV
+
+      - name: Configure (ASan + UBSan)
+        run: |
+          cmake --preset dev \
+            -DPUBNUB_ENABLE_ASAN=ON \
+            -DPUBNUB_ENABLE_UBSAN=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -B build/asan
+
+      - name: Build
+        run: cmake --build build/asan -j$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+
+      - name: Test
+        run: ctest --test-dir build/asan --output-on-failure
+
+  tsan-macos:
+    name: "TSan / curl / macOS"
+    runs-on:
+      group: macos-gh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Set OpenSSL path
+        run: |
+          OSSL="$(brew --prefix openssl@3 2>/dev/null || echo /usr/local/opt/openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$OSSL" >> $GITHUB_ENV
+
+      - name: Configure (TSan)
+        run: |
+          cmake --preset dev \
+            -DPUBNUB_CFG_THREAD_SAFETY=ON \
+            -DPUBNUB_ENABLE_TSAN=ON \
+            -DPUBNUB_ENABLE_ASAN=OFF \
+            -DPUBNUB_ENABLE_UBSAN=OFF \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -B build/tsan
+
+      - name: Build
+        run: cmake --build build/tsan -j$(sysctl -n hw.logicalcpu)
+
+      - name: Test
+        env:
+          TSAN_OPTIONS: "halt_on_error=1 second_deadlock_stack=1"
+        run: ctest --test-dir build/tsan --output-on-failure
+
+  tsan-socket:
+    name: "TSan / socket / ${{ matrix.os }}"
+    runs-on:
+      group: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ organization/Default, macos-gh ]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libssl-dev
+
+      - name: Set OpenSSL path (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          OSSL="$(brew --prefix openssl@3 2>/dev/null || echo /usr/local/opt/openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$OSSL" >> $GITHUB_ENV
+
+      - name: Configure (TSan, socket transport)
+        run: |
+          cmake --preset dev \
+            -DPUBNUB_PROVIDER_TRANSPORT=socket \
+            -DPUBNUB_CFG_THREAD_SAFETY=ON \
+            -DPUBNUB_ENABLE_TSAN=ON \
+            -DPUBNUB_ENABLE_ASAN=OFF \
+            -DPUBNUB_ENABLE_UBSAN=OFF \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -B build/tsan-socket
+
+      - name: Build
+        run: cmake --build build/tsan-socket -j$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+
+      - name: Test
+        env:
+          TSAN_OPTIONS: "halt_on_error=1 second_deadlock_stack=1"
+        run: ctest --test-dir build/tsan-socket --output-on-failure
+
+  valgrind:
+    name: "Valgrind / curl / Linux"
+    # macOS excluded: Valgrind does not support Apple Silicon
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build \
+            libcurl4-openssl-dev libssl-dev valgrind
+
+      - name: Configure
+        run: |
+          cmake --preset dev \
+            -DPUBNUB_ENABLE_ASAN=OFF \
+            -DPUBNUB_ENABLE_UBSAN=OFF \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -B build/valgrind
+
+      - name: Build
+        run: cmake --build build/valgrind -j$(nproc)
+
+      - name: Test (Valgrind)
+        run: |
+          VFLAGS="--error-exitcode=1 --leak-check=full --show-reachable=no"
+          find build/valgrind/tests -type f -executable -name 'test_*' | sort | \
+            while read -r bin; do
+              echo "=== $bin ==="
+              valgrind $VFLAGS "$bin" || exit 1
+            done
+
+  integration-curl:
+    name: "Integration / curl / ${{ matrix.os }}"
+    runs-on:
+      group: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ organization/Default, macos-gh ]
+    env:
+      PUBNUB_PUBLISH_KEY: ${{ secrets.SDK_PUB_KEY }}
+      PUBNUB_SUBSCRIBE_KEY: ${{ secrets.SDK_SUB_KEY }}
+      PAM_PUBLISH_KEY: ${{ secrets.SDK_PAM_PUB_KEY }}
+      PAM_SUBSCRIBE_KEY: ${{ secrets.SDK_PAM_SUB_KEY }}
+      PAM_SECRET_KEY: ${{ secrets.SDK_PAM_SEC_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build \
+            libcurl4-openssl-dev libssl-dev
+
+      - name: Set OpenSSL path (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          OSSL="$(brew --prefix openssl@3 2>/dev/null || echo /usr/local/opt/openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$OSSL" >> $GITHUB_ENV
+
+      - name: Configure
+        run: |
+          cmake -B build/integration -G Ninja \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_PROVIDER_TRANSPORT=curl \
+            -DPUBNUB_BUILD_TESTS=ON \
+            -DPUBNUB_BUILD_INTEGRATION_TESTS=ON \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/integration
+
+      - name: Run integration tests
+        run: |
+          ctest --test-dir build/integration -L integration \
+            --output-on-failure --timeout 300 --parallel 2
+
+  integration-socket:
+    name: "Integration / socket / ${{ matrix.os }}"
+    runs-on:
+      group: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ organization/Default, macos-gh ]
+    env:
+      PUBNUB_PUBLISH_KEY: ${{ secrets.SDK_PUB_KEY }}
+      PUBNUB_SUBSCRIBE_KEY: ${{ secrets.SDK_SUB_KEY }}
+      PAM_PUBLISH_KEY: ${{ secrets.SDK_PAM_PUB_KEY }}
+      PAM_SUBSCRIBE_KEY: ${{ secrets.SDK_PAM_SUB_KEY }}
+      PAM_SECRET_KEY: ${{ secrets.SDK_PAM_SEC_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libssl-dev
+
+      - name: Set OpenSSL path (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          OSSL="$(brew --prefix openssl@3 2>/dev/null || echo /usr/local/opt/openssl@3)"
+          echo "OPENSSL_ROOT_DIR=$OSSL" >> $GITHUB_ENV
+
+      - name: Configure
+        run: |
+          cmake -B build/socket-integ -G Ninja \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_PROVIDER_TRANSPORT=socket \
+            -DPUBNUB_SOCKET_TLS_BACKEND=openssl \
+            -DPUBNUB_BUILD_TESTS=ON \
+            -DPUBNUB_BUILD_INTEGRATION_TESTS=ON \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/socket-integ
+
+      - name: Run integration tests
+        run: |
+          ctest --test-dir build/socket-integ -L integration \
+            --output-on-failure --timeout 300 --parallel 2
+
+  integration-windows:
+    name: "Integration / Windows / ${{ matrix.transport }}"
+    runs-on:
+      group: windows-gh
+    strategy:
+      fail-fast: false
+      matrix:
+        transport: [ curl, socket ]
+        include:
+          - transport: socket
+            extra_flags: >-
+              -DPUBNUB_SOCKET_TLS_BACKEND=openssl
+    env:
+      PUBNUB_PUBLISH_KEY: ${{ secrets.SDK_PUB_KEY }}
+      PUBNUB_SUBSCRIBE_KEY: ${{ secrets.SDK_SUB_KEY }}
+      PAM_PUBLISH_KEY: ${{ secrets.SDK_PAM_PUB_KEY }}
+      PAM_SUBSCRIBE_KEY: ${{ secrets.SDK_PAM_SUB_KEY }}
+      PAM_SECRET_KEY: ${{ secrets.SDK_PAM_SEC_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Configure
+        run: |
+          cmake -B build/win-integ `
+            -DPUBNUB_PROFILE=full `
+            -DPUBNUB_PROVIDER_TRANSPORT=${{ matrix.transport }} `
+            -DPUBNUB_PROVIDER_PLATFORM=windows `
+            -DPUBNUB_BUILD_TESTS=ON `
+            -DPUBNUB_BUILD_INTEGRATION_TESTS=ON `
+            -DCMAKE_BUILD_TYPE=Release `
+            ${{ matrix.extra_flags }}
+
+      - name: Build
+        run: cmake --build build/win-integ --config Release
+
+      - name: Run integration tests
+        run: ctest --test-dir build/win-integ -C Release -L integration --output-on-failure --timeout 300
+
+  fuzz:
+    # libFuzzer needs LLVM Clang; Apple Clang lacks the runtime, so fuzz is Linux only.
+    name: "Fuzz (60 s per target) / Linux"
+    runs-on:
+      group: organization/Default
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build \
+            libcurl4-openssl-dev libssl-dev clang
+
+      - name: Configure (fuzz)
+        env:
+          CC: clang
+        run: |
+          cmake -B build/fuzz -G Ninja \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_BUILD_TESTS=OFF \
+            -DPUBNUB_BUILD_FUZZ_TESTS=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang
+
+      - name: Build fuzz targets
+        run: cmake --build build/fuzz -j$(nproc)
+
+      - name: Run fuzz campaigns (60 seconds each)
+        run: |
+          for target in fuzz_service_error fuzz_serialization fuzz_url_encode \
+                        fuzz_publish_response fuzz_base64 fuzz_cbor_decode \
+                        fuzz_http_parse; do
+            bin="./build/fuzz/$target"
+            if [ ! -x "$bin" ]; then
+              echo "=== $target: not built, libFuzzer unavailable ==="
+              continue
+            fi
+            echo "=== Fuzzing $target (60s) ==="
+            "$bin" -max_total_time=60 2>&1 | tail -5
+          done
+
+  drift:
+    # The only harness use in CI. cpp-drift is a Rust check (libclang) with no ctest equivalent.
+    name: "C++ wrapper / drift check (harness, libclang)"
+    runs-on:
+      group: organization/Default
+    env:
+      HARNESS_REQUIRE_LIBCLANG: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build clang libclang-dev \
+            libcurl4-openssl-dev libssl-dev libmbedtls-dev
+
+      - name: Harness build (cached)
+        uses: ./.github/actions/harness
+
+      - name: Configure wrapper build (compile database)
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -B build/drift -G Ninja \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_PROVIDER_TRANSPORT=curl \
+            -DPUBNUB_ENABLE_CPP_WRAPPER=ON \
+            -DPUBNUB_BUILD_TESTS=ON
+
+      - name: Run cpp-drift
+        run: bash tools/harness.sh check cpp-drift --build build/drift
+
+  cross-sdk:
+    name: "Cross-SDK parity / Linux"
+    if: ${{ inputs.cross_sdk }}
+    runs-on:
+      group: organization/Default
+    env:
+      PUBNUB_PUBLISH_KEY: ${{ secrets.SDK_PUB_KEY }}
+      PUBNUB_SUBSCRIBE_KEY: ${{ secrets.SDK_SUB_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build \
+            libcurl4-openssl-dev libssl-dev nodejs npm
+
+      - name: Install JS companion deps
+        run: npm --prefix tests/cross_sdk/js_companion ci
+
+      - name: Install orchestrator deps
+        run: npm --prefix tests/cross_sdk/runner ci
+
+      - name: Configure
+        run: |
+          cmake -B build/cross-sdk -G Ninja \
+            -DPUBNUB_PROFILE=full \
+            -DPUBNUB_PROVIDER_TRANSPORT=curl \
+            -DPUBNUB_BUILD_TESTS=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build C runner
+        run: cmake --build build/cross-sdk --target pubnub_cross_sdk_runner -j$(nproc)
+
+      - name: Run cross-SDK parity tests
+        timeout-minutes: 5
+        run: |
+          node tests/cross_sdk/runner/orchestrate.js \
+            build/cross-sdk/tests/cross_sdk/c_runner/pubnub_cross_sdk_runner \
+            tests/cross_sdk/js_companion/companion.js \
+            --timeout 120

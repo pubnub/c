@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "completion_profile": "phase",
+  "source_roots": [
+    "src",
+    "include",
+    "tests",
+    "lib",
+    "spec",
+    "test",
+    "Sources",
+    "Tests"
+  ],
+  "profiles": {
+    "phase": [
+      "test"
+    ]
+  },
+  "stages": {
+    "test": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"objective-c\",\"operation\":\"test\",\"options\":{\"scheme\":\"PortableTests\",\"destination\":\"platform=macOS\",\"project\":\"Portable.xcodeproj\"}}",
+        "--report",
+        "{run}/test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [],
+      "coverage": [
+        "unit-tests"
+      ],
+      "report": "{run}/test.json"
+    }
+  },
+  "owned_build_dirs": [],
+  "client_hooks_required": false,
+  "launcher_required": false,
+  "hooks": {
+    "require_task": true
+  },
+  "fingerprint_env": [
+    "SDKROOT",
+    "DEVELOPER_DIR"
+  ],
+  "fingerprint_tools": [
+    "xcodebuild",
+    "xcrun"
+  ],
+  "task_types": {
+    "change": {
+      "required_decisions": [],
+      "fixed_decisions": {},
+      "required_coverage": [
+        "unit-tests"
+      ],
+      "required_reviews": [
+        "general",
+        "compatibility"
+      ]
+    }
+  },
+  "review_roles": {}
+}

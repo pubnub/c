@@ -1,0 +1,20 @@
+name: Checkout deployment tools actions
+description: >
+  Check out pubnub/client-engineering-deployment-tools (ref v1) into .github/.release/actions so the
+  ./.github/.release/actions/actions/... paths resolve. Run it after the project checkout.
+
+inputs:
+  token:
+    description: Token with read access to the deployment-tools repository.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout deployment tools actions
+      uses: actions/checkout@v7
+      with:
+        repository: pubnub/client-engineering-deployment-tools
+        ref: v1
+        token: ${{ inputs.token }}
+        path: .github/.release/actions

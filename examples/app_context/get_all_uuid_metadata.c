@@ -41,9 +41,9 @@ int main(void)
         PUBNUB_GET_ALL_UUID_METADATA_OPTS_INIT;
     opts.include = PUBNUB_APP_CONTEXT_INCLUDE_CUSTOM
                  | PUBNUB_APP_CONTEXT_INCLUDE_TOTAL_COUNT;
-    opts.limit  = 5;
-    opts.filter = "status == \"active\"";
-    opts.sort   = "name:asc";
+    opts.limit   = 5;
+    opts.filter  = "status == \"active\"";
+    opts.sort    = "name:asc";
 
     pubnub_future_t fut = pubnub_get_all_uuid_metadata(ctx, &opts);
 

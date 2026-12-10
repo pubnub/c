@@ -39,8 +39,8 @@ pubnub_res_t pn_url_encode_n(const char* input,
                || (2 == input_len && '.' == input[0] && '.' == input[1]);
 
     for (size_t i = 0; i < input_len; ++i) {
-        unsigned char c            = (unsigned char)input[i];
-        int           keep_literal = pn_is_unreserved(c)
+        unsigned char c  = (unsigned char)input[i];
+        int keep_literal = pn_is_unreserved(c)
                         || (PN_ENCODE_KEEP_COMMAS == encode && ',' == c);
         if (dot_segment && 0 == i) {
             keep_literal = 0;

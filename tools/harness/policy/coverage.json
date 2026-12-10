@@ -1,0 +1,109 @@
+{
+  "stages": {
+    "coverage-gcc-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-coverage-gcc",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DCMAKE_C_FLAGS=--coverage",
+        "-DCMAKE_EXE_LINKER_FLAGS=--coverage"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "require_env": [
+        "CC"
+      ],
+      "coverage": [],
+      "description": "Configure the socket lane with gcov instrumentation (--coverage) in its own build directory; the compiler comes from CC."
+    },
+    "coverage-gcc-report": {
+      "argv": [
+        "{harness}",
+        "check",
+        "coverage",
+        "--build",
+        "build/harness-coverage-gcc",
+        "--report",
+        "{run}/coverage-gcc.json",
+        "--requirement",
+        "pilot-core-units=^(test_core_pn_string_units|test_core_timer_list_units)$"
+      ],
+      "needs": [
+        "coverage-gcc-build"
+      ],
+      "coverage": [],
+      "report": "{run}/coverage-gcc.json",
+      "description": "Advisory: run the pilot unit tests under gcov, reduce gcov JSON to LCOV and report per changed line whether the test executed it. Always exits 0; supplies no coverage label."
+    },
+    "coverage-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "dev",
+        "-B",
+        "build/harness-coverage",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_ENABLE_ASAN=OFF",
+        "-DPUBNUB_ENABLE_UBSAN=OFF",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DCMAKE_C_FLAGS=-fprofile-instr-generate -fcoverage-mapping",
+        "-DCMAKE_EXE_LINKER_FLAGS=-fprofile-instr-generate"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure the socket lane with LLVM source-based coverage instrumentation in its own build directory."
+    },
+    "coverage-report": {
+      "argv": [
+        "{harness}",
+        "check",
+        "coverage",
+        "--build",
+        "build/harness-coverage",
+        "--report",
+        "{run}/coverage.json",
+        "--requirement",
+        "pilot-core-units=^(test_core_pn_string_units|test_core_timer_list_units)$"
+      ],
+      "needs": [
+        "coverage-build"
+      ],
+      "coverage": [],
+      "report": "{run}/coverage.json",
+      "description": "Advisory: run the pilot unit tests (pn_string, timer_list) under profiling, write LCOV and report per changed line whether the test executed it. Always exits 0; supplies no coverage label."
+    }
+  },
+  "stage_instances": {
+    "coverage-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "coverage",
+        "coverage": []
+      },
+      "description": "Compile and link the instrumented socket lane after configuration."
+    },
+    "coverage-gcc-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "coverage-gcc",
+        "coverage": []
+      },
+      "description": "Compile and link the gcov-instrumented socket lane after configuration."
+    }
+  }
+}

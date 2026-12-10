@@ -1,0 +1,32 @@
+name: Harness build (cached)
+description: >
+  Restore the harness binaries from cache, or build them with `tools/harness.sh bootstrap` on a
+  miss. Only the release binaries and their .srchash stamps are cached, not the Cargo target
+  directories. The key hashes the Rust sources and manifests, so a source change is a miss.
+  Linux only for now (no .exe paths). Run after checkout.
+
+runs:
+  using: composite
+  steps:
+    - name: Restore harness binaries
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: |
+          tools/harness-cli/target/release/harness
+          tools/harness-cli/target/release/harness.srchash
+          tools/harness/target/release/sdk-harness
+          tools/harness/target/release/sdk-harness.srchash
+        key: harness-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/harness-cli/**/*.rs', 'tools/harness-cli/**/Cargo.toml', 'tools/harness-cli/Cargo.lock', 'tools/harness/**/*.rs', 'tools/harness/**/Cargo.toml', 'tools/harness/Cargo.lock') }}
+
+    - name: Install Rust toolchain (cache miss)
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+
+    - name: Build harness (cache miss)
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: bash tools/harness.sh bootstrap
+
+    # On a hit the binaries are used as restored. A stamp mismatch makes the next harness call fail
+    # loudly (stale), so the job cannot pass on a stale binary.

@@ -36,11 +36,11 @@ int main(void)
      *    Include channel metadata so we see channel names. */
     pubnub_get_memberships_opts_t opts = PUBNUB_GET_MEMBERSHIPS_OPTS_INIT;
     opts.uuid                          = NULL; /* NULL = use context user_id */
-    opts.include                       = PUBNUB_APP_CONTEXT_INCLUDE_CHANNEL
+    opts.include = PUBNUB_APP_CONTEXT_INCLUDE_CHANNEL
                  | PUBNUB_APP_CONTEXT_INCLUDE_CHANNEL_CUSTOM
                  | PUBNUB_APP_CONTEXT_INCLUDE_TOTAL_COUNT;
-    opts.limit = 20;
-    opts.sort  = "channel.name:asc";
+    opts.limit   = 20;
+    opts.sort    = "channel.name:asc";
 
     pubnub_future_t fut = pubnub_get_memberships(ctx, &opts);
 

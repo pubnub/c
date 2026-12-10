@@ -24,10 +24,10 @@ static void remove_device_fcm_path_has_seven_segments(void** state)
     (void)state;
     pubnub_http_request_t request = make_request();
     pn_push_path_inputs_t in      = {
-             .subscribe_key = "sub-c-key",
-             .device        = "fcm-token",
-             .gateway       = PUBNUB_PUSH_FCM,
-             .append_remove = 1,
+        .subscribe_key = "sub-c-key",
+        .device        = "fcm-token",
+        .gateway       = PUBNUB_PUSH_FCM,
+        .append_remove = 1,
     };
     pubnub_res_t rc = pn_push_build_path(&request, &in);
     assert_int_equal(rc, PUBNUB_OK);
@@ -46,10 +46,10 @@ static void remove_device_apns2_path_has_seven_segments(void** state)
     (void)state;
     pubnub_http_request_t request = make_request();
     pn_push_path_inputs_t in      = {
-             .subscribe_key = "sub-c-key",
-             .device        = "apns-hex",
-             .gateway       = PUBNUB_PUSH_APNS2,
-             .append_remove = 1,
+        .subscribe_key = "sub-c-key",
+        .device        = "apns-hex",
+        .gateway       = PUBNUB_PUSH_APNS2,
+        .append_remove = 1,
     };
     pubnub_res_t rc = pn_push_build_path(&request, &in);
     assert_int_equal(rc, PUBNUB_OK);

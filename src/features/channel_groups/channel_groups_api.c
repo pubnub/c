@@ -116,10 +116,10 @@ static pubnub_future_t channel_groups_dispatch(pubnub_context_t* ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* cg_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(cg_head_, channel_group, channel_group)
-        PUBNUB_LOG_MAP_SET_STRING(cg_head_, channels, channels)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "channel_groups params", cg_head_);
+        pubnub_log_value_t* cg_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(cg_head, channel_group, channel_group)
+        PUBNUB_LOG_MAP_SET_STRING(cg_head, channels, channels)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "channel_groups params", cg_head);
     }
 #endif
 

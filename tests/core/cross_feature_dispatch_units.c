@@ -160,10 +160,10 @@ static void publish_and_time_concurrent_both_succeed(void** state)
     assert_non_null(ctx);
 
     pubnub_future_t f_pub  = pubnub_publish(ctx,
-                                           &(pubnub_publish_opts_t){
+                                            &(pubnub_publish_opts_t){
                                                 .channel = "test-ch",
                                                 .message = "\"hello\"",
-                                           });
+                                            });
     pubnub_future_t f_time = pubnub_time(ctx);
 
     assert_int_equal(s_send_count, 2);
@@ -208,10 +208,10 @@ static void concurrent_requests_have_distinct_scratch_ptrs(void** state)
     assert_non_null(ctx);
 
     pubnub_future_t f_pub  = pubnub_publish(ctx,
-                                           &(pubnub_publish_opts_t){
+                                            &(pubnub_publish_opts_t){
                                                 .channel = "ch-a",
                                                 .message = "\"a\"",
-                                           });
+                                            });
     pubnub_future_t f_time = pubnub_time(ctx);
 
     assert_int_equal(s_send_count, 2);

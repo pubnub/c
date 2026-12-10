@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-policy:1",
+  "title": "Harness task policy",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "description": "Version of this result shape."
+    },
+    "kind": {
+      "const": "task_policy",
+      "description": "Result kind."
+    },
+    "completion_profile": {
+      "type": "string",
+      "description": "Profile that task completion requires."
+    },
+    "task_types": {
+      "type": "object",
+      "description": "Task kinds with required decisions, fixed decisions, required coverage and required reviews.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "required_decisions": {
+            "type": "array",
+            "description": "Decisions the task must record.",
+            "items": {
+              "type": "string",
+              "description": "One decision key."
+            }
+          },
+          "fixed_decisions": {
+            "type": "object",
+            "description": "Decisions that must have exactly this value.",
+            "additionalProperties": {
+              "type": "string",
+              "description": "Required value."
+            }
+          },
+          "required_coverage": {
+            "type": "array",
+            "description": "Coverage labels the task's profiles must supply.",
+            "items": {
+              "type": "string",
+              "description": "One coverage label."
+            }
+          },
+          "required_reviews": {
+            "type": "array",
+            "description": "Review scopes the task must have approved.",
+            "items": {
+              "type": "string",
+              "description": "One review scope."
+            }
+          },
+          "required_approvals": {
+            "type": "array",
+            "description": "Approval stages (intent, spec, plan) that task.json must record with task-approve before the task is ready; empty or absent means none required.",
+            "items": {
+              "type": "string",
+              "description": "One approval stage."
+            }
+          },
+          "completion_profile": {
+            "type": "string",
+            "description": "Profile that task completion requires for tasks of this kind; absent means the global completion_profile."
+          }
+        },
+        "required": ["required_coverage", "required_reviews"],
+        "additionalProperties": true,
+        "description": "Checklist of one task kind."
+      }
+    },
+    "coverage_suppliers": {
+      "type": "object",
+      "description": "Each coverage label mapped to the profiles that supply it, computed from the policy.",
+      "additionalProperties": {
+        "type": "array",
+        "description": "Profiles whose selected stages supply the label.",
+        "items": {
+          "type": "string",
+          "description": "One profile name."
+        }
+      }
+    },
+    "unsupplied_labels": {
+      "type": "array",
+      "description": "Required labels that no profile supplies; each is a policy error.",
+      "items": {
+        "type": "string",
+        "description": "One unsupplied label."
+      }
+    }
+  },
+  "required": ["schema_version", "kind", "task_types", "coverage_suppliers", "unsupplied_labels"],
+  "additionalProperties": true,
+  "description": "Task policy from inspect --section tasks."
+}

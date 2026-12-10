@@ -1,0 +1,104 @@
+{
+  "stages": {
+    "integration-curl-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "full",
+        "-B",
+        "build/harness-integration-curl",
+        "-DPUBNUB_PROVIDER_TRANSPORT=curl",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=ON"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure live-service curl integration tests using configured credentials; prepares the build tree for this selected lane."
+    },
+    "integration-curl-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--integration",
+        "--build",
+        "build/harness-integration-curl",
+        "--report",
+        "{run}/integration-curl-test.json",
+        "--timeout",
+        "300",
+        "--jobs",
+        "2"
+      ],
+      "needs": [
+        "integration-curl-build"
+      ],
+      "coverage": [
+        "integration-curl"
+      ],
+      "report": "{run}/integration-curl-test.json",
+      "timeout_seconds": 1800,
+      "require_env": [
+        "PUBNUB_PUBLISH_KEY",
+        "PUBNUB_SUBSCRIBE_KEY",
+        "PAM_PUBLISH_KEY",
+        "PAM_SUBSCRIBE_KEY",
+        "PAM_SECRET_KEY"
+      ],
+      "description": "Run registered tests for live-service curl integration tests using configured credentials."
+    },
+    "integration-socket-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "full",
+        "-B",
+        "build/harness-integration-socket",
+        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+        "-DPUBNUB_BUILD_INTEGRATION_TESTS=ON"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure live-service socket integration tests using configured credentials; prepares the build tree for this selected lane."
+    },
+    "integration-socket-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--integration",
+        "--build",
+        "build/harness-integration-socket",
+        "--report",
+        "{run}/integration-socket-test.json",
+        "--timeout",
+        "300",
+        "--jobs",
+        "2"
+      ],
+      "needs": [
+        "integration-socket-build"
+      ],
+      "coverage": [
+        "integration-socket"
+      ],
+      "report": "{run}/integration-socket-test.json",
+      "timeout_seconds": 1800,
+      "require_env": [
+        "PUBNUB_PUBLISH_KEY",
+        "PUBNUB_SUBSCRIBE_KEY",
+        "PAM_PUBLISH_KEY",
+        "PAM_SUBSCRIBE_KEY",
+        "PAM_SECRET_KEY"
+      ],
+      "description": "Run registered tests for live-service socket integration tests using configured credentials."
+    }
+  }
+}

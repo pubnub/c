@@ -1,0 +1,7 @@
+.harness/
+.claude/agent-memory/
+.claude/agent-memory-local/
+.claude/worktrees/
+tools/harness/target/
+tools/harness/reports/
+node_modules/
