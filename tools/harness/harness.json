@@ -621,6 +621,22 @@
           "message": "Run instead: `bash tools/harness.sh check format --file F` or `bash tools/harness.sh verify --profile edit`; format in place with `bash tools/clang-format.sh -i F` (pinned clang-format 22). Plain clang-format is denied."
         },
         {
+          "argv_prefix": [
+            "git",
+            "commit"
+          ],
+          "unless": {
+            "operation": "commit-selection",
+            "argv": [
+              "verify",
+              "--json"
+            ],
+            "json_key": "status",
+            "json_equals": "ok"
+          },
+          "message": "Run instead: `draft-commit-message` skill for the staged files. The skill asks for the picks and records the selection; no current selection record exists for the staged set. Then retry git commit."
+        },
+        {
           "prefixes": [
             "clang-tidy",
             "run-clang-tidy"

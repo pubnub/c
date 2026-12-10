@@ -3236,6 +3236,15 @@ fn raw_build_tools_are_denied_for_every_role_and_cli_routes_pass() {
     let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
     r.config["hooks"] = policy["hooks"].clone();
     r.save();
+    fs::write(r.root().join("a.txt"), "one\n").unwrap();
+    r.git(&["add", "a.txt"]);
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
     let ask = |role: &str, command: &str| -> Value {
         let mut input = json!({"tool_name":"Bash","tool_input":{"command":command}});
         if !role.is_empty() {
@@ -3896,6 +3905,31 @@ fn shell_guard_checks_commands_not_commit_message_substrings() {
             "{command}"
         );
     }
+    let denied = r.hook(
+        "pre-tool",
+        &json!({"tool_name":"Bash","tool_input":{"command":"git commit -m 'literal -n is data'"}}),
+    );
+    let denied: Value = serde_json::from_slice(&denied.stdout).unwrap();
+    assert_eq!(
+        denied["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{denied}"
+    );
+    assert!(
+        denied["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("draft-commit-message"),
+        "{denied}"
+    );
+    fs::write(r.root().join("a.txt"), "one\n").unwrap();
+    r.git(&["add", "a.txt"]);
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
     for command in [
         "git commit -m 'literal -n is data'",
         "git diff",
@@ -9437,5 +9471,181 @@ fn abi_layout_commit_note_applies_only_to_public_headers_and_never_fails() {
     assert_eq!(
         String::from_utf8_lossy(&hook.stdout),
         "public headers changed: run `bash tools/harness.sh check abi-layout` for the ABI layout check (not run on commit)\n"
+    );
+}
+
+/// Write `message` to a file and run `check commit-message --file` on it.
+fn commit_message_run(message: &str) -> (Repo, Output) {
+    let r = Repo::new();
+    let file = r.root().join("COMMIT_EDITMSG");
+    fs::write(&file, message).unwrap();
+    let out = r.call(&["check", "commit-message", "--file", file.to_str().unwrap()]);
+    (r, out)
+}
+/// A rejection names the failing line and the broken rule, and is not an unknown operation.
+fn commit_message_rejected(message: &str, line: u32, rule: &str) {
+    let (_r, out) = commit_message_run(message);
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .to_lowercase();
+    assert!(!out.status.success(), "accepted: {message:?}");
+    assert!(!text.contains("unknown operation"), "{text}");
+    assert!(!text.contains("not registered"), "{text}");
+    assert!(text.contains(&format!("line {line}")), "{text}");
+    assert!(text.contains(rule), "{text}");
+}
+#[test]
+fn commit_message_accepts_valid_single_entry() {
+    let (_r, out) = commit_message_run("feat(cpp): add helper\n\nBody sentence.\n\nCloses #12\n");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+#[test]
+fn commit_message_rejects_unknown_type_with_line() {
+    commit_message_rejected("chore(cpp): tidy up\n", 1, "type");
+}
+#[test]
+fn commit_message_rejects_missing_scope() {
+    commit_message_rejected("feat: add helper\n", 1, "scope");
+}
+#[test]
+fn commit_message_rejects_subject_over_60() {
+    let subject = format!("feat(cpp): {}", "x".repeat(60));
+    commit_message_rejected(&format!("{subject}\n"), 1, "60");
+}
+#[test]
+fn commit_message_rejects_out_of_type_order() {
+    commit_message_rejected("docs(cpp): explain\n\nfeat(cpp): add helper\n", 3, "order");
+}
+#[test]
+fn commit_message_rejects_co_authored_by_trailer() {
+    commit_message_rejected(
+        "feat(cpp): add helper\n\nBody sentence.\n\nCo-Authored-By: Someone <a@example.invalid>\n",
+        5,
+        "co-authored-by",
+    );
+}
+#[test]
+fn commit_message_allows_co_authored_by_quoted_in_body() {
+    let (_r, out) = commit_message_run(
+        "docs(harness): ban trailers\n\nThe check rejects a Co-Authored-By trailer line.\n",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+#[test]
+fn commit_message_failure_exits_nonzero_for_hook() {
+    let (_r, out) = commit_message_run("chore(cpp): tidy up\n");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .to_lowercase();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("line 1"), "{text}");
+}
+
+/// A temporary git repo with one staged new file; never the real checkout's index.
+fn staged_repo() -> Repo {
+    let r = Repo::new();
+    fs::write(r.root().join("a.txt"), "one\n").unwrap();
+    r.git(&["add", "a.txt"]);
+    r
+}
+fn commit_selection_status(r: &Repo) -> (Output, Value) {
+    let out = r.call(&["commit-selection", "verify", "--json"]);
+    let value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    (out, value)
+}
+#[test]
+fn commit_selection_record_then_verify_ok() {
+    let r = staged_repo();
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    let (out, v) = commit_selection_status(&r);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(v["status"], "ok", "{v}");
+}
+#[test]
+fn commit_selection_verify_stale_after_staged_change() {
+    let r = staged_repo();
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    fs::write(r.root().join("b.txt"), "two\n").unwrap();
+    r.git(&["add", "b.txt"]);
+    let (out, v) = commit_selection_status(&r);
+    assert!(!out.status.success());
+    assert_eq!(v["status"], "stale", "{v}");
+}
+#[test]
+fn commit_selection_verify_missing_without_record() {
+    let r = staged_repo();
+    let (out, v) = commit_selection_status(&r);
+    assert!(!out.status.success());
+    assert_eq!(v["status"], "missing", "{v}");
+}
+
+/// A temporary repo with the real hook policy and a staged file.
+fn commit_gate_repo() -> Repo {
+    let mut r = staged_repo();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    r.save();
+    r
+}
+fn gate_commit(r: &Repo) -> Output {
+    r.hook(
+        "pre-tool",
+        &json!({"tool_name":"Bash","tool_input":{"command":"git commit -m 'feat(cpp): add helper'"}}),
+    )
+}
+#[test]
+fn commit_gate_denies_git_commit_without_selection() {
+    let r = commit_gate_repo();
+    let out = gate_commit(&r);
+    let v = json_out(&out);
+    let h = &v["hookSpecificOutput"];
+    assert_eq!(h["permissionDecision"], "deny", "{v}");
+    let reason = h["permissionDecisionReason"].as_str().unwrap_or_default();
+    assert!(reason.contains("draft-commit-message"), "{reason}");
+}
+#[test]
+fn commit_gate_allows_git_commit_with_ok_selection() {
+    let r = commit_gate_repo();
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    let out = gate_commit(&r);
+    assert!(out.status.success());
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
     );
 }

@@ -59,6 +59,14 @@ pub trait RepositoryAdapter: Sync + Send {
         Ok((self.doctor_tools(root, args)?, None))
     }
     fn iterate(&self, root: &Path, c: &Config, args: &[String]) -> Result<i32>;
+    /// Run a repository-declared passthrough operation with inherited stdio; returns its exit code.
+    fn operation(&self, _: &Path, name: &str, _: &[String]) -> Result<i32> {
+        Err(format!("operation {name} is not supported").into())
+    }
+    /// Run a passthrough operation capturing stdout; returns the exit code and stdout bytes.
+    fn operation_output(&self, _: &Path, name: &str, _: &[String]) -> Result<(i32, Vec<u8>)> {
+        Err(format!("operation {name} is not supported").into())
+    }
     fn focused(&self, _: &Stage, _: &str) -> Option<Result<Stage>> {
         None
     }
@@ -152,6 +160,37 @@ pub fn iterate(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         return r.iterate(root, c, args);
     }
     services()?.languages.iterate(root, c, args)
+}
+/// True when the active repository executable declares `name` as a passthrough operation, that is
+/// an operation family other than the built-in check, doctor and iterate and no shared command.
+pub fn passthrough(name: &str) -> bool {
+    !crate::machine::COMMANDS.contains(&name) && repository().is_some_and(|r| r.handles(name, &[]))
+}
+/// Forward a passthrough operation to the repository executable; its exit code is the result.
+pub fn run_passthrough(root: &Path, name: &str, args: &[String]) -> Result<i32> {
+    repository()
+        .ok_or("repository executable is not active")?
+        .operation(root, name, args)
+}
+/// Evaluate a tool-rule condition. True only when the operation ran, exited 0 and, when the
+/// condition names a JSON key, printed an object whose key equals the required string. Any
+/// failure, including an unavailable repository executable, is false so the rule denies.
+pub fn condition_holds(root: &Path, cond: &crate::model::ToolCondition) -> bool {
+    let Some(repo) = repository() else {
+        return false;
+    };
+    let Ok((code, stdout)) = repo.operation_output(root, &cond.operation, &cond.argv) else {
+        return false;
+    };
+    if code != 0 {
+        return false;
+    }
+    let Some(key) = &cond.json_key else {
+        return true;
+    };
+    serde_json::from_slice::<Value>(&stdout)
+        .ok()
+        .is_some_and(|v| v[key.as_str()].as_str() == cond.json_equals.as_deref())
 }
 pub fn prerequisites(
     root: &Path,

@@ -42,13 +42,14 @@ draft with its open questions, then end the turn. Stay in the stage until no ope
 and the engineer approves the draft, or the engineer names the next stage in the prompt. Record
 approval with `task-approve` and the engineer's own words in `--decision`. Draft the next artifact
 only after that approval. Intent approval unlocks the spec. Spec approval unlocks the plan and the
-`task.json` fields copied from it. Plan approval unlocks test writing and implementation. Use stable
-requirement IDs and run `task-assess` to check the machine contract. `coverage_paths` scopes
-changed-line evidence per requirement. The final `task-plan` command still creates the
-checkout-bound verification record after edits. For a design-choice case, the coordinator drafts the
-spec or plan from a deep-tier seat's options, and only when the user asked for one; otherwise the
-coordinator presents the options to the user (owner: docs/development/agent-routing.md § Deep-tier
-seats).
+`task.json` fields copied from it. Plan approval, which includes the `## Red targets` names, unlocks
+test writing; red runs are recorded afterward in `red-baseline.md`; implementation follows the red
+baseline. A name change after approval is a plan edit and needs re-approval. Use stable requirement
+IDs and run `task-assess` to check the machine contract. `coverage_paths` scopes changed-line
+evidence per requirement. The final `task-plan` command still creates the checkout-bound
+verification record after edits. For a design-choice case, the coordinator drafts the spec or plan
+from a deep-tier seat's options, and only when the user asked for one; otherwise the coordinator
+presents the options to the user (owner: docs/development/agent-routing.md § Deep-tier seats).
 
 What each artifact holds:
 

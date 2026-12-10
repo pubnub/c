@@ -5,6 +5,9 @@ use std::{collections::BTreeMap, path::Path};
 pub mod abi;
 pub mod ast;
 pub mod checks;
+pub mod commit_message;
+#[path = "../commit_selection.rs"]
+pub mod commit_selection;
 pub mod coverage;
 pub mod drift;
 pub mod lex;

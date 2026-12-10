@@ -3,6 +3,7 @@
 # Install the git hook with: bash tools/install-hooks.sh
 # Both harness hooks need the Rust harness binary (bash tools/harness.sh bootstrap), so CI skips it.
 minimum_pre_commit_version: "3.5.0"
+default_install_hook_types: [ pre-commit, commit-msg ]
 
 repos:
   - repo: https://github.com/gitleaks/gitleaks
@@ -59,3 +60,10 @@ repos:
         files: ^(src|include)/.*\.(c|h)$
         pass_filenames: false
         stages: [ pre-commit ]
+      - id: harness-commit-message
+        name: commit message template
+        entry: bash tools/harness.sh check commit-message --file
+        language: system
+        always_run: true
+        pass_filenames: true
+        stages: [ commit-msg ]

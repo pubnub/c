@@ -301,6 +301,10 @@ pub fn main_inner() -> Result<i32> {
         );
     }
 
+    // A repository-declared operation owns its own arguments and output; forward them verbatim.
+    if extensions::passthrough(command) {
+        return extensions::run_passthrough(&root, command, args.get(pos + 1..).unwrap_or(&[]));
+    }
     validate_options(command, args.get(pos + 1..).unwrap_or(&[]))?;
     // `timings --steps` prints text unless `--json` is present, so that command keeps the flag.
     if JSON_DEFAULT_COMMANDS.contains(&command) && command != "timings" {

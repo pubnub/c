@@ -1373,6 +1373,104 @@ fn malformed_missing_wrong_version_or_failing_repository_tools_cannot_pass() {
     assert_eq!(r.call(&["verify"]).status.code(), Some(2));
 }
 
+/// Repository executable that declares a passthrough operation `probe`. `probe state` prints the
+/// JSON status stored in `state.txt` (exit 0 only for ok); `probe echo ARGS` prints its argv.
+#[cfg(unix)]
+const PASSTHROUGH_SCRIPT: &str = r###"#!/usr/bin/env bash
+set -eu
+query=""
+for a in "$@"; do :; done
+if [ "${3:-}" = "--query" ] || [ "${1:-}" = "--query" ]; then
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = --query ]; then query="$2"; break; fi
+    shift
+  done
+  case "$query" in
+   describe) printf '%s\n' '{"protocol_version":1,"name":"example","help":"example","commands":[],"operations":["probe"],"environment":{},"extra_inputs":[]}' ;;
+   prerequisites) printf '%s\n' '{"protocol_version":1,"checks":{},"details":{}}' ;;
+   focused) printf '%s\n' '{"protocol_version":1,"stage":null}' ;;
+   *) exit 2 ;;
+  esac
+  exit 0
+fi
+# $1 --root, $2 ROOT, $3 operation, rest operation arguments
+root="$2"; shift 3
+case "${1:-}" in
+ state)
+  status="$(cat "$root/state.txt" 2>/dev/null || echo missing)"
+  printf '{"status":"%s"}\n' "$status"
+  [ "$status" = ok ] ;;
+ echo) shift; printf '%s\n' "$*"; exit 7 ;;
+ *) exit 2 ;;
+esac
+"###;
+
+#[cfg(unix)]
+#[test]
+fn repository_passthrough_operation_forwards_arguments_and_exit_code() {
+    let mut r = Repo::new();
+    repository_script(&mut r, PASSTHROUGH_SCRIPT);
+    let out = r.call(&["probe", "echo", "--json", "a b"]);
+    assert_eq!(out.status.code(), Some(7));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "--json a b");
+    assert_eq!(r.call(&["probe", "state", "--json"]).status.code(), Some(1));
+    // An operation the repository did not declare stays an unsupported shared command.
+    assert!(!r.call(&["undeclared", "x"]).status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_cannot_declare_passthrough_operation_shadowing_shared_command() {
+    let mut r = Repo::new();
+    repository_script(
+        &mut r,
+        &PASSTHROUGH_SCRIPT.replace("[\"probe\"]", "[\"verify\"]"),
+    );
+    assert_eq!(r.call(&["verify"]).status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn tool_guard_condition_denies_until_repository_operation_succeeds() {
+    let mut r = Repo::new();
+    repository_script(&mut r, PASSTHROUGH_SCRIPT);
+    r.config["hooks"]["tool_guard"] = json!({"rules":[{
+        "argv_prefix":["git","commit"],
+        "unless":{"operation":"probe","argv":["state"],"json_key":"status","json_equals":"ok"},
+        "message":"record the selection first"
+    }]});
+    r.save();
+    let commit = |r: &Repo| {
+        r.hook(
+            "pre-tool",
+            json!({"tool_name":"Bash","tool_input":{"command":"git commit -m x"}}),
+        )
+    };
+    let denied = json_out(&commit(&r));
+    assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(denied["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap()
+        .contains("record the selection first"));
+    fs::write(r.root.join("state.txt"), "stale").unwrap();
+    let still = json_out(&commit(&r));
+    assert_eq!(still["hookSpecificOutput"]["permissionDecision"], "deny");
+    fs::write(r.root.join("state.txt"), "ok").unwrap();
+    let allowed = commit(&r);
+    assert!(allowed.status.success());
+    assert!(
+        allowed.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stdout)
+    );
+    // Without a repository executable the condition cannot hold, so the rule denies.
+    let mut bare = Repo::new();
+    bare.config["hooks"]["tool_guard"] = r.config["hooks"]["tool_guard"].clone();
+    bare.save();
+    let closed = json_out(&commit(&bare));
+    assert_eq!(closed["hookSpecificOutput"]["permissionDecision"], "deny");
+}
+
 #[cfg(unix)]
 #[test]
 fn rustfmt_requires_an_explicit_manifest_and_uses_the_given_one() {

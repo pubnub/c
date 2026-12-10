@@ -106,6 +106,18 @@ envelope's `status` and `findings`. The worker handles `sdk_contract_review` fin
 `embedded_review` findings and reports each unresolved finding ID in `open_risks`. A worker that
 changes behavior beyond the finding returns `BLOCKED`.
 
+Every worker brief carries this shell block verbatim, because a worker does not inherit the
+coordinator's rules:
+
+- Run harness commands plain, `bash tools/harness.sh CMD`. Never pipe or redirect harness output
+  into `head`, `tail`, `grep`, `sed`, `awk`, `cut`, `tr` or `jq -R`; read fields with `--json | jq`.
+- Never poll an output file or run a `sleep`/`until` loop. Wait with one `progress --wait RUN`, or
+  `job wait JOB_ID` with an explicit timeout.
+- Read a failure with `explain RUN --stage ID --json | jq -r '.stages[].diagnostics[]'`, and the end
+  of a raw log with `explain RUN --stage ID --tail 40`.
+- A hook denial is a stop, not a prompt to find another route. Report BLOCKED with the command
+  tried.
+
 Tell workers with a shell to read harness facts with `schema --name NAME` and `help --json`, not
 from schema or source files (owner: AGENTS.md § Validation). State the validation moment and
 explicit target/tests or milestone profile. Follow [verification.md](verification.md) for named

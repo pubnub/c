@@ -569,6 +569,36 @@
           },
           "description": "Exact argument tokens that exempt a matching command from this tool rule."
         },
+        "unless": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "type": "string",
+              "description": "Repository-declared operation to run when the rule matches."
+            },
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "One argument passed to the operation."
+              },
+              "description": "Arguments passed to the operation."
+            },
+            "json_key": {
+              "type": "string",
+              "description": "Top-level key of the JSON object on the operation's stdout that must equal json_equals; omit to use the exit code alone."
+            },
+            "json_equals": {
+              "type": "string",
+              "description": "Required string value of json_key."
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "description": "Condition that lifts the denial: the operation must exit 0 and, when json_key is set, report json_equals under it. The rule denies when the condition fails, cannot run or the repository executable is unavailable."
+        },
         "message": {
           "type": "string",
           "description": "Diagnostic explaining why the matching direct command is blocked."

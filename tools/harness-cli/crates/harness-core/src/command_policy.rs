@@ -233,19 +233,33 @@ pub fn git_reason(words: &[String], head: Option<&str>) -> Option<&'static str> 
 /// CLI command to use. Only literal argv is inspected: quoted text, such as a commit message that
 /// mentions a tool, is data. Shell functions, aliases and command substitution are not followed.
 pub fn tool_reason(command: &str, guard: &crate::model::ToolGuard) -> Result<Option<String>> {
-    tool_reason_nested(command, guard, 0)
+    tool_reason_with(command, guard, &|_| false)
+}
+
+/// Decides whether a rule's `unless` condition holds (the command is then allowed).
+pub type ConditionCheck<'a> = &'a dyn Fn(&crate::model::ToolCondition) -> bool;
+
+/// Like `tool_reason`; `holds` evaluates a rule's `unless` condition, so the caller decides how
+/// the named operation runs. A rule without a condition never calls it.
+pub fn tool_reason_with(
+    command: &str,
+    guard: &crate::model::ToolGuard,
+    holds: ConditionCheck,
+) -> Result<Option<String>> {
+    tool_reason_nested(command, guard, holds, 0)
 }
 
 fn tool_reason_nested(
     command: &str,
     guard: &crate::model::ToolGuard,
+    holds: ConditionCheck,
     depth: usize,
 ) -> Result<Option<String>> {
     if guard.rules.is_empty() {
         return Ok(None);
     }
     for words in clauses(command)? {
-        if let Some(reason) = tool_words_reason(&words, guard, depth) {
+        if let Some(reason) = tool_words_reason(&words, guard, holds, depth) {
             return Ok(Some(reason));
         }
     }
@@ -263,6 +277,7 @@ fn program_name(word: &str) -> String {
 fn tool_words_reason(
     words: &[String],
     guard: &crate::model::ToolGuard,
+    holds: ConditionCheck,
     depth: usize,
 ) -> Option<String> {
     let mut argv = invocation(words);
@@ -289,7 +304,9 @@ fn tool_words_reason(
             .iter()
             .position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'))?;
         let script = args.get(at + 1)?;
-        return tool_reason_nested(script, guard, depth + 1).ok().flatten();
+        return tool_reason_nested(script, guard, holds, depth + 1)
+            .ok()
+            .flatten();
     }
     if guard.allow_names.contains(&name) {
         return None;
@@ -300,6 +317,9 @@ fn tool_words_reason(
             || argv_has_prefix(argv, &r.argv_prefix)
     })?;
     if args.iter().any(|a| rule.allow_args.contains(a)) {
+        return None;
+    }
+    if rule.unless.as_ref().is_some_and(holds) {
         return None;
     }
     Some(format!("{} (blocked direct `{name}`)", rule.message))

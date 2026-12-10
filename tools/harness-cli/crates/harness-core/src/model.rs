@@ -300,8 +300,28 @@ pub struct ToolRule {
     /// module flag, for example `["python3", "-m", "pytest"]`. The program word matches by file name.
     #[serde(default)]
     pub argv_prefix: Vec<String>,
+    /// Lifts the denial when a repository-declared operation succeeds. The engine runs it and
+    /// never interprets what it checks.
+    #[serde(default)]
+    pub unless: Option<ToolCondition>,
     /// Denial text; it must name the matching CLI command.
     pub message: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+/// A repository operation whose success allows a matched command.
+pub struct ToolCondition {
+    /// Operation declared by the repository executable.
+    pub operation: String,
+    /// Arguments passed to the operation.
+    #[serde(default)]
+    pub argv: Vec<String>,
+    /// Top-level stdout JSON key that must equal `json_equals`; absent means exit code only.
+    #[serde(default)]
+    pub json_key: Option<String>,
+    /// Required string value of `json_key`.
+    #[serde(default)]
+    pub json_equals: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -313,9 +313,10 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                 }
                 // Every role, subagents included: the CLI is the only sanctioned route to
                 // build, test, format and lint tools. Commands the harness spawns never pass here.
-                if let Some(reason) = crate::command_policy::tool_reason(
+                if let Some(reason) = crate::command_policy::tool_reason_with(
                     data["tool_input"]["command"].as_str().unwrap_or(""),
                     &c.hooks.tool_guard,
+                    &|cond| crate::extensions::condition_holds(root, cond),
                 )? {
                     deny_rule(root, "tool-guard", tool, &reason);
                     return Ok(0);

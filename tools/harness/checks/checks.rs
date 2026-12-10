@@ -165,7 +165,7 @@ pub(crate) fn validate_extra_args(args: &[String]) -> Result<()> {
 /// Accepted options used by both execution and machine-readable repository discovery.
 pub fn action_options(action: &str) -> Result<&'static [&'static str]> {
     Ok(match action {
-        "format" | "lint" | "cmake-format" => &["--file"],
+        "format" | "lint" | "cmake-format" | "commit-message" => &["--file"],
         "rustfmt" => &["--write"],
         "markdown" => &["--file", "--write"],
         "tidy" | "ast" | "c99" => &["--build", "--all", "--report", "--file"],
@@ -224,7 +224,7 @@ pub fn action_options(action: &str) -> Result<&'static [&'static str]> {
 }
 /// Repository-specific check descriptions. Command validation shares this option table.
 pub fn capabilities() -> Vec<Value> {
-    ["format","lint","cmake-format","tidy","ast","c99","cpp-drift","abi-layout","cpp-tidy","effective","test","comment-only","coverage"]
+    ["format","lint","cmake-format","tidy","ast","c99","cpp-drift","abi-layout","cpp-tidy","effective","test","comment-only","coverage","commit-message"]
     .iter().map(|action|json!({"id":format!("check {action}"),"argv":["check",action],"options":action_options(action).expect("registered action").iter().map(|name|json!({"name":name,"takes_value":!matches!(*name,"--all"|"--integration"|"--time-checks"|"--analyzer"|"--require-optimized"|"--fail-on-break"),"repeatable":matches!(*name,"--file"|"--extra-arg"|"--requirement"|"--lcov"|"--coverage-json"|"--go-profile"|"--pytest"|"--go-test"|"--lang-report"|"--lang-test"|"--coverage-path"),"required":(*name=="--build"&&matches!(*action,"tidy"|"ast"|"c99"|"cpp-tidy"|"effective"|"test"))||(*name=="--report"&&matches!(*action,"test"|"coverage"))})).collect::<Vec<_>>(),"scope":"repository","discovery_only":false})).collect()
 }
 /// Parse and validate adapter options, rejecting unsupported flags and zero jobs/timeouts.
@@ -371,6 +371,9 @@ pub fn dispatch(root: &Path, args: &[String], source_roots: &[String]) -> Result
     // reports once so the writer and reader agree even when --root differs from caller cwd.
     if let Some(report) = &o.report {
         o.report = Some(root.join(report).to_string_lossy().into_owned());
+    }
+    if o.action == "commit-message" {
+        return crate::commit_message::run(root, &o.file);
     }
     if o.action == "abi-layout" {
         return crate::abi::analyze(

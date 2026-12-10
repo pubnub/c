@@ -66,14 +66,11 @@
     "operations": {
       "type": "array",
       "items": {
-        "enum": [
-          "check",
-          "doctor",
-          "iterate"
-        ],
-        "description": "One entry. Executable operation families supported by this repository extension."
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "description": "One entry. An operation family: check, doctor, iterate, or a repository-owned passthrough operation name that is not a shared command."
       },
-      "description": "Executable operation families supported by this repository extension."
+      "description": "Executable operation families supported by this repository extension. A name other than check, doctor and iterate is forwarded verbatim as `--root R NAME ARGS...` and returns the executable's exit code."
     },
     "queries": {
       "type": "array",

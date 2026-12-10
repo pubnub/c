@@ -142,10 +142,16 @@ pub fn activate(root: &Path) -> Result<()> {
         json!({"protocol_version":1,"options":spec.options}),
     )?;
     let descriptor: Descriptor = serde_json::from_value(data)?;
-    if descriptor
-        .operations
-        .iter()
-        .any(|s| !["check", "doctor", "iterate"].contains(&s.as_str()))
+    // Beyond check, doctor and iterate a repository may declare passthrough operations. A name
+    // must be a plain lowercase word and must not shadow a shared command.
+    let valid_operation = |s: &String| {
+        ["check", "doctor", "iterate"].contains(&s.as_str())
+            || (!machine::COMMANDS.contains(&s.as_str())
+                && s.starts_with(|c: char| c.is_ascii_lowercase())
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+    };
+    if descriptor.operations.iter().any(|s| !valid_operation(s))
         || descriptor
             .queries
             .iter()
@@ -344,6 +350,23 @@ impl extensions::RepositoryAdapter for External {
     }
     fn iterate(&self, root: &Path, _: &Config, args: &[String]) -> Result<i32> {
         invoke(root, "iterate", args)
+    }
+    fn operation(&self, root: &Path, name: &str, args: &[String]) -> Result<i32> {
+        invoke(root, name, args)
+    }
+    fn operation_output(&self, root: &Path, name: &str, args: &[String]) -> Result<(i32, Vec<u8>)> {
+        let c = context()?;
+        let mut cmd = argv(root, &c.spec)?;
+        cmd.extend(["--root".into(), root.to_string_lossy().into(), name.into()]);
+        cmd.extend_from_slice(args);
+        let out = Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .env(process::HARNESS_CLI_EXE, cli_exe())
+            .current_dir(root)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()?;
+        Ok((out.status.code().unwrap_or(1), out.stdout))
     }
     fn stage_environment(&self) -> BTreeMap<String, String> {
         CONTEXT

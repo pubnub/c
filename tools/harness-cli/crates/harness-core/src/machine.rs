@@ -46,6 +46,8 @@ pub const COMMANDS: &[&str] = &[
     "compare",
     "cost-report",
 ];
+const PASSTHROUGH_SUMMARY: &str =
+    "Repository-owned operation forwarded to the repository executable";
 fn summary(command: &str) -> &'static str {
     match command {
         "help" => "Discover commands without running verification",
@@ -556,6 +558,11 @@ pub fn command(command: &str) -> Result<Value> {
             .ok_or_else(|| "unknown adapter subcommand".into());
     }
 
+    if extensions::passthrough(command) {
+        return Ok(
+            json!({"schema_version":1,"kind":"command","id":command,"argv":[command],"scope":"repository","summary":PASSTHROUGH_SUMMARY,"options":[],"delegated_options":true,"output":{"default_format":"text","schema":null,"success_meaning":"Exit 0 is the repository operation's own verdict; arguments and output belong to the repository executable."},"side_effects":["executes_repository_operation"],"note":"Arguments are forwarded verbatim; read the repository documentation for this operation."}),
+        );
+    }
     if !COMMANDS.contains(&command) {
         return Err(format!("unknown discovery command {command}").into());
     }
@@ -613,7 +620,24 @@ pub fn help(selected: Option<&str>) -> Result<Value> {
     if let Some(command) = selected {
         return self::command(command);
     }
+    let mut commands = COMMANDS
+        .iter()
+        .map(|id|json!({"id":id,"summary":summary(id),"default_format":output(id)["default_format"],"json_flag_effect":json_flag_effect(id),"schema":schema_name(id)}))
+        .collect::<Vec<_>>();
+    // Repository-declared passthrough operations are runnable commands, so the catalog lists them.
+    if let Some(repo) = extensions::repository() {
+        for name in repo.capabilities()["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if extensions::passthrough(name) {
+                commands.push(json!({"id":name,"summary":PASSTHROUGH_SUMMARY,"default_format":"text","json_flag_effect":"no_op","schema":null}));
+            }
+        }
+    }
     Ok(
-        json!({"schema_version":1,"kind":"command_catalog","runner_version":env!("CARGO_PKG_VERSION"),"platform":{"os":env::consts::OS,"architecture":env::consts::ARCH},"commands":COMMANDS.iter().map(|id|json!({"id":id,"summary":summary(id),"default_format":output(id)["default_format"],"json_flag_effect":json_flag_effect(id),"schema":schema_name(id)})).collect::<Vec<_>>(),"detail_argv_template":["help","--json","--command","COMMAND_ID"],"shared_checks":checks::SHARED_CHECKS,"global_options":[{"name":"--root","takes_value":true},{"name":"--config","takes_value":true}],"repository_discovery_argv":["plan","--all","--summary"],"language_discovery_argv":["capabilities","--adapter","LANGUAGE"],"repository_checks_argv":["capabilities","--repository"],"consumption":"Choose a command ID, substitute its ID in detail_argv_template, then discover repository names or typed operations. argv arrays exclude the executable/launcher prefix. Do not treat metadata or exit 0 as verification evidence."}),
+        json!({"schema_version":1,"kind":"command_catalog","runner_version":env!("CARGO_PKG_VERSION"),"platform":{"os":env::consts::OS,"architecture":env::consts::ARCH},"commands":commands,"detail_argv_template":["help","--json","--command","COMMAND_ID"],"shared_checks":checks::SHARED_CHECKS,"global_options":[{"name":"--root","takes_value":true},{"name":"--config","takes_value":true}],"repository_discovery_argv":["plan","--all","--summary"],"language_discovery_argv":["capabilities","--adapter","LANGUAGE"],"repository_checks_argv":["capabilities","--repository"],"consumption":"Choose a command ID, substitute its ID in detail_argv_template, then discover repository names or typed operations. argv arrays exclude the executable/launcher prefix. Do not treat metadata or exit 0 as verification evidence."}),
     )
 }
