@@ -43,6 +43,9 @@ extern const size_t          ks_channel_groups_test_count;
 extern const ks_test_entry_t ks_app_context_tests[];
 extern const size_t          ks_app_context_test_count;
 
+extern const ks_test_entry_t ks_data_sync_tests[];
+extern const size_t          ks_data_sync_test_count;
+
 extern const ks_test_entry_t ks_crypto_tests[];
 extern const size_t          ks_crypto_test_count;
 

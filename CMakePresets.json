@@ -60,6 +60,7 @@
                 "PUBNUB_ENABLE_CRYPTO": "ON",
                 "PUBNUB_ENABLE_PAM": "ON",
                 "PUBNUB_ENABLE_APP_CONTEXT": "ON",
+                "PUBNUB_ENABLE_DATA_SYNC": "ON",
                 "PUBNUB_ENABLE_MESSAGE_ACTIONS": "ON",
                 "PUBNUB_ENABLE_CHANNEL_GROUPS": "ON",
                 "PUBNUB_ENABLE_SIGNAL": "ON",

@@ -85,6 +85,17 @@ config PUBNUB_KS_ENABLE_APP_CONTEXT
     help
         Enable App Context (users, channels, memberships) tests.
 
+config PUBNUB_KS_ENABLE_DATA_SYNC
+    bool "Data Sync (entities and relationships)"
+    default n
+    help
+        Enable Data Sync entity and relationship tests.
+        The keyset above must have Data Sync enabled with the
+        GoE2EEntity, GoE2EStatus and GoE2ERel classes provisioned
+        (the schemas shared with the SDK end-to-end suites). The
+        tests send no secret key or token, so the keyset must not
+        require Access Manager authorization.
+
 config PUBNUB_KS_ENABLE_CRYPTO
     bool "Crypto"
     default y

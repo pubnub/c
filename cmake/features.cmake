@@ -24,6 +24,7 @@ option(PUBNUB_ENABLE_MESSAGE_ACTIONS "Enable Message Actions feature" OFF)
 option(PUBNUB_ENABLE_SIGNAL "Enable Signal feature" OFF)
 option(PUBNUB_ENABLE_PAM "Enable Access Manager (PAM)" OFF)
 option(PUBNUB_ENABLE_APP_CONTEXT "Enable App Context" OFF)
+option(PUBNUB_ENABLE_DATA_SYNC "Enable Data Sync (entities and relationships)" OFF)
 option(PUBNUB_ENABLE_FILES "Enable File sharing feature" OFF)
 option(PUBNUB_ENABLE_CHANNEL_GROUPS "Enable Channel Groups feature" OFF)
 option(PUBNUB_ENABLE_CRYPTO "Enable Crypto feature" OFF)
@@ -57,8 +58,12 @@ option(
 # Features that require more query param slots than the profile default must
 # raise the limit here. Called after profile application (which sets the base).
 function(pubnub_apply_feature_requirements)
-    # fetch_messages: up to 8 feature params + 5 middleware = 13 needed.
-    if(PUBNUB_ENABLE_HISTORY AND PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS LESS 13)
+    # fetch_messages and the Data Sync relationships list: up to 8 feature
+    # params + 5 middleware = 13 needed.
+    if(
+        (PUBNUB_ENABLE_HISTORY OR PUBNUB_ENABLE_DATA_SYNC)
+        AND PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS LESS 13
+    )
         set(PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS
             "13"
             CACHE STRING
@@ -67,7 +72,7 @@ function(pubnub_apply_feature_requirements)
         )
         message(
             STATUS
-            "[PubNub] Raised PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS to 13 (required by history feature)"
+            "[PubNub] Raised PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS to 13 (required by history / data_sync features)"
         )
     endif()
 endfunction()
@@ -87,6 +92,7 @@ function(pubnub_print_feature_summary)
         "signal:PUBNUB_ENABLE_SIGNAL"
         "access:PUBNUB_ENABLE_PAM"
         "app_context:PUBNUB_ENABLE_APP_CONTEXT"
+        "data_sync:PUBNUB_ENABLE_DATA_SYNC"
         "files:PUBNUB_ENABLE_FILES"
         "filesystem:PUBNUB_ENABLE_FILESYSTEM"
         "channel_groups:PUBNUB_ENABLE_CHANNEL_GROUPS"

@@ -16,6 +16,9 @@ const it_env_t* it_env_load(void)
     s_env.pam_publish_key   = getenv("PAM_PUBLISH_KEY");
     s_env.pam_subscribe_key = getenv("PAM_SUBSCRIBE_KEY");
     s_env.pam_secret_key    = getenv("PAM_SECRET_KEY");
+    s_env.ds_publish_key    = getenv("DS_PUBLISH_KEY");
+    s_env.ds_subscribe_key  = getenv("DS_SUBSCRIBE_KEY");
+    s_env.ds_secret_key     = getenv("DS_SECRET_KEY");
     s_loaded                = 1;
     return &s_env;
 }

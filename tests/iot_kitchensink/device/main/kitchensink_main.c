@@ -77,6 +77,7 @@ static void build_test_table(void)
     APPEND_TESTS(ks_message_actions_tests, ks_message_actions_test_count);
     APPEND_TESTS(ks_channel_groups_tests, ks_channel_groups_test_count);
     APPEND_TESTS(ks_app_context_tests, ks_app_context_test_count);
+    APPEND_TESTS(ks_data_sync_tests, ks_data_sync_test_count);
     APPEND_TESTS(ks_files_tests, ks_files_test_count);
     APPEND_TESTS(ks_crypto_tests, ks_crypto_test_count);
 

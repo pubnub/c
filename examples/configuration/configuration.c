@@ -105,7 +105,8 @@ static void configure_retry(pubnub_config_t* cfg)
     cfg->retry_configuration.excluded_endpoints =
         PUBNUB_ENDPOINT_MESSAGE_SEND | PUBNUB_ENDPOINT_MESSAGE_STORAGE
         | PUBNUB_ENDPOINT_CHANNEL_GROUPS | PUBNUB_ENDPOINT_APP_CONTEXT
-        | PUBNUB_ENDPOINT_MESSAGE_REACTIONS | PUBNUB_ENDPOINT_PAM;
+        | PUBNUB_ENDPOINT_MESSAGE_REACTIONS | PUBNUB_ENDPOINT_PAM
+        | PUBNUB_ENDPOINT_FILES | PUBNUB_ENDPOINT_DATA_SYNC;
 }
 
 // snippet.configurationProxy

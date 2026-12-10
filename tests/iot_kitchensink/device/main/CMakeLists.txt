@@ -15,6 +15,7 @@ idf_component_register(
         "ks_tests_message_actions.c"
         "ks_tests_channel_groups.c"
         "ks_tests_app_context.c"
+        "ks_tests_data_sync.c"
         "ks_tests_crypto.c"
         "ks_tests_files.c"
     INCLUDE_DIRS "."

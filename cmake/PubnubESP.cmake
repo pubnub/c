@@ -49,6 +49,7 @@ foreach(
     CHANNEL_GROUPS
     MESSAGE_ACTIONS
     APP_CONTEXT
+    DATA_SYNC
     FILES
     PAM
     CRYPTO
@@ -129,6 +130,9 @@ if(PUBNUB_ENABLE_MESSAGE_ACTIONS)
 endif()
 if(PUBNUB_ENABLE_APP_CONTEXT)
     include("${PUBNUB_SDK_DIR}/src/features/app_context/sources.cmake")
+endif()
+if(PUBNUB_ENABLE_DATA_SYNC)
+    include("${PUBNUB_SDK_DIR}/src/features/data_sync/sources.cmake")
 endif()
 if(PUBNUB_ENABLE_FILES)
     include("${PUBNUB_SDK_DIR}/src/features/files/sources.cmake")
@@ -249,6 +253,7 @@ set(PN_ESP_SOURCES
     ${PN_FEATURE_CHANNEL_GROUPS_SOURCES}
     ${PN_FEATURE_MESSAGE_ACTIONS_SOURCES}
     ${PN_FEATURE_APP_CONTEXT_SOURCES}
+    ${PN_FEATURE_DATA_SYNC_SOURCES}
     ${PN_FEATURE_FILES_SOURCES}
     ${PN_FEATURE_ACCESS_SOURCES}
     ${PN_FEATURE_CRYPTO_SOURCES}
@@ -368,6 +373,14 @@ if(NOT DEFINED PUBNUB_CFG_HTTP_MAX_PATH_SEGMENTS)
 endif()
 if(NOT DEFINED PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS)
     set(PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS 10)
+endif()
+if(PUBNUB_ENABLE_DATA_SYNC AND PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS LESS 13)
+    set(PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS 13)
+    message(
+        STATUS
+        "[PubNub] PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS raised to 13"
+        " (Data Sync relationship list: 8 feature + 5 middleware parameters)"
+    )
 endif()
 if(NOT DEFINED PUBNUB_CFG_HTTP_MAX_HEADERS)
     set(PUBNUB_CFG_HTTP_MAX_HEADERS 6)
@@ -698,6 +711,9 @@ if(PUBNUB_ENABLE_APP_CONTEXT)
         ${COMPONENT_LIB}
         PRIVATE "${PUBNUB_SDK_DIR}/src/features/app_context"
     )
+endif()
+if(PUBNUB_ENABLE_DATA_SYNC)
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${PUBNUB_SDK_DIR}/src/features/data_sync")
 endif()
 if(PUBNUB_ENABLE_FILES)
     target_include_directories(${COMPONENT_LIB} PRIVATE "${PUBNUB_SDK_DIR}/src/features/files")

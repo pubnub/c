@@ -28,6 +28,7 @@ set(_PN_PROFILE_TRACKED_VARS
     PUBNUB_ENABLE_SIGNAL
     PUBNUB_ENABLE_PAM
     PUBNUB_ENABLE_APP_CONTEXT
+    PUBNUB_ENABLE_DATA_SYNC
     PUBNUB_ENABLE_FILES
     PUBNUB_ENABLE_FILESYSTEM
     PUBNUB_ENABLE_CHANNEL_GROUPS
@@ -175,6 +176,7 @@ function(pubnub_apply_profile)
         _pn_profile_set(PUBNUB_ENABLE_SIGNAL ON)
         _pn_profile_set(PUBNUB_ENABLE_PAM ON)
         _pn_profile_set(PUBNUB_ENABLE_APP_CONTEXT ON)
+        _pn_profile_set(PUBNUB_ENABLE_DATA_SYNC ON)
         _pn_profile_set(PUBNUB_ENABLE_FILES ON)
         _pn_profile_set(PUBNUB_ENABLE_FILESYSTEM ON)
         _pn_profile_set(PUBNUB_ENABLE_CHANNEL_GROUPS ON)
@@ -281,6 +283,7 @@ function(pubnub_apply_profile)
         _pn_profile_set(PUBNUB_ENABLE_SIGNAL OFF)
         _pn_profile_set(PUBNUB_ENABLE_PAM OFF)
         _pn_profile_set(PUBNUB_ENABLE_APP_CONTEXT OFF)
+        _pn_profile_set(PUBNUB_ENABLE_DATA_SYNC OFF)
         _pn_profile_set(PUBNUB_ENABLE_FILES OFF)
         _pn_profile_set(PUBNUB_ENABLE_CHANNEL_GROUPS OFF)
         _pn_profile_set(PUBNUB_ENABLE_CRYPTO OFF)
@@ -387,6 +390,7 @@ function(pubnub_apply_profile)
         _pn_profile_set(PUBNUB_ENABLE_SIGNAL OFF)
         _pn_profile_set(PUBNUB_ENABLE_PAM OFF)
         _pn_profile_set(PUBNUB_ENABLE_APP_CONTEXT OFF)
+        _pn_profile_set(PUBNUB_ENABLE_DATA_SYNC OFF)
         _pn_profile_set(PUBNUB_ENABLE_FILES OFF)
         _pn_profile_set(PUBNUB_ENABLE_FILESYSTEM OFF)
         _pn_profile_set(PUBNUB_ENABLE_CHANNEL_GROUPS OFF)

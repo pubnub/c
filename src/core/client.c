@@ -711,6 +711,9 @@ static void pn_context_register_features(pubnub_context_t* ctx)
 #if PUBNUB_ENABLE_TIME
     pn_feature_register(&ctx->features, PUBNUB_FEATURE_TIME, NULL, NULL);
 #endif
+#if PUBNUB_ENABLE_DATA_SYNC
+    pn_feature_register(&ctx->features, PUBNUB_FEATURE_DATA_SYNC, NULL, NULL);
+#endif
 }
 
 /* NOLINTNEXTLINE(readability-function-size) */
@@ -923,7 +926,8 @@ pubnub_config_t pubnub_config_defaults(void)
         | (unsigned int)PUBNUB_ENDPOINT_CHANNEL_GROUPS
         | (unsigned int)PUBNUB_ENDPOINT_APP_CONTEXT
         | (unsigned int)PUBNUB_ENDPOINT_MESSAGE_REACTIONS
-        | (unsigned int)PUBNUB_ENDPOINT_PAM | (unsigned int)PUBNUB_ENDPOINT_FILES;
+        | (unsigned int)PUBNUB_ENDPOINT_PAM | (unsigned int)PUBNUB_ENDPOINT_FILES
+        | (unsigned int)PUBNUB_ENDPOINT_DATA_SYNC;
     cfg.log_level = PUBNUB_LOG_LEVEL_INFO;
     return cfg;
 }

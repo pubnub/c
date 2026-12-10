@@ -97,7 +97,9 @@ typedef enum pubnub_endpoint_group {
     /** Access Manager grants. */
     PUBNUB_ENDPOINT_PAM = 0x80,
     /** File upload / download / list / delete. */
-    PUBNUB_ENDPOINT_FILES = 0x100
+    PUBNUB_ENDPOINT_FILES = 0x100,
+    /** Data Sync entities and relationships. */
+    PUBNUB_ENDPOINT_DATA_SYNC = 0x200
 } pubnub_endpoint_group_t;
 
 /**

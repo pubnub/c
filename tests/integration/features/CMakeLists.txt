@@ -57,6 +57,11 @@ if(PUBNUB_ENABLE_APP_CONTEXT)
     _pn_add_it_test(test_it_app_context test_it_app_context.c)
 endif()
 
+# The Data Sync keyset has Access Manager on; the test signs as admin.
+if(PUBNUB_ENABLE_DATA_SYNC AND PUBNUB_ENABLE_PAM)
+    _pn_add_it_test(test_it_data_sync test_it_data_sync.c)
+endif()
+
 if(PUBNUB_ENABLE_FILES)
     _pn_add_it_test(test_it_files test_it_files.c)
 endif()

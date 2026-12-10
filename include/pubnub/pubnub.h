@@ -56,6 +56,10 @@
 #include "pubnub/features/app_context.h"
 #endif
 
+#if PUBNUB_ENABLE_DATA_SYNC
+#include "pubnub/features/data_sync.h"
+#endif
+
 #if PUBNUB_ENABLE_FILES
 #include "pubnub/features/files.h"
 #endif

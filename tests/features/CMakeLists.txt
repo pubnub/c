@@ -29,6 +29,10 @@ if(PUBNUB_ENABLE_APP_CONTEXT)
     add_subdirectory(app_context)
 endif()
 
+if(PUBNUB_ENABLE_DATA_SYNC)
+    add_subdirectory(data_sync)
+endif()
+
 if(PUBNUB_ENABLE_PRESENCE)
     add_subdirectory(presence)
 endif()

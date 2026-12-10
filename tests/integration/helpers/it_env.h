@@ -19,6 +19,9 @@ typedef struct it_env {
     const char* pam_publish_key;
     const char* pam_subscribe_key;
     const char* pam_secret_key;
+    const char* ds_publish_key;
+    const char* ds_subscribe_key;
+    const char* ds_secret_key;
 } it_env_t;
 
 /**
@@ -28,6 +31,7 @@ typedef struct it_env {
  * Variables read:
  *   PUBNUB_PUBLISH_KEY   PUBNUB_SUBSCRIBE_KEY
  *   PAM_PUBLISH_KEY      PAM_SUBSCRIBE_KEY      PAM_SECRET_KEY
+ *   DS_PUBLISH_KEY       DS_SUBSCRIBE_KEY       DS_SECRET_KEY
  */
 const it_env_t* it_env_load(void);
 
@@ -51,6 +55,17 @@ const it_env_t* it_env_load(void);
             || NULL == (env)->pam_secret_key) {                                \
             skip();                                                            \
         }                                                                      \
+    } while (0)
+
+/**
+ * @brief Skip when the Data Sync keyset (with its secret key) is absent.
+ */
+#define SKIP_IF_NO_DS_KEYS(env)                                              \
+    do {                                                                     \
+        if (NULL == (env)->ds_publish_key || NULL == (env)->ds_subscribe_key \
+            || NULL == (env)->ds_secret_key) {                               \
+            skip();                                                          \
+        }                                                                    \
     } while (0)
 
 #ifdef __cplusplus

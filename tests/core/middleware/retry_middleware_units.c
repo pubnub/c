@@ -696,6 +696,29 @@ static void test_non_excluded_endpoint_tracked(void** state)
     assert_int_equal(PN_RETRY_SLOT_IN_FLIGHT, s_retry_mw.slots[0].state);
 }
 
+static void test_data_sync_uses_own_endpoint_group(void** state)
+{
+    (void)state;
+    pn_request_t           req;
+    pubnub_http_response_t caller_response;
+    memset(&req, 0, sizeof(req));
+    memset(&caller_response, 0, sizeof(caller_response));
+    req.feature_id = (uint8_t)PUBNUB_FEATURE_DATA_SYNC;
+
+    /* Excluding every other group must not exclude Data Sync. */
+    init_retry_mw(PUBNUB_RETRY_LINEAR, 5, ~(unsigned int)PUBNUB_ENDPOINT_DATA_SYNC);
+    pubnub_transport_handle_t* handle =
+        s_retry_mw.base.send(&s_retry_mw.base, &req.http_request, &caller_response);
+    assert_ptr_equal(handle, (pubnub_transport_handle_t*)&req.http_request);
+    assert_int_equal(PN_RETRY_SLOT_IN_FLIGHT, s_retry_mw.slots[0].state);
+
+    init_retry_mw(PUBNUB_RETRY_LINEAR, 5, PUBNUB_ENDPOINT_DATA_SYNC);
+    handle =
+        s_retry_mw.base.send(&s_retry_mw.base, &req.http_request, &caller_response);
+    assert_ptr_equal(handle, (pubnub_transport_handle_t*)&s_fake_inner_handle);
+    assert_int_equal(PN_RETRY_SLOT_IDLE, s_retry_mw.slots[0].state);
+}
+
 static void test_cancel_during_backoff(void** state)
 {
     (void)state;
@@ -1857,6 +1880,7 @@ int main(void)
         cmocka_unit_test_setup(test_max_retries_exhaustion, test_setup),
         cmocka_unit_test_setup(test_excluded_endpoint_passthrough, test_setup),
         cmocka_unit_test_setup(test_non_excluded_endpoint_tracked, test_setup),
+        cmocka_unit_test_setup(test_data_sync_uses_own_endpoint_group, test_setup),
         cmocka_unit_test_setup(test_cancel_during_backoff, test_setup),
         cmocka_unit_test_setup(test_destroy_while_in_flight, test_setup),
         cmocka_unit_test_setup(test_successful_retry_after_backoff, test_setup),

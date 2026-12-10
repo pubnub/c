@@ -128,6 +128,18 @@ config PUBNUB_ENABLE_OBJECTS
     help
       Enable UUID and channel metadata management.
 
+config PUBNUB_ENABLE_DATA_SYNC
+    bool "Enable Data Sync feature"
+    default n
+    help
+      Enable Data Sync custom entities and relationships (create, get,
+      list, set, update, remove). The build raises
+      PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS to 13 for list requests. Pass
+      -DPUBNUB_CFG_HTTP_SCRATCH_SIZE=512 (or more) to the build so
+      list filters, cursors and percent-encoded IDs fit; the embedded
+      default is 256 and the SDK prints a compile-time message below
+      512.
+
 config PUBNUB_ENABLE_FILES
     bool "Enable File Share feature"
     default n

@@ -23,7 +23,8 @@ idf.py menuconfig
 Navigate to **PubNub Kitchensink Configuration**:
 - **WiFi** -- set your SSID and password
 - **PubNub Keys** -- set subscribe key and publish key
-- **Features** -- toggle features on/off (all default ON)
+- **Features** -- toggle features on/off (all default ON except Data Sync,
+  which needs a keyset with Data Sync classes provisioned)
 - **Test Behavior** -- adjust timeouts if needed
 
 ### 2. Build and flash

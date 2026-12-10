@@ -11,6 +11,10 @@ if(PUBNUB_ENABLE_APP_CONTEXT)
     add_subdirectory(app_context)
 endif()
 
+if(PUBNUB_ENABLE_DATA_SYNC)
+    add_subdirectory(data_sync)
+endif()
+
 if(PUBNUB_ENABLE_CHANNEL_GROUPS)
     add_subdirectory(channel_groups)
 endif()

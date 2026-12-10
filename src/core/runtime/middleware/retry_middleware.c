@@ -185,6 +185,8 @@ static unsigned int endpoint_group_from_feature(uint8_t feature_id)
         return (unsigned int)PUBNUB_ENDPOINT_MESSAGE_REACTIONS;
     case PUBNUB_FEATURE_PAM: return (unsigned int)PUBNUB_ENDPOINT_PAM;
     case PUBNUB_FEATURE_FILES: return (unsigned int)PUBNUB_ENDPOINT_FILES;
+    case PUBNUB_FEATURE_DATA_SYNC:
+        return (unsigned int)PUBNUB_ENDPOINT_DATA_SYNC;
     default: return 0;
     }
 }
