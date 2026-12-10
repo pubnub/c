@@ -70,10 +70,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # Umbrella header compiles at every supported language level. The expected
-# __cplusplus value is passed in so a silently ignored standard flag fails.
+# language-level value is passed in so a silently ignored standard flag fails.
+# MSVC reports _MSVC_LANG instead of __cplusplus, and its C++11 row builds at
+# the MSVC C++14 floor, so that row expects 201402L.
 foreach(_pair "11;201103L" "14;201402L" "17;201703L")
     list(GET _pair 0 _std)
     list(GET _pair 1 _expect)
+    if(MSVC AND _std STREQUAL "11")
+        set(_expect "201402L")
+    endif()
     pubnub_add_cpp_test(
         test_cpp_header_compile_cxx${_std}
         SOURCES header_compile.cpp
