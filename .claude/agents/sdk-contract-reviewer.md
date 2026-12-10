@@ -83,5 +83,5 @@ coordinator, not permission to approve unsupported behavior.
 - Do not raise style findings; clang-format covers style.
 - Add description, proposed_fix, questions or relevant domain detail when it helps resolve the
   finding; these are handoff information, not additional completion gates.
-- The example is a shape, not an actual review. The coordinator stores the response and runs task
-  completion; this role does not execute the CLI.
+- The example is a shape, not an actual review. The SubagentStop hook stores your final message; the
+  coordinator records it with `task-review`. This role does not execute the CLI.

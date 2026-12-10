@@ -214,8 +214,13 @@ a review, after verification passes on the final state:
    changed paths) and the reference revisions. The brief carries `approved_artifacts` (paths and
    digests of the approved intent, spec, plan, `plan.md` and `deviations.md`), `edit_paths` and
    `gaps`. Reviewers get paths, not contents: they read the files with Read when judging intent.
-   Resolve each gap before review, or hand it over as an open item. A `matches=false` artifact
-   changed after approval; stop and get it approved again.
+   Output format: never set the reviewer's output format. Do not ask for a prose verdict. The
+   reviewer's final message must be the review envelope in its agent definition (one fenced `json`
+   block, nothing after it). Paste the brief's `run_id`, `task_hash`, `plan_hash`,
+   `source_fingerprint` and `patch_sha256` into the prompt verbatim. A prose verdict is not a
+   review: `task-review` refuses it, so re-dispatch that reviewer. Resolve each gap before review,
+   or hand it over as an open item. A `matches=false` artifact changed after approval; stop and get
+   it approved again.
 3. Treat a review that says it could not see the diff as incomplete; resend with the patch.
 
 Record the verdict with `task-review` only after the reviewer ran on the current state. The envelope

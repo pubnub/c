@@ -68,6 +68,9 @@ old active task or dirty checkout is not authorization to expand the current req
    2. Give the brief, the patch path and the reference revisions to sdk-contract-reviewer and
       embedded-arch-reviewer. Reviewers have no shell and are read-only; they read the files named
       in the brief's `approved_artifacts` and the surrounding code. They get paths, not contents.
+      Never override the reviewer output format: the final message must be its JSON envelope. Paste
+      the brief's identity fields (run_id, task_hash, plan_hash, source_fingerprint, patch_sha256)
+      verbatim. Re-dispatch a reviewer that returns prose.
    3. Run each reviewer before recording its verdict with `task-review --scope S --status APPROVED`
       (or `REVISE --findings FILE`). It copies task_hash, plan_hash, run_id and source_fingerprint
       into <scope>.json. `complete` reports hook-receipt provenance per review and a routing audit;
