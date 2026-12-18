@@ -423,3 +423,32 @@ pubnub_res_t pubnub_subscribe_event_file(pubnub_context_t*               ctx,
 
     return PUBNUB_OK;
 }
+
+pubnub_res_t pubnub_subscribe_event_data_sync(pubnub_context_t* ctx,
+                                              const pubnub_subscribe_event_t* event,
+                                              pubnub_subscribe_data_sync_event_t* out)
+{
+    if (NULL == ctx || NULL == event || NULL == out) {
+        return PUBNUB_ERR_INVALID_ARGUMENT;
+    }
+
+    memset(out, 0, sizeof(*out));
+
+    if (PUBNUB_SUBSCRIBE_DATA_SYNC != event->type) {
+        return PUBNUB_ERR_INVALID_ARGUMENT;
+    }
+
+    /* The subscribe loop already logged why an event failed to decode;
+     * decode silently here. */
+    if (PN_DATA_SYNC_EVENT_DECODED
+        != pn_subscribe_data_sync_decode(
+            pn_context_serialization(ctx), NULL, event->payload, out)) {
+        memset(out, 0, sizeof(*out));
+        return PUBNUB_ERR_SERIALIZATION;
+    }
+
+    out->channel      = event->channel;
+    out->subscription = event->subscription;
+    out->timetoken    = event->timetoken;
+    return PUBNUB_OK;
+}

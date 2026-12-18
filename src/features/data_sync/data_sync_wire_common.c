@@ -27,13 +27,19 @@ PUBNUB_STATIC_ASSERT(PUBNUB_CFG_HTTP_MAX_PATH_SEGMENTS >= 6,
     " PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS >= 13 to avoid BUFFER_TOO_SMALL")
 #endif
 
+/** Resource row: collection segment @p c and object type name @p n. */
+#define PN_DS_RESOURCE(c, n) \
+    {(c), sizeof(c) - 1U, "application/vnd.pubnub.objects." n "+json;version=1"}
+
+// clang-format off
 const pn_data_sync_resource_t pn_data_sync_resources[PN_DATA_SYNC_FAMILY_COUNT] = {
-    [PN_DATA_SYNC_FAMILY_ENTITY] =
-        {"entities",      8U, "application/vnd.pubnub.objects.entity+json;version=1"      },
-    [PN_DATA_SYNC_FAMILY_RELATIONSHIP] =
-        {"relationships",
-                                      13U,                 "application/vnd.pubnub.objects.relationship+json;version=1"},
+    [PN_DATA_SYNC_FAMILY_ENTITY]       = PN_DS_RESOURCE("entities", "entity"),
+    [PN_DATA_SYNC_FAMILY_RELATIONSHIP] = PN_DS_RESOURCE("relationships", "relationship"),
+    [PN_DATA_SYNC_FAMILY_USER]         = PN_DS_RESOURCE("users", "user"),
+    [PN_DATA_SYNC_FAMILY_CHANNEL]      = PN_DS_RESOURCE("channels", "channel"),
+    [PN_DATA_SYNC_FAMILY_MEMBERSHIP]   = PN_DS_RESOURCE("memberships", "membership"),
 };
+// clang-format on
 
 pubnub_res_t pn_data_sync_build_path(pubnub_http_request_t*      request,
                                      const char*                 subscribe_key,

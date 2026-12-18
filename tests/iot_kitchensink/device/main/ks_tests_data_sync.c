@@ -37,6 +37,11 @@
     "\"comment\":\"not searchable\",\"meta\":{\"region\":\"west\"},"         \
     "\"reason\":\"because\",\"secret\":\"rel-secret\"}"
 
+/* Memberships link users and channels of the global User and Channel
+ * classes (or classes derived from them). */
+#define KS_DS_USER_PAYLOAD    "{\"name\":\"KS Device\",\"type\":\"member\"}"
+#define KS_DS_CHANNEL_PAYLOAD "{\"name\":\"KS Lobby\",\"type\":\"public\"}"
+
 #define KS_DS_ID_LEN   48
 #define KS_DS_ETAG_LEN 96
 
@@ -314,11 +319,142 @@ static ks_result_t test_data_sync_relationship_lifecycle(ks_runner_t* runner)
     KS_RETURN_PASS();
 }
 
+static int ks_ds_view_is(pubnub_string_view_t v, const char* expected)
+{
+    return v.len == strlen(expected) && 0 == memcmp(v.ptr, expected, v.len);
+}
+
+/** Best-effort user removal used on cleanup paths. */
+static void ks_ds_remove_user(ks_runner_t* runner, const char* id)
+{
+    pubnub_data_sync_remove_user_opts_t opts =
+        PUBNUB_DATA_SYNC_REMOVE_USER_OPTS_INIT;
+    pubnub_future_t fut;
+
+    opts.id = id;
+    fut     = pubnub_data_sync_remove_user(runner->ctx, &opts);
+    (void)ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS);
+    pubnub_future_release(fut);
+}
+
+/** Best-effort channel removal used on cleanup paths. */
+static void ks_ds_remove_channel(ks_runner_t* runner, const char* id)
+{
+    pubnub_data_sync_remove_channel_opts_t opts =
+        PUBNUB_DATA_SYNC_REMOVE_CHANNEL_OPTS_INIT;
+    pubnub_future_t fut;
+
+    opts.id = id;
+    fut     = pubnub_data_sync_remove_channel(runner->ctx, &opts);
+    (void)ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS);
+    pubnub_future_release(fut);
+}
+
+/**
+ * data_sync/membership_lifecycle: link a global user to a global channel,
+ * read the membership back, then remove it and both endpoints.
+ */
+static ks_result_t test_data_sync_membership_lifecycle(ks_runner_t* runner)
+{
+    pubnub_data_sync_create_user_opts_t uopts =
+        PUBNUB_DATA_SYNC_CREATE_USER_OPTS_INIT;
+    pubnub_data_sync_create_channel_opts_t chopts =
+        PUBNUB_DATA_SYNC_CREATE_CHANNEL_OPTS_INIT;
+    pubnub_data_sync_create_membership_opts_t mopts =
+        PUBNUB_DATA_SYNC_CREATE_MEMBERSHIP_OPTS_INIT;
+    pubnub_data_sync_get_membership_opts_t gopts =
+        PUBNUB_DATA_SYNC_GET_MEMBERSHIP_OPTS_INIT;
+    pubnub_data_sync_remove_membership_opts_t ropts =
+        PUBNUB_DATA_SYNC_REMOVE_MEMBERSHIP_OPTS_INIT;
+    pubnub_data_sync_membership_t m;
+    pubnub_future_t               fut;
+    pubnub_res_t                  rc;
+    char                          user_id[KS_DS_ID_LEN];
+    char                          channel_id[KS_DS_ID_LEN];
+    char                          id[KS_DS_ID_LEN];
+    int                           status;
+    int                           ok;
+
+    ks_ds_id(runner, "usr", user_id);
+    ks_ds_id(runner, "chn", channel_id);
+    ks_ds_id(runner, "mem", id);
+
+    uopts.id                   = user_id;
+    uopts.entity_class         = "User";
+    uopts.entity_class_version = 1;
+    uopts.entity_class_level   = PUBNUB_DATA_SYNC_CLASS_LEVEL_GLOBAL;
+    uopts.payload              = KS_DS_USER_PAYLOAD;
+    fut = pubnub_data_sync_create_user(runner->ctx, &uopts);
+    rc = ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS);
+    status = pubnub_response_status_code(fut);
+    pubnub_future_release(fut);
+    if (PUBNUB_OK != rc) {
+        KS_RETURN_FAIL("create user failed: %s (HTTP %d)", pubnub_res_str(rc), status);
+    }
+
+    chopts.id                   = channel_id;
+    chopts.entity_class         = "Channel";
+    chopts.entity_class_version = 1;
+    chopts.entity_class_level   = PUBNUB_DATA_SYNC_CLASS_LEVEL_GLOBAL;
+    chopts.payload              = KS_DS_CHANNEL_PAYLOAD;
+    fut = pubnub_data_sync_create_channel(runner->ctx, &chopts);
+    rc = ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS);
+    status = pubnub_response_status_code(fut);
+    pubnub_future_release(fut);
+    if (PUBNUB_OK != rc) {
+        ks_ds_remove_user(runner, user_id);
+        KS_RETURN_FAIL(
+            "create channel failed: %s (HTTP %d)", pubnub_res_str(rc), status);
+    }
+
+    mopts.id                         = id;
+    mopts.user_id                    = user_id;
+    mopts.channel_id                 = channel_id;
+    mopts.relationship_class_version = 1;
+    mopts.status                     = "active";
+    fut = pubnub_data_sync_create_membership(runner->ctx, &mopts);
+    rc = ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS);
+    status = pubnub_response_status_code(fut);
+    pubnub_future_release(fut);
+    if (PUBNUB_OK != rc) {
+        ks_ds_remove_channel(runner, channel_id);
+        ks_ds_remove_user(runner, user_id);
+        KS_RETURN_FAIL(
+            "create membership failed: %s (HTTP %d)", pubnub_res_str(rc), status);
+    }
+
+    gopts.id = id;
+    fut      = pubnub_data_sync_get_membership(runner->ctx, &gopts);
+    rc = ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS);
+    m  = pubnub_data_sync_get_membership_result(fut);
+    ok = PUBNUB_OK == rc && ks_ds_view_is(m.user_id, user_id)
+      && ks_ds_view_is(m.channel_id, channel_id)
+      && ks_ds_view_is(m.relationship_class, "Membership");
+    pubnub_future_release(fut);
+
+    ropts.id = id;
+    fut      = pubnub_data_sync_remove_membership(runner->ctx, &ropts);
+    if (PUBNUB_OK
+        != ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS)) {
+        ok = 0;
+    }
+    pubnub_future_release(fut);
+    ks_ds_remove_channel(runner, channel_id);
+    ks_ds_remove_user(runner, user_id);
+
+    if (!ok) {
+        KS_RETURN_FAIL("membership get/remove failed: %s", pubnub_res_str(rc));
+    }
+
+    KS_RETURN_PASS();
+}
+
 /* clang-format off */
 const ks_test_entry_t ks_data_sync_tests[] = {
     {"data_sync/entity_lifecycle",       test_data_sync_entity_lifecycle,       0},
     {"data_sync/entities_list",          test_data_sync_entities_list,          0},
     {"data_sync/relationship_lifecycle", test_data_sync_relationship_lifecycle, 0},
+    {"data_sync/membership_lifecycle",   test_data_sync_membership_lifecycle,   0},
 };
 /* clang-format on */
 

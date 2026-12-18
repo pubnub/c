@@ -60,9 +60,40 @@ typedef struct pn_access_token_state {
     pn_cbor_value_t* parsed_tree;
     /** Raw decoded bytes; CBOR string nodes alias this buffer. */
     uint8_t* decoded_buf;
+    /** Token metadata rendered as NUL-terminated JSON (allocator-owned,
+     *  NULL when the token has no metadata); @c result.meta aliases it. */
+    char* meta_json;
     /** Cached parsed result populated from the CBOR tree. */
     pubnub_parsed_token_t result;
 } pn_access_token_state_t;
+
+/**
+ * @brief Validate grant-token options before any request is prepared.
+ *
+ * Checks TTL range, that at least one resource, pattern, or category
+ * permission is present, category bits, that every array with a non-zero
+ * count is non-NULL with named entries, that user and Data Sync entries
+ * only carry @c PUBNUB_ACCESS_DATA_SYNC_MASK bits, and that every
+ * projection has a known resource kind, a non-empty ID, and a non-empty
+ * projection name. Whether @c meta is a JSON object is checked while the
+ * body is built.
+ *
+ * @param opts Grant-token options (borrowed).
+ * @return @c PUBNUB_OK when valid, @c PUBNUB_ERR_INVALID_ARGUMENT otherwise.
+ */
+pubnub_res_t pn_access_grant_validate(const pubnub_grant_token_opts_t* opts);
+
+/**
+ * @brief Return the @c "pn-projections" key prefix of a Data Sync resource
+ *        kind, e.g. @c "datasync:entities:".
+ *
+ * @param resource Resource kind.
+ * @param out_len  Receives the prefix length (0 for an unknown kind). May
+ *                 be NULL.
+ * @return Static NUL-terminated prefix, or NULL for an unknown kind.
+ */
+const char* pn_access_data_sync_prefix(pubnub_access_data_sync_resource_t resource,
+                                       size_t* out_len);
 
 /**
  * @brief Build the grant_token REST path into request path_segments.
@@ -81,13 +112,21 @@ pubnub_res_t pn_access_grant_build_path(pubnub_http_request_t* request,
  *
  * Builds the JSON envelope containing TTL, permissions, and
  * optional metadata, then serializes into the provided buffer.
+ * When projections are set, @c meta is rebuilt with them merged under
+ * @c "pn-projections"; @p buf doubles as scratch space for that, so
+ * a too-small buffer may fail with @c PUBNUB_ERR_BUFFER_TOO_SMALL before
+ * the final serialization.
  *
  * @param serial  Serialization provider (borrowed).
- * @param opts    Grant-token options (borrowed).
+ * @param opts    Grant-token options (borrowed); expected to have passed
+ *                @ref pn_access_grant_validate.
  * @param buf     Output buffer for serialized body.
  * @param cap     Capacity of @p buf in bytes.
  * @param out_len Receives bytes written on success.
- * @return @c PUBNUB_OK on success, or an error code.
+ * @return @c PUBNUB_OK on success, @c PUBNUB_ERR_INVALID_ARGUMENT when
+ *         projections are set and @c meta is not a JSON object,
+ *         @c PUBNUB_ERR_SERIALIZATION when @c meta is not valid JSON, or
+ *         another error code.
  */
 pubnub_res_t pn_access_grant_build_body(pubnub_serialization_provider_t* serial,
                                         const pubnub_grant_token_opts_t* opts,
@@ -174,6 +213,18 @@ pubnub_res_t pn_access_parse_token_impl(const char*                  token,
  */
 void pn_access_feature_state_cleanup(void*                        state,
                                      pubnub_allocator_provider_t* alloc);
+
+/**
+ * @brief Release the memory owned by a token parse state and zero it.
+ *
+ * Frees the CBOR tree, the decoded bytes, and the rendered metadata, but
+ * not @p state itself. Safe to call with NULL arguments.
+ *
+ * @param state Token parse state (or NULL).
+ * @param alloc Allocator used by @ref pn_access_parse_token_impl (or NULL).
+ */
+void pn_access_token_state_release(pn_access_token_state_t*     state,
+                                   pubnub_allocator_provider_t* alloc);
 
 /**
  * @brief Cleanup callback for per-context token parse state.

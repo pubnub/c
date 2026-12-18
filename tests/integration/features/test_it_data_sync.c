@@ -30,6 +30,15 @@
 #define DS_STATUS_CLASS "GoE2EStatus"
 #define DS_REL_CLASS    "GoE2ERel"
 
+/* GoE2EUser and GoE2EChannel are sub-key classes derived from the global
+ * User and Channel classes; GoE2EUser requires "displayName". */
+#define DS_USER_CLASS    "GoE2EUser"
+#define DS_CHANNEL_CLASS "GoE2EChannel"
+
+/* Payloads of the global User and Channel classes. */
+#define DS_GLOBAL_USER_PAYLOAD    "{\"name\":\"Ada\",\"type\":\"member\"}"
+#define DS_GLOBAL_CHANNEL_PAYLOAD "{\"name\":\"Lobby\",\"type\":\"public\"}"
+
 /* Lists are served by an index that trails writes; gets do not. */
 #define DS_LIST_WAIT_MS 15000U
 #define DS_LIST_POLL_MS 250U
@@ -49,6 +58,12 @@ typedef struct ds_state {
     int  entity_count;
     char rels[DS_MAX_TRACKED][DS_ID_LEN];
     int  rel_count;
+    char users[DS_MAX_TRACKED][DS_ID_LEN];
+    int  user_count;
+    char channels[DS_MAX_TRACKED][DS_ID_LEN];
+    int  channel_count;
+    char memberships[DS_MAX_TRACKED][DS_ID_LEN];
+    int  membership_count;
 } ds_state_t;
 
 /* ---- Helpers ------------------------------------------------------------ */
@@ -239,6 +254,199 @@ static void create_relationship(ds_state_t* s,
     pubnub_future_release(fut);
 }
 
+static void user_payload(const ds_state_t* s, const char* name, int score, char* out)
+{
+    const int n = snprintf(
+        out,
+        DS_BODY_LEN,
+        "{\"name\":\"Ada\",\"type\":\"member\",\"displayName\":\"%s-%s\","
+        "\"category\":\"tools\",\"score\":%d,\"active\":true,"
+        "\"bornOn\":\"2020-01-15\",\"updatedTs\":\"2026-09-01T12:00:00Z\","
+        "\"notes\":\"not searchable\",\"address\":{\"city\":\"Portland\"},"
+        "\"email\":\"alpha@example.com\",\"secret\":\"s3cret\"}",
+        s->prefix,
+        name,
+        score);
+    assert_true(n > 0 && n < DS_BODY_LEN);
+}
+
+static void
+channel_payload(const ds_state_t* s, const char* topic, int capacity, char* out)
+{
+    const int n = snprintf(
+        out,
+        DS_BODY_LEN,
+        "{\"name\":\"Lobby\",\"type\":\"public\",\"topic\":\"%s-%s\","
+        "\"category\":\"tools\",\"capacity\":%d,\"live\":true,"
+        "\"launchedOn\":\"2020-01-15\","
+        "\"lastActive\":\"2026-09-01T12:00:00Z\","
+        "\"notes\":\"not searchable\",\"address\":{\"city\":\"Portland\"},"
+        "\"email\":\"alpha@example.com\",\"secret\":\"s3cret\"}",
+        s->prefix,
+        topic,
+        capacity);
+    assert_true(n > 0 && n < DS_BODY_LEN);
+}
+
+/** Create a user and copy its etag into @p etag (may be NULL). */
+static void create_user(ds_state_t*                    s,
+                        const char*                    id,
+                        const char*                    entity_class,
+                        pubnub_data_sync_class_level_t level,
+                        const char*                    payload,
+                        char*                          etag)
+{
+    pubnub_data_sync_create_user_opts_t opts =
+        PUBNUB_DATA_SYNC_CREATE_USER_OPTS_INIT;
+    pubnub_data_sync_user_t u;
+    pubnub_future_t         fut;
+
+    opts.id                   = id;
+    opts.entity_class         = entity_class;
+    opts.entity_class_version = 1;
+    opts.entity_class_level   = level;
+    opts.status               = "active";
+    opts.payload              = payload;
+
+    fut = pubnub_data_sync_create_user(s->ctx, &opts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    track(s->users, &s->user_count, id);
+    u = pubnub_data_sync_create_user_result(fut);
+    assert_view_eq(id, u.id);
+    assert_view_eq(entity_class, u.entity_class);
+    if (NULL != etag) {
+        copy_view(u.etag, etag, DS_ETAG_LEN);
+    }
+    pubnub_future_release(fut);
+}
+
+/** Create a channel and copy its etag into @p etag (may be NULL). */
+static void create_channel(ds_state_t*                    s,
+                           const char*                    id,
+                           const char*                    entity_class,
+                           pubnub_data_sync_class_level_t level,
+                           const char*                    payload,
+                           char*                          etag)
+{
+    pubnub_data_sync_create_channel_opts_t opts =
+        PUBNUB_DATA_SYNC_CREATE_CHANNEL_OPTS_INIT;
+    pubnub_data_sync_channel_t c;
+    pubnub_future_t            fut;
+
+    opts.id                   = id;
+    opts.entity_class         = entity_class;
+    opts.entity_class_version = 1;
+    opts.entity_class_level   = level;
+    opts.status               = "active";
+    opts.payload              = payload;
+
+    fut = pubnub_data_sync_create_channel(s->ctx, &opts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    track(s->channels, &s->channel_count, id);
+    c = pubnub_data_sync_create_channel_result(fut);
+    assert_view_eq(id, c.id);
+    assert_view_eq(entity_class, c.entity_class);
+    if (NULL != etag) {
+        copy_view(c.etag, etag, DS_ETAG_LEN);
+    }
+    pubnub_future_release(fut);
+}
+
+/** Link @p user_id to @p channel_id and copy the etag into @p etag. */
+static void create_membership(ds_state_t* s,
+                              const char* id,
+                              const char* user_id,
+                              const char* channel_id,
+                              char*       etag)
+{
+    pubnub_data_sync_create_membership_opts_t opts =
+        PUBNUB_DATA_SYNC_CREATE_MEMBERSHIP_OPTS_INIT;
+    pubnub_data_sync_membership_t m;
+    pubnub_future_t               fut;
+
+    opts.id                         = id;
+    opts.user_id                    = user_id;
+    opts.channel_id                 = channel_id;
+    opts.relationship_class_version = 1;
+    opts.status                     = "active";
+
+    fut = pubnub_data_sync_create_membership(s->ctx, &opts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    track(s->memberships, &s->membership_count, id);
+    assert_int_equal(201, pubnub_response_status_code(fut));
+    m = pubnub_data_sync_create_membership_result(fut);
+    assert_view_eq(id, m.id);
+    assert_view_eq(user_id, m.user_id);
+    assert_view_eq(channel_id, m.channel_id);
+    assert_view_eq("Membership", m.relationship_class);
+    assert_int_equal(1, (int)m.relationship_class_version);
+    assert_view_eq("active", m.status);
+    copy_view(m.etag, etag, DS_ETAG_LEN);
+    pubnub_future_release(fut);
+}
+
+/* A get issued right after a create can briefly answer 404, and a
+ * cascaded removal is not immediately visible, so both are polled. */
+
+typedef pubnub_future_t (*ds_get_fn_t)(const ds_state_t* s, const char* id);
+
+typedef struct get_probe {
+    const ds_state_t* s;
+    ds_get_fn_t       get;
+    const char*       id;
+    int               want_status;
+} get_probe_t;
+
+static pubnub_future_t get_user(const ds_state_t* s, const char* id)
+{
+    pubnub_data_sync_get_user_opts_t o = PUBNUB_DATA_SYNC_GET_USER_OPTS_INIT;
+    o.id                               = id;
+    return pubnub_data_sync_get_user(s->ctx, &o);
+}
+
+static pubnub_future_t get_channel(const ds_state_t* s, const char* id)
+{
+    pubnub_data_sync_get_channel_opts_t o = PUBNUB_DATA_SYNC_GET_CHANNEL_OPTS_INIT;
+    o.id = id;
+    return pubnub_data_sync_get_channel(s->ctx, &o);
+}
+
+static pubnub_future_t get_membership(const ds_state_t* s, const char* id)
+{
+    pubnub_data_sync_get_membership_opts_t o =
+        PUBNUB_DATA_SYNC_GET_MEMBERSHIP_OPTS_INIT;
+    o.id = id;
+    return pubnub_data_sync_get_membership(s->ctx, &o);
+}
+
+static int get_answers(void* arg)
+{
+    const get_probe_t* p   = (const get_probe_t*)arg;
+    pubnub_future_t    fut = p->get(p->s, p->id);
+    int                done;
+
+    (void)pubnub_await(fut);
+    done = p->want_status == pubnub_response_status_code(fut);
+    pubnub_future_release(fut);
+    return done;
+}
+
+/** Poll @p get for @p id until it answers HTTP @p want_status. */
+static void wait_get_status(const ds_state_t* s,
+                            ds_get_fn_t       get,
+                            const char*       id,
+                            int               want_status)
+{
+    get_probe_t probe;
+
+    probe.s           = s;
+    probe.get         = get;
+    probe.id          = id;
+    probe.want_status = want_status;
+    assert_true(pn_test_wait_until(
+        get_answers, &probe, DS_LIST_WAIT_MS, DS_LIST_POLL_MS));
+}
+
 /* ---- Fixtures ----------------------------------------------------------- */
 
 static int setup(void** state)
@@ -278,6 +486,33 @@ static int teardown(void** state)
     ds_state_t* s = *state;
     int         i;
 
+    for (i = s->membership_count - 1; i >= 0; --i) {
+        pubnub_data_sync_remove_membership_opts_t o =
+            PUBNUB_DATA_SYNC_REMOVE_MEMBERSHIP_OPTS_INIT;
+        pubnub_future_t fut;
+        o.id = s->memberships[i];
+        fut  = pubnub_data_sync_remove_membership(s->ctx, &o);
+        (void)pubnub_await(fut);
+        pubnub_future_release(fut);
+    }
+    for (i = s->user_count - 1; i >= 0; --i) {
+        pubnub_data_sync_remove_user_opts_t o =
+            PUBNUB_DATA_SYNC_REMOVE_USER_OPTS_INIT;
+        pubnub_future_t fut;
+        o.id = s->users[i];
+        fut  = pubnub_data_sync_remove_user(s->ctx, &o);
+        (void)pubnub_await(fut);
+        pubnub_future_release(fut);
+    }
+    for (i = s->channel_count - 1; i >= 0; --i) {
+        pubnub_data_sync_remove_channel_opts_t o =
+            PUBNUB_DATA_SYNC_REMOVE_CHANNEL_OPTS_INIT;
+        pubnub_future_t fut;
+        o.id = s->channels[i];
+        fut  = pubnub_data_sync_remove_channel(s->ctx, &o);
+        (void)pubnub_await(fut);
+        pubnub_future_release(fut);
+    }
     for (i = s->rel_count - 1; i >= 0; --i) {
         pubnub_data_sync_remove_relationship_opts_t o =
             PUBNUB_DATA_SYNC_REMOVE_RELATIONSHIP_OPTS_INIT;
@@ -694,6 +929,432 @@ static void relationship_list_by_entity_and_cascade_on_remove(void** state)
     assert_server_status(pubnub_data_sync_get_relationship(s->ctx, &gopts), 404);
 }
 
+/* ---- Users and channels ------------------------------------------------- */
+
+typedef struct list_match_probe {
+    const ds_state_t* s;
+    /** Fast filter for users and channels; the user id for memberships. */
+    const char* user_query;
+    /** Channel id for memberships (may be NULL). */
+    const char* channel_id;
+    const char* expected_id;
+} list_match_probe_t;
+
+static int view_is(const pubnub_string_view_t v, const char* expected)
+{
+    return v.len == strlen(expected) && 0 == memcmp(v.ptr, expected, v.len);
+}
+
+static int user_listed(void* arg)
+{
+    const list_match_probe_t* p = (const list_match_probe_t*)arg;
+    pubnub_data_sync_get_users_opts_t opts = PUBNUB_DATA_SYNC_GET_USERS_OPTS_INIT;
+    pubnub_future_t fut;
+    int             done;
+
+    opts.entity_class       = DS_USER_CLASS;
+    opts.entity_class_level = PUBNUB_DATA_SYNC_CLASS_LEVEL_SUBKEY;
+    opts.filter_fast        = p->user_query;
+    fut                     = pubnub_data_sync_get_users(p->s->ctx, &opts);
+    done                    = PUBNUB_OK == pubnub_await(fut)
+        && 1U == pubnub_data_sync_get_users_result(fut).count
+        && view_is(pubnub_data_sync_get_users_result_user_at(fut, 0).id,
+                   p->expected_id);
+    pubnub_future_release(fut);
+    return done;
+}
+
+static int channel_listed(void* arg)
+{
+    const list_match_probe_t*            p = (const list_match_probe_t*)arg;
+    pubnub_data_sync_get_channels_opts_t opts =
+        PUBNUB_DATA_SYNC_GET_CHANNELS_OPTS_INIT;
+    pubnub_future_t fut;
+    int             done;
+
+    opts.entity_class       = DS_CHANNEL_CLASS;
+    opts.entity_class_level = PUBNUB_DATA_SYNC_CLASS_LEVEL_SUBKEY;
+    opts.filter_fast        = p->user_query;
+    fut                     = pubnub_data_sync_get_channels(p->s->ctx, &opts);
+    done                    = PUBNUB_OK == pubnub_await(fut)
+        && 1U == pubnub_data_sync_get_channels_result(fut).count
+        && view_is(pubnub_data_sync_get_channels_result_channel_at(fut, 0).id,
+                   p->expected_id);
+    pubnub_future_release(fut);
+    return done;
+}
+
+static void user_lifecycle_round_trips(void** state)
+{
+    ds_state_t* s = *state;
+    pubnub_data_sync_set_user_opts_t sopts = PUBNUB_DATA_SYNC_SET_USER_OPTS_INIT;
+    pubnub_data_sync_update_user_opts_t uopts =
+        PUBNUB_DATA_SYNC_UPDATE_USER_OPTS_INIT;
+    pubnub_data_sync_remove_user_opts_t ropts =
+        PUBNUB_DATA_SYNC_REMOVE_USER_OPTS_INIT;
+    pubnub_data_sync_patch_op_t ops[2];
+    pubnub_data_sync_user_t     u;
+    pubnub_future_t             fut;
+    list_match_probe_t          probe;
+    char                        id[DS_ID_LEN];
+    char                        payload[DS_BODY_LEN];
+    char                        name[DS_ID_LEN + 16];
+    char                        name_json[DS_ID_LEN + 16];
+    char                        filter[DS_ID_LEN + 48];
+    char                        created_etag[DS_ETAG_LEN];
+    char                        etag[DS_ETAG_LEN];
+
+    make_id(s, "usr", id);
+    print_message("user: %s", id);
+    user_payload(s, "Alpha", 10, payload);
+    create_user(
+        s, id, DS_USER_CLASS, PUBNUB_DATA_SYNC_CLASS_LEVEL_SUBKEY, payload, created_etag);
+
+    wait_get_status(s, get_user, id, 200);
+    fut = get_user(s, id);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    u = pubnub_data_sync_get_user_result(fut);
+    assert_view_eq(id, u.id);
+    assert_view_eq(DS_USER_CLASS, u.entity_class);
+    assert_int_equal(1, (int)u.entity_class_version);
+    assert_view_eq("SubKey", u.entity_class_level);
+    assert_view_eq("active", u.status);
+    snprintf(name, sizeof(name), "%s-Alpha", s->prefix);
+    assert_payload_string(s, u.payload, "displayName", name);
+    assert_payload_int(s, u.payload, "score", 10);
+    pubnub_future_release(fut);
+
+    snprintf(filter, sizeof(filter), "displayName == \"%s\"", name);
+    probe.s           = s;
+    probe.user_query  = filter;
+    probe.channel_id  = NULL;
+    probe.expected_id = id;
+    assert_true(pn_test_wait_until(
+        user_listed, &probe, DS_LIST_WAIT_MS, DS_LIST_POLL_MS));
+
+    /* Full replace guarded by the create etag. */
+    user_payload(s, "Bravo", 20, payload);
+    sopts.id                   = id;
+    sopts.entity_class_version = 1;
+    sopts.payload              = payload;
+    sopts.if_match             = created_etag;
+    fut                        = pubnub_data_sync_set_user(s->ctx, &sopts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    assert_int_equal(200, pubnub_response_status_code(fut));
+    u = pubnub_data_sync_set_user_result(fut);
+    snprintf(name, sizeof(name), "%s-Bravo", s->prefix);
+    assert_payload_string(s, u.payload, "displayName", name);
+    assert_payload_int(s, u.payload, "score", 20);
+    copy_view(u.etag, etag, sizeof(etag));
+    assert_string_not_equal(created_etag, etag);
+    pubnub_future_release(fut);
+
+    assert_server_status(pubnub_data_sync_set_user(s->ctx, &sopts), 412);
+
+    snprintf(name_json, sizeof(name_json), "\"%s\"", name);
+    memset(ops, 0, sizeof(ops));
+    ops[0].op             = PUBNUB_DATA_SYNC_PATCH_TEST;
+    ops[0].path           = "/payload/displayName";
+    ops[0].value          = name_json;
+    ops[1].op             = PUBNUB_DATA_SYNC_PATCH_REPLACE;
+    ops[1].path           = "/payload/score";
+    ops[1].value          = "99";
+    uopts.id              = id;
+    uopts.operations      = ops;
+    uopts.operation_count = 2;
+    uopts.if_match        = etag;
+    fut                   = pubnub_data_sync_update_user(s->ctx, &uopts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    u = pubnub_data_sync_update_user_result(fut);
+    assert_payload_int(s, u.payload, "score", 99);
+    copy_view(u.etag, etag, sizeof(etag));
+    pubnub_future_release(fut);
+
+    ropts.id       = id;
+    ropts.if_match = etag;
+    fut            = pubnub_data_sync_remove_user(s->ctx, &ropts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    pubnub_future_release(fut);
+
+    assert_server_status(get_user(s, id), 404);
+}
+
+static void channel_lifecycle_round_trips(void** state)
+{
+    ds_state_t*                         s = *state;
+    pubnub_data_sync_set_channel_opts_t sopts =
+        PUBNUB_DATA_SYNC_SET_CHANNEL_OPTS_INIT;
+    pubnub_data_sync_update_channel_opts_t uopts =
+        PUBNUB_DATA_SYNC_UPDATE_CHANNEL_OPTS_INIT;
+    pubnub_data_sync_remove_channel_opts_t ropts =
+        PUBNUB_DATA_SYNC_REMOVE_CHANNEL_OPTS_INIT;
+    pubnub_data_sync_patch_op_t op;
+    pubnub_data_sync_channel_t  c;
+    pubnub_future_t             fut;
+    list_match_probe_t          probe;
+    char                        id[DS_ID_LEN];
+    char                        payload[DS_BODY_LEN];
+    char                        topic[DS_ID_LEN + 16];
+    char                        filter[DS_ID_LEN + 48];
+    char                        created_etag[DS_ETAG_LEN];
+    char                        etag[DS_ETAG_LEN];
+
+    make_id(s, "chn", id);
+    print_message("channel: %s", id);
+    channel_payload(s, "Alpha", 10, payload);
+    create_channel(
+        s, id, DS_CHANNEL_CLASS, PUBNUB_DATA_SYNC_CLASS_LEVEL_SUBKEY, payload, created_etag);
+
+    wait_get_status(s, get_channel, id, 200);
+    fut = get_channel(s, id);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    c = pubnub_data_sync_get_channel_result(fut);
+    assert_view_eq(id, c.id);
+    assert_view_eq(DS_CHANNEL_CLASS, c.entity_class);
+    assert_view_eq("SubKey", c.entity_class_level);
+    snprintf(topic, sizeof(topic), "%s-Alpha", s->prefix);
+    assert_payload_string(s, c.payload, "topic", topic);
+    assert_payload_int(s, c.payload, "capacity", 10);
+    pubnub_future_release(fut);
+
+    snprintf(filter, sizeof(filter), "topic == \"%s\"", topic);
+    probe.s           = s;
+    probe.user_query  = filter;
+    probe.channel_id  = NULL;
+    probe.expected_id = id;
+    assert_true(pn_test_wait_until(
+        channel_listed, &probe, DS_LIST_WAIT_MS, DS_LIST_POLL_MS));
+
+    channel_payload(s, "Bravo", 20, payload);
+    sopts.id                   = id;
+    sopts.entity_class_version = 1;
+    sopts.payload              = payload;
+    sopts.if_match             = created_etag;
+    fut                        = pubnub_data_sync_set_channel(s->ctx, &sopts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    assert_int_equal(200, pubnub_response_status_code(fut));
+    c = pubnub_data_sync_set_channel_result(fut);
+    snprintf(topic, sizeof(topic), "%s-Bravo", s->prefix);
+    assert_payload_string(s, c.payload, "topic", topic);
+    copy_view(c.etag, etag, sizeof(etag));
+    assert_string_not_equal(created_etag, etag);
+    pubnub_future_release(fut);
+
+    assert_server_status(pubnub_data_sync_set_channel(s->ctx, &sopts), 412);
+
+    memset(&op, 0, sizeof(op));
+    op.op                 = PUBNUB_DATA_SYNC_PATCH_REPLACE;
+    op.path               = "/payload/capacity";
+    op.value              = "99";
+    uopts.id              = id;
+    uopts.operations      = &op;
+    uopts.operation_count = 1;
+    uopts.if_match        = etag;
+    fut                   = pubnub_data_sync_update_channel(s->ctx, &uopts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    c = pubnub_data_sync_update_channel_result(fut);
+    assert_payload_int(s, c.payload, "capacity", 99);
+    copy_view(c.etag, etag, sizeof(etag));
+    pubnub_future_release(fut);
+
+    ropts.id       = id;
+    ropts.if_match = etag;
+    fut            = pubnub_data_sync_remove_channel(s->ctx, &ropts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    pubnub_future_release(fut);
+
+    assert_server_status(get_channel(s, id), 404);
+}
+
+/* ---- Memberships -------------------------------------------------------- */
+
+static int membership_listed(void* arg)
+{
+    const list_match_probe_t*               p = (const list_match_probe_t*)arg;
+    pubnub_data_sync_get_memberships_opts_t opts =
+        PUBNUB_DATA_SYNC_GET_MEMBERSHIPS_OPTS_INIT;
+    pubnub_future_t fut;
+    int             done;
+
+    opts.user_id    = p->user_query;
+    opts.channel_id = p->channel_id;
+    fut             = pubnub_data_sync_get_memberships(p->s->ctx, &opts);
+    done            = PUBNUB_OK == pubnub_await(fut)
+        && 1U == pubnub_data_sync_get_memberships_result(fut).count
+        && view_is(pubnub_data_sync_get_memberships_result_membership_at(fut, 0).id,
+                   p->expected_id);
+    pubnub_future_release(fut);
+    return done;
+}
+
+static void membership_lifecycle_round_trips(void** state)
+{
+    ds_state_t*                            s = *state;
+    pubnub_data_sync_set_membership_opts_t sopts =
+        PUBNUB_DATA_SYNC_SET_MEMBERSHIP_OPTS_INIT;
+    pubnub_data_sync_update_membership_opts_t uopts =
+        PUBNUB_DATA_SYNC_UPDATE_MEMBERSHIP_OPTS_INIT;
+    pubnub_data_sync_remove_membership_opts_t ropts =
+        PUBNUB_DATA_SYNC_REMOVE_MEMBERSHIP_OPTS_INIT;
+    pubnub_data_sync_patch_op_t   ops[2];
+    pubnub_data_sync_membership_t m;
+    pubnub_future_t               fut;
+    list_match_probe_t            probe;
+    char                          user_id[DS_ID_LEN];
+    char                          channel_id[DS_ID_LEN];
+    char                          id[DS_ID_LEN];
+    char                          created_etag[DS_ETAG_LEN];
+    char                          etag[DS_ETAG_LEN];
+
+    make_id(s, "gusr", user_id);
+    make_id(s, "gchn", channel_id);
+    make_id(s, "mem", id);
+    print_message("membership: %s", id);
+    create_user(s,
+                user_id,
+                "User",
+                PUBNUB_DATA_SYNC_CLASS_LEVEL_GLOBAL,
+                DS_GLOBAL_USER_PAYLOAD,
+                NULL);
+    create_channel(s,
+                   channel_id,
+                   "Channel",
+                   PUBNUB_DATA_SYNC_CLASS_LEVEL_GLOBAL,
+                   DS_GLOBAL_CHANNEL_PAYLOAD,
+                   NULL);
+    create_membership(s, id, user_id, channel_id, created_etag);
+
+    wait_get_status(s, get_membership, id, 200);
+    fut = get_membership(s, id);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    m = pubnub_data_sync_get_membership_result(fut);
+    assert_view_eq(id, m.id);
+    assert_view_eq(user_id, m.user_id);
+    assert_view_eq(channel_id, m.channel_id);
+    assert_view_eq("Membership", m.relationship_class);
+    pubnub_future_release(fut);
+
+    probe.s           = s;
+    probe.user_query  = user_id;
+    probe.channel_id  = NULL;
+    probe.expected_id = id;
+    assert_true(pn_test_wait_until(
+        membership_listed, &probe, DS_LIST_WAIT_MS, DS_LIST_POLL_MS));
+    probe.user_query = NULL;
+    probe.channel_id = channel_id;
+    assert_true(pn_test_wait_until(
+        membership_listed, &probe, DS_LIST_WAIT_MS, DS_LIST_POLL_MS));
+
+    sopts.id                         = id;
+    sopts.relationship_class_version = 1;
+    sopts.status                     = "inactive";
+    sopts.if_match                   = created_etag;
+    fut = pubnub_data_sync_set_membership(s->ctx, &sopts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    assert_int_equal(200, pubnub_response_status_code(fut));
+    m = pubnub_data_sync_set_membership_result(fut);
+    assert_view_eq("inactive", m.status);
+    copy_view(m.etag, etag, sizeof(etag));
+    assert_string_not_equal(created_etag, etag);
+    pubnub_future_release(fut);
+
+    assert_server_status(pubnub_data_sync_set_membership(s->ctx, &sopts), 412);
+
+    memset(ops, 0, sizeof(ops));
+    ops[0].op             = PUBNUB_DATA_SYNC_PATCH_TEST;
+    ops[0].path           = "/status";
+    ops[0].value          = "\"inactive\"";
+    ops[1].op             = PUBNUB_DATA_SYNC_PATCH_REPLACE;
+    ops[1].path           = "/status";
+    ops[1].value          = "\"active\"";
+    uopts.id              = id;
+    uopts.operations      = ops;
+    uopts.operation_count = 2;
+    uopts.if_match        = etag;
+    fut                   = pubnub_data_sync_update_membership(s->ctx, &uopts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    m = pubnub_data_sync_update_membership_result(fut);
+    assert_view_eq("active", m.status);
+    copy_view(m.etag, etag, sizeof(etag));
+    pubnub_future_release(fut);
+
+    ropts.id       = id;
+    ropts.if_match = etag;
+    fut            = pubnub_data_sync_remove_membership(s->ctx, &ropts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    pubnub_future_release(fut);
+    assert_server_status(get_membership(s, id), 404);
+
+    /* The linked user and channel stay. */
+    fut = get_user(s, user_id);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    pubnub_future_release(fut);
+    fut = get_channel(s, channel_id);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    pubnub_future_release(fut);
+}
+
+static void membership_removed_with_its_user(void** state)
+{
+    ds_state_t*                         s = *state;
+    pubnub_data_sync_remove_user_opts_t ropts =
+        PUBNUB_DATA_SYNC_REMOVE_USER_OPTS_INIT;
+    pubnub_future_t fut;
+    char            user_id[DS_ID_LEN];
+    char            channel_id[DS_ID_LEN];
+    char            id[DS_ID_LEN];
+    char            user_etag[DS_ETAG_LEN];
+    char            etag[DS_ETAG_LEN];
+
+    make_id(s, "cas-usr", user_id);
+    make_id(s, "cas-chn", channel_id);
+    make_id(s, "cas-mem", id);
+    create_user(s,
+                user_id,
+                "User",
+                PUBNUB_DATA_SYNC_CLASS_LEVEL_GLOBAL,
+                DS_GLOBAL_USER_PAYLOAD,
+                user_etag);
+    create_channel(s,
+                   channel_id,
+                   "Channel",
+                   PUBNUB_DATA_SYNC_CLASS_LEVEL_GLOBAL,
+                   DS_GLOBAL_CHANNEL_PAYLOAD,
+                   NULL);
+    create_membership(s, id, user_id, channel_id, etag);
+
+    wait_get_status(s, get_user, user_id, 200);
+    ropts.id       = user_id;
+    ropts.if_match = user_etag;
+    fut            = pubnub_data_sync_remove_user(s->ctx, &ropts);
+    assert_int_equal(PUBNUB_OK, (int)pubnub_await(fut));
+    pubnub_future_release(fut);
+
+    wait_get_status(s, get_membership, id, 404);
+}
+
+static void membership_rejects_generic_entities(void** state)
+{
+    ds_state_t*                               s = *state;
+    pubnub_data_sync_create_membership_opts_t opts =
+        PUBNUB_DATA_SYNC_CREATE_MEMBERSHIP_OPTS_INIT;
+    char a_id[DS_ID_LEN];
+    char b_id[DS_ID_LEN];
+    char id[DS_ID_LEN];
+
+    make_id(s, "mem-ent", a_id);
+    make_id(s, "mem-st", b_id);
+    make_id(s, "mem-bad", id);
+    create_entity(s, a_id, "Alpha", 10, NULL);
+    create_status_entity(s, b_id);
+
+    opts.id                         = id;
+    opts.user_id                    = a_id;
+    opts.channel_id                 = b_id;
+    opts.relationship_class_version = 1;
+    assert_server_status(pubnub_data_sync_create_membership(s->ctx, &opts), 400);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -706,6 +1367,14 @@ int main(void)
             relationship_lifecycle_round_trips, setup, teardown),
         cmocka_unit_test_setup_teardown(
             relationship_list_by_entity_and_cascade_on_remove, setup, teardown),
+        cmocka_unit_test_setup_teardown(user_lifecycle_round_trips, setup, teardown),
+        cmocka_unit_test_setup_teardown(channel_lifecycle_round_trips, setup, teardown),
+        cmocka_unit_test_setup_teardown(
+            membership_lifecycle_round_trips, setup, teardown),
+        cmocka_unit_test_setup_teardown(
+            membership_removed_with_its_user, setup, teardown),
+        cmocka_unit_test_setup_teardown(
+            membership_rejects_generic_entities, setup, teardown),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

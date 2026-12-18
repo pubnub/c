@@ -13,7 +13,8 @@
  *
  * Passthrough when any of secret_key/publish_key/crypto is unset -
  * matches legacy `pbcc_sign_url` which only runs when
- * `secret_key != NULL`.
+ * `secret_key != NULL`. The auth middleware withholds the token from
+ * requests signed here (see pn_middleware_signature_will_sign()).
  */
 
 #include "middleware_internal.h"
@@ -197,6 +198,26 @@ static pubnub_res_t add_timestamp_query_param(pn_middleware_signature_t* mw,
     return pn_request_add_query_param(request, "timestamp", buf, PN_ENCODE_NONE);
 }
 
+/**
+ * @brief Return non-zero when every input to signing is configured.
+ *
+ * Mirrors legacy c-core, which only signs when secret_key != NULL. The
+ * crypto provider and publish_key are additionally required for the HMAC
+ * computation; the platform provider supplies the PAMv3 timestamp
+ * (wall_clock_ms). Any missing piece means "don't sign".
+ */
+static int signature_can_sign(const pn_middleware_signature_t* mw)
+{
+    return NULL != mw->publish_key && NULL != mw->secret_key
+        && NULL != *mw->secret_key && NULL != mw->crypto
+        && NULL != mw->allocator && NULL != mw->platform;
+}
+
+int pn_middleware_signature_will_sign(const pubnub_transport_provider_t* mw)
+{
+    return NULL != mw && signature_can_sign((const pn_middleware_signature_t*)mw);
+}
+
 static pubnub_transport_handle_t* signature_send(pubnub_transport_provider_t* self,
                                                  pubnub_http_request_t* request,
                                                  pubnub_http_response_t* response)
@@ -219,17 +240,9 @@ static pubnub_transport_handle_t* signature_send(pubnub_transport_provider_t* se
         return mw->next->send(mw->next, request, response);
     }
 
-    /* Passthrough when not fully configured. This mirrors legacy
-     * c-core which only signs when secret_key != NULL. The crypto
-     * provider and publish_key are additionally required for the
-     * HMAC computation; the platform provider is required for the
-     * PAMv3 timestamp query parameter (wall_clock_ms supplies the
-     * epoch time). Any missing piece means "don't sign". */
-    const int can_sign = NULL != mw->publish_key && NULL != mw->secret_key
-                      && NULL != *mw->secret_key && NULL != mw->crypto
-                      && NULL != mw->allocator && NULL != mw->platform;
-
-    if (can_sign) {
+    /* Passthrough when not fully configured. The auth middleware asks
+     * the same question, so a token is withheld exactly when signing. */
+    if (signature_can_sign(mw)) {
         pubnub_res_t sign_rc = add_timestamp_query_param(mw, request);
         if (PUBNUB_OK != sign_rc) {
             PUBNUB_LOG(

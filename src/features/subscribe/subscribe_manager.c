@@ -620,6 +620,7 @@ static void pn_fill_listener_slot(pn_subscribe_listener_t*           slot,
     slot->on_message_action = listener->on_message_action;
     slot->on_app_context    = listener->on_app_context;
     slot->on_file           = listener->on_file;
+    slot->on_data_sync      = listener->on_data_sync;
     slot->user_data         = listener->user_data;
     slot->bound_slot_index  = bound_slot;
     slot->bound_set_index   = bound_set;
@@ -1143,6 +1144,11 @@ static void pn_dispatch_typed(const pn_subscribe_listener_t*  listener,
     case PUBNUB_SUBSCRIBE_FILE:
         if (NULL != listener->on_file) {
             listener->on_file(event, listener->user_data);
+        }
+        break;
+    case PUBNUB_SUBSCRIBE_DATA_SYNC:
+        if (NULL != listener->on_data_sync) {
+            listener->on_data_sync(event, listener->user_data);
         }
         break;
     case PUBNUB_SUBSCRIBE_PRESENCE:

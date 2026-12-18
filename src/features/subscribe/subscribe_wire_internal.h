@@ -203,13 +203,61 @@ pubnub_res_t pn_subscribe_build_receive(pubnub_http_request_t* request,
  *       the return code — advance the cursor and deliver nothing. Elements
  *       with a non-integer or out-of-range @c e are skipped (not counted in
  *       @c message_count) and logged at debug level, even if the batch is
- *       later dropped as malformed.
+ *       later dropped as malformed. Data Sync elements that
+ *       pn_subscribe_data_sync_decode() does not decode are skipped the
+ *       same way.
  */
 pubnub_res_t pn_subscribe_parse_response(pubnub_serialization_provider_t* serial,
                                          pubnub_logger_provider_t* log,
                                          const uint8_t*            body,
                                          size_t                    body_len,
                                          pn_subscribe_parsed_response_t* out);
+
+/**
+ * @brief Outcome of decoding a Data Sync (type 5) payload.
+ */
+typedef enum pn_data_sync_event_decode {
+    /** Supported, well-formed event; the output is populated. */
+    PN_DATA_SYNC_EVENT_DECODED = 0,
+    /** Well-formed but not understood by this SDK: no version, a version
+     *  other than 1.0, or an unknown action or resource kind. */
+    PN_DATA_SYNC_EVENT_UNSUPPORTED,
+    /** Not a Data Sync event, or a required field is missing or a field
+     *  has the wrong JSON type. */
+    PN_DATA_SYNC_EVENT_MALFORMED
+} pn_data_sync_event_decode_t;
+
+/**
+ * @brief Validate and decode a Data Sync event payload (the "d" node).
+ *
+ * Applies the version 1.0 schema: @c metadata.source must be
+ * @c "data-sync", @c data.id is required for every action, and create
+ * and update events of relationships and memberships must carry their
+ * linked IDs. A delete event that lacks a linked ID is still decoded,
+ * with that view left empty and a warning logged. Optional fields that
+ * are absent or JSON null decode as empty.
+ *
+ * Rejections are logged with fixed literals (payload bytes are never
+ * echoed): unsupported events at debug level, malformed ones at warning
+ * level.
+ *
+ * @param serial  Serialization provider; a provider lacking the
+ *                object_get, value_type, value_as_string or value_as_int
+ *                entry yields MALFORMED.
+ * @param log     Logger provider; may be NULL.
+ * @param payload The event's "d" node; may be NULL (MALFORMED).
+ * @param out     Output (non-NULL); zeroed first. Delivery fields
+ *                (@c channel, @c subscription, @c timetoken) are left
+ *                for the caller to fill.
+ * @return PN_DATA_SYNC_EVENT_DECODED, PN_DATA_SYNC_EVENT_UNSUPPORTED or
+ *         PN_DATA_SYNC_EVENT_MALFORMED. @p out is meaningful only for
+ *         PN_DATA_SYNC_EVENT_DECODED.
+ */
+pn_data_sync_event_decode_t
+pn_subscribe_data_sync_decode(pubnub_serialization_provider_t*    serial,
+                              pubnub_logger_provider_t*           log,
+                              const pubnub_json_value_t*          payload,
+                              pubnub_subscribe_data_sync_event_t* out);
 
 /**
  * @brief Fast response validator probe for subscribe responses.

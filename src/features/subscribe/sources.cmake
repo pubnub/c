@@ -9,4 +9,5 @@ set(PN_FEATURE_SUBSCRIBE_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/subscribe_manager.c"
     "${CMAKE_CURRENT_LIST_DIR}/subscribe_state.c"
     "${CMAKE_CURRENT_LIST_DIR}/subscribe_wire.c"
+    "${CMAKE_CURRENT_LIST_DIR}/subscribe_wire_data_sync.c"
 )

@@ -944,6 +944,41 @@ pubnub_subscribe_event_file(pubnub_context_t*               ctx,
                             const pubnub_subscribe_event_t* event,
                             pubnub_subscribe_file_event_t*  out);
 
+/**
+ * @brief Extract Data Sync details from a subscribe event.
+ *
+ * Validates that the event type is @c PUBNUB_SUBSCRIBE_DATA_SYNC and
+ * decodes the event metadata and resource identifiers into the
+ * caller-owned output struct. Events delivered to @c on_data_sync always
+ * decode; the subscribe loop drops malformed ones before dispatch.
+ * Available whenever subscribe is enabled; decoding the resource itself
+ * needs the Data Sync feature (see @c pubnub_subscribe_data_sync_event_t).
+ *
+ * @param ctx   Initialized context (borrowed).
+ * @param event Subscribe event of type `PUBNUB_SUBSCRIBE_DATA_SYNC`.
+ * @param out   Caller-owned struct; zeroed first, populated on success.
+ *              Its views are valid only during the listener callback.
+ * @retval PUBNUB_OK on success;
+ * @retval PUBNUB_ERR_INVALID_ARGUMENT if any arg is @c NULL or event
+ *         type is not DATA_SYNC;
+ * @retval PUBNUB_ERR_SERIALIZATION if the payload is not a supported,
+ *         well-formed Data Sync event.
+ *
+ * @code
+ * pubnub_subscribe_data_sync_event_t ds;
+ * if (PUBNUB_OK == pubnub_subscribe_event_data_sync(ctx, &ev, &ds)
+ *     && PUBNUB_DATA_SYNC_EVENT_DELETE == ds.event) {
+ *     printf("removed %.*s (class %.*s)\n",
+ *            (int)ds.id.len, ds.id.ptr,
+ *            (int)ds.class_name.len, ds.class_name.ptr);
+ * }
+ * @endcode
+ */
+PUBNUB_API pubnub_res_t
+pubnub_subscribe_event_data_sync(pubnub_context_t*                   ctx,
+                                 const pubnub_subscribe_event_t*     event,
+                                 pubnub_subscribe_data_sync_event_t* out);
+
 #ifdef __cplusplus
 // clang-format off
 }

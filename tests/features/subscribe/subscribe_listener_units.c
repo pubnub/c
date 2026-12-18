@@ -249,6 +249,7 @@ typedef struct callback_record {
     int                             objects_count;
     int                             file_count;
     int                             message_action_count;
+    int                             data_sync_count;
     const pubnub_subscribe_event_t* last_event;
     void*                           last_user_data;
 } callback_record_t;
@@ -305,6 +306,14 @@ static void cb_on_message_action(const pubnub_subscribe_event_t* event, void* ud
 {
     callback_record_t* rec = (callback_record_t*)ud;
     rec->message_action_count++;
+    rec->last_event     = event;
+    rec->last_user_data = ud;
+}
+
+static void cb_on_data_sync(const pubnub_subscribe_event_t* event, void* ud)
+{
+    callback_record_t* rec = (callback_record_t*)ud;
+    rec->data_sync_count++;
     rec->last_event     = event;
     rec->last_user_data = ud;
 }
@@ -879,6 +888,7 @@ static void test_typed_dispatch_routes_to_correct_callback(void** state)
         .on_file           = cb_on_file,
         .on_message_action = cb_on_message_action,
         .user_data         = &rec,
+        .on_data_sync      = cb_on_data_sync,
     };
     pn_subscribe_listener_add(&mgr, &listener);
 
@@ -892,6 +902,8 @@ static void test_typed_dispatch_routes_to_correct_callback(void** state)
     pubnub_subscribe_event_t msg_file = make_message(PUBNUB_SUBSCRIBE_FILE, "ch1");
     pubnub_subscribe_event_t msg_act =
         make_message(PUBNUB_SUBSCRIBE_MESSAGE_ACTION, "ch1");
+    pubnub_subscribe_event_t msg_ds =
+        make_message(PUBNUB_SUBSCRIBE_DATA_SYNC, "ch1");
 
     pn_subscribe_emit_message(&mgr, &msg_msg);
     pn_subscribe_emit_message(&mgr, &msg_sig);
@@ -899,6 +911,7 @@ static void test_typed_dispatch_routes_to_correct_callback(void** state)
     pn_subscribe_emit_message(&mgr, &msg_obj);
     pn_subscribe_emit_message(&mgr, &msg_file);
     pn_subscribe_emit_message(&mgr, &msg_act);
+    pn_subscribe_emit_message(&mgr, &msg_ds);
 
     assert_int_equal(1, rec.message_count);
     assert_int_equal(1, rec.signal_count);
@@ -906,8 +919,62 @@ static void test_typed_dispatch_routes_to_correct_callback(void** state)
     assert_int_equal(1, rec.objects_count);
     assert_int_equal(1, rec.file_count);
     assert_int_equal(1, rec.message_action_count);
+    assert_int_equal(1, rec.data_sync_count);
+    assert_ptr_equal(&msg_ds, rec.last_event);
+    assert_ptr_equal(&rec, rec.last_user_data);
 
     destroy_test_manager(&mgr);
+}
+
+/* A listener written before on_data_sync existed leaves it NULL: Data Sync
+ * events reach none of its callbacks, and the other types still route. */
+static void test_data_sync_event_skips_listener_without_callback(void** state)
+{
+    (void)state;
+    pn_subscribe_manager_t mgr;
+    create_test_manager(&mgr);
+
+    acquire_channel(&mgr, "ch1");
+
+    callback_record_t           rec      = {0};
+    pubnub_subscribe_listener_t listener = {
+        .on_message        = cb_on_message,
+        .on_signal         = cb_on_signal,
+        .on_presence       = cb_on_presence,
+        .on_app_context    = cb_on_app_context,
+        .on_file           = cb_on_file,
+        .on_message_action = cb_on_message_action,
+        .user_data         = &rec,
+    };
+    assert_null(listener.on_data_sync);
+    pn_subscribe_listener_add(&mgr, &listener);
+
+    pubnub_subscribe_event_t msg_ds =
+        make_message(PUBNUB_SUBSCRIBE_DATA_SYNC, "ch1");
+    pubnub_subscribe_event_t msg_msg =
+        make_message(PUBNUB_SUBSCRIBE_MESSAGE, "ch1");
+
+    pn_subscribe_emit_message(&mgr, &msg_ds);
+    assert_int_equal(0,
+                     rec.message_count + rec.signal_count + rec.presence_count
+                         + rec.objects_count + rec.file_count
+                         + rec.message_action_count + rec.data_sync_count);
+
+    pn_subscribe_emit_message(&mgr, &msg_msg);
+    assert_int_equal(1, rec.message_count);
+
+    destroy_test_manager(&mgr);
+}
+
+/* on_data_sync sits after user_data, so positional initializers written
+ * against earlier releases keep their meaning. */
+static void test_listener_data_sync_member_follows_user_data(void** state)
+{
+    (void)state;
+    assert_true(offsetof(pubnub_subscribe_listener_t, on_data_sync)
+                > offsetof(pubnub_subscribe_listener_t, user_data));
+    assert_true(offsetof(pubnub_subscribe_listener_t, user_data)
+                > offsetof(pubnub_subscribe_listener_t, on_file));
 }
 
 static void test_status_delivered_to_all_listeners_regardless_of_binding(void** state)
@@ -4399,6 +4466,8 @@ int main(void)
         cmocka_unit_test(test_set_listener_receives_only_set_members),
         cmocka_unit_test(test_mixed_listeners_coexist),
         cmocka_unit_test(test_typed_dispatch_routes_to_correct_callback),
+        cmocka_unit_test(test_data_sync_event_skips_listener_without_callback),
+        cmocka_unit_test(test_listener_data_sync_member_follows_user_data),
         cmocka_unit_test(test_status_delivered_to_all_listeners_regardless_of_binding),
         /* Status events snapshot the channel/group strings under the
          * context lock before dispatch, so a concurrent subscription

@@ -10,6 +10,12 @@ pubnub_add_unit_test(test_feature_subscribe_wire_units SOURCES subscribe_wire_un
 target_include_directories(test_feature_subscribe_wire_units PRIVATE "${CMAKE_SOURCE_DIR}/src")
 
 pubnub_add_unit_test(
+    test_feature_subscribe_data_sync_units
+    SOURCES subscribe_data_sync_units.c
+    LIBS pubnub
+)
+
+pubnub_add_unit_test(
     test_feature_subscribe_listener_units
     SOURCES subscribe_listener_units.c
     LIBS pubnub

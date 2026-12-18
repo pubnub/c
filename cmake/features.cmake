@@ -24,7 +24,11 @@ option(PUBNUB_ENABLE_MESSAGE_ACTIONS "Enable Message Actions feature" OFF)
 option(PUBNUB_ENABLE_SIGNAL "Enable Signal feature" OFF)
 option(PUBNUB_ENABLE_PAM "Enable Access Manager (PAM)" OFF)
 option(PUBNUB_ENABLE_APP_CONTEXT "Enable App Context" OFF)
-option(PUBNUB_ENABLE_DATA_SYNC "Enable Data Sync (entities and relationships)" OFF)
+option(
+    PUBNUB_ENABLE_DATA_SYNC
+    "Enable Data Sync (users, channels, memberships, entities and relationships)"
+    OFF
+)
 option(PUBNUB_ENABLE_FILES "Enable File sharing feature" OFF)
 option(PUBNUB_ENABLE_CHANNEL_GROUPS "Enable Channel Groups feature" OFF)
 option(PUBNUB_ENABLE_CRYPTO "Enable Crypto feature" OFF)

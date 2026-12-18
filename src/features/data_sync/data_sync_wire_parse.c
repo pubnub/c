@@ -108,6 +108,31 @@ void pn_data_sync_parse_relationship(pubnub_serialization_provider_t* serial,
     out->payload = read_payload(serial, node);
 }
 
+void pn_data_sync_parse_membership(pubnub_serialization_provider_t* serial,
+                                   const pubnub_json_value_t*       node,
+                                   pubnub_data_sync_membership_t*   out)
+{
+    if (NULL == out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (NULL == node || !can_read(serial)) {
+        return;
+    }
+    read_view(serial, node, "id", 2, &out->id);
+    read_view(serial, node, "channelId", 9, &out->channel_id);
+    read_view(serial, node, "userId", 6, &out->user_id);
+    read_view(serial, node, "status", 6, &out->status);
+    read_view(serial, node, "relationshipClass", 17, &out->relationship_class);
+    read_view(serial, node, "createdAt", 9, &out->created_at);
+    read_view(serial, node, "updatedAt", 9, &out->updated_at);
+    read_view(serial, node, "eTag", 4, &out->etag);
+    read_view(serial, node, "expiresAt", 9, &out->expires_at);
+    out->relationship_class_version =
+        read_u32(serial, node, "relationshipClassVersion", 24);
+    out->payload = read_payload(serial, node);
+}
+
 pubnub_json_value_t* pn_data_sync_data_member(pubnub_serialization_provider_t* serial,
                                               const pubnub_json_value_t* tree,
                                               const pubnub_json_type_t   type)

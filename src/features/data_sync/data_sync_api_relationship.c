@@ -71,14 +71,8 @@ pubnub_future_t pubnub_data_sync_get_relationship(
     if (NULL == opts) {
         return pn_data_sync_execute(ctx, NULL, PUBNUB_ERR_INVALID_ARGUMENT);
     }
-
-    const pn_data_sync_call_t call = {
-        .family     = (uint8_t)PN_DATA_SYNC_FAMILY_RELATIONSHIP,
-        .method     = PUBNUB_HTTP_GET,
-        .timeout_ms = opts->timeout_ms,
-        .id         = opts->id,
-    };
-    return pn_data_sync_execute(ctx, &call, pn_data_sync_require(opts->id));
+    return pn_data_sync_get_by_id(
+        ctx, PN_DATA_SYNC_FAMILY_RELATIONSHIP, opts->id, opts->timeout_ms);
 }
 
 pubnub_data_sync_relationship_t
@@ -196,21 +190,13 @@ pubnub_future_t pubnub_data_sync_update_relationship(
     if (NULL == opts) {
         return pn_data_sync_execute(ctx, NULL, PUBNUB_ERR_INVALID_ARGUMENT);
     }
-
-    const pn_data_sync_call_t call = {
-        .family          = (uint8_t)PN_DATA_SYNC_FAMILY_RELATIONSHIP,
-        .method          = PUBNUB_HTTP_PATCH,
-        .timeout_ms      = opts->timeout_ms,
-        .id              = opts->id,
-        .if_match        = opts->if_match,
-        .operations      = opts->operations,
-        .operation_count = opts->operation_count,
-    };
-    pubnub_res_t rc = pn_data_sync_require(opts->id);
-    if (PUBNUB_OK == rc) {
-        rc = pn_data_sync_check_patch(opts->operations, opts->operation_count);
-    }
-    return pn_data_sync_execute(ctx, &call, rc);
+    return pn_data_sync_update_by_id(ctx,
+                                     PN_DATA_SYNC_FAMILY_RELATIONSHIP,
+                                     opts->id,
+                                     opts->operations,
+                                     opts->operation_count,
+                                     opts->if_match,
+                                     opts->timeout_ms);
 }
 
 pubnub_data_sync_relationship_t
@@ -226,13 +212,9 @@ pubnub_future_t pubnub_data_sync_remove_relationship(
     if (NULL == opts) {
         return pn_data_sync_execute(ctx, NULL, PUBNUB_ERR_INVALID_ARGUMENT);
     }
-
-    const pn_data_sync_call_t call = {
-        .family     = (uint8_t)PN_DATA_SYNC_FAMILY_RELATIONSHIP,
-        .method     = PUBNUB_HTTP_DELETE,
-        .timeout_ms = opts->timeout_ms,
-        .id         = opts->id,
-        .if_match   = opts->if_match,
-    };
-    return pn_data_sync_execute(ctx, &call, pn_data_sync_require(opts->id));
+    return pn_data_sync_remove_by_id(ctx,
+                                     PN_DATA_SYNC_FAMILY_RELATIONSHIP,
+                                     opts->id,
+                                     opts->if_match,
+                                     opts->timeout_ms);
 }

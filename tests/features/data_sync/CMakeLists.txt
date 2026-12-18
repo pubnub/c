@@ -20,3 +20,11 @@ target_include_directories(
     test_feature_data_sync_ownership_units
     PRIVATE "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/tests"
 )
+
+if(PUBNUB_ENABLE_SUBSCRIBE)
+    pubnub_add_unit_test(
+        test_feature_data_sync_events_units
+        SOURCES data_sync_events_units.c
+        LIBS pubnub
+    )
+endif()

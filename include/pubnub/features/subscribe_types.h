@@ -74,7 +74,9 @@ typedef enum pubnub_subscribe_message_type {
     /** Message action event (reaction add/remove). */
     PUBNUB_SUBSCRIBE_MESSAGE_ACTION = 3,
     /** File sharing event. */
-    PUBNUB_SUBSCRIBE_FILE = 4
+    PUBNUB_SUBSCRIBE_FILE = 4,
+    /** Data Sync resource event (create, update or delete). */
+    PUBNUB_SUBSCRIBE_DATA_SYNC = 5
 } pubnub_subscribe_message_type_t;
 
 /** Forward declaration for internal JSON value node. */
@@ -207,6 +209,17 @@ typedef void (*pubnub_subscribe_file_cb_t)(const pubnub_subscribe_event_t* event
                                            void* user_data);
 
 /**
+ * @brief Callback invoked for Data Sync events (type=DATA_SYNC).
+ *
+ * Decode @p event with @c pubnub_subscribe_event_data_sync.
+ *
+ * @param event     Event data (borrowed, valid for callback duration).
+ * @param user_data Opaque pointer from listener registration.
+ */
+typedef void (*pubnub_subscribe_data_sync_cb_t)(const pubnub_subscribe_event_t* event,
+                                                void* user_data);
+
+/**
  * @brief Listener registration structure with typed callbacks.
  *
  * Pass to @c pubnub_add_listener (for global/context-wide dispatch),
@@ -255,6 +268,12 @@ typedef struct pubnub_subscribe_listener {
     pubnub_subscribe_file_cb_t on_file;
     /** Opaque user data forwarded to all callbacks. */
     void* user_data;
+    /* New members go after user_data so positional initializers written
+     * against earlier releases keep compiling. */
+    /** Data Sync event callback (may be @c NULL). Receives only
+     *  well-formed version 1.0 events whose @c metadata.source is
+     *  @c "data-sync"; other type 5 events are dropped with a log line. */
+    pubnub_subscribe_data_sync_cb_t on_data_sync;
 } pubnub_subscribe_listener_t;
 
 /**
@@ -563,6 +582,115 @@ typedef struct pubnub_subscribe_file_event {
     /** Publish timetoken. */
     pubnub_string_view_t timetoken;
 } pubnub_subscribe_file_event_t;
+
+/**
+ * @brief Data Sync event actions (wire field @c metadata.event).
+ */
+typedef enum pubnub_data_sync_event_type {
+    /** Not decoded (zero-initialized output). */
+    PUBNUB_DATA_SYNC_EVENT_UNKNOWN = 0,
+    /** A resource was created (@c "create"). */
+    PUBNUB_DATA_SYNC_EVENT_CREATE = 1,
+    /** A resource was set or patched (@c "update"). */
+    PUBNUB_DATA_SYNC_EVENT_UPDATE = 2,
+    /** A resource was removed (@c "delete"). */
+    PUBNUB_DATA_SYNC_EVENT_DELETE = 3
+} pubnub_data_sync_event_type_t;
+
+/**
+ * @brief Data Sync resource kinds (wire field @c metadata.type).
+ */
+typedef enum pubnub_data_sync_resource_type {
+    /** Not decoded (zero-initialized output). */
+    PUBNUB_DATA_SYNC_RESOURCE_UNKNOWN = 0,
+    /** Custom entity (@c "entity"). */
+    PUBNUB_DATA_SYNC_RESOURCE_ENTITY = 1,
+    /** Custom relationship (@c "relationship"). */
+    PUBNUB_DATA_SYNC_RESOURCE_RELATIONSHIP = 2,
+    /** User: the global @c User class or a class derived from it
+     *  (@c "user"). */
+    PUBNUB_DATA_SYNC_RESOURCE_USER = 3,
+    /** Channel: the global @c Channel class or a class derived from it
+     *  (@c "channel"). */
+    PUBNUB_DATA_SYNC_RESOURCE_CHANNEL = 4,
+    /** Membership linking a user to a channel (@c "membership"). */
+    PUBNUB_DATA_SYNC_RESOURCE_MEMBERSHIP = 5
+} pubnub_data_sync_resource_type_t;
+
+/**
+ * @brief Decoded Data Sync event.
+ *
+ * Extracted from a subscribe event whose type is
+ * @c PUBNUB_SUBSCRIBE_DATA_SYNC by @c pubnub_subscribe_event_data_sync.
+ *
+ * Data Sync publishes a resource's events on a channel named after the
+ * resource ID; the admin projection of the same resource arrives on
+ * @c "__admin__" followed by the ID. Subscribe to those channels with
+ * @c pubnub_channel. Every subscribed channel reaches the same
+ * @c on_data_sync callbacks, so tell resources apart by @c channel or
+ * @c id.
+ *
+ * Create and update events carry the stored resource in @c data; decode
+ * it with @c pubnub_subscribe_data_sync_entity (entity, user and channel
+ * kinds), @c pubnub_subscribe_data_sync_relationship or
+ * @c pubnub_subscribe_data_sync_membership from @c data_sync.h.
+ * @c payload holds exactly what the resource's projection publishes,
+ * which may be a subset of the stored payload. Delete events carry only
+ * the identifiers: @c id, @c deleted_at and, for relationships and
+ * memberships, the IDs of the linked resources.
+ *
+ * Optional wire fields that are absent or JSON @c null decode to empty
+ * views, @c 0 or @c NULL.
+ *
+ * @par Lifetime and ownership
+ * Every view and node pointer aliases the subscribe response owned by
+ * the SDK and is valid only until the listener callback that received
+ * the source event returns. Nothing needs to be freed; copy the bytes
+ * you need to keep.
+ */
+typedef struct pubnub_subscribe_data_sync_event {
+    /** Event action. */
+    pubnub_data_sync_event_type_t event;
+    /** Resource kind. */
+    pubnub_data_sync_resource_type_t resource_type;
+    /** Version of the resource's class (@c metadata.classVersion);
+     *  @c 0 when absent. */
+    uint32_t class_version;
+    /** Channel on which the event was delivered. */
+    pubnub_string_view_t channel;
+    /** Subscription match pattern. */
+    pubnub_string_view_t subscription;
+    /** Publish timetoken. */
+    pubnub_string_view_t timetoken;
+    /** Class name of the resource (@c metadata.className); may be empty. */
+    pubnub_string_view_t class_name;
+    /** Class level (@c metadata.classLevel), @c "Global" or @c "SubKey";
+     *  empty when absent, as for relationships and memberships. */
+    pubnub_string_view_t class_level;
+    /** Resource identifier (@c data.id); present for every action. */
+    pubnub_string_view_t id;
+    /** ISO 8601 removal timestamp; delete events only, may be empty. */
+    pubnub_string_view_t deleted_at;
+    /** Entity A of a relationship (every action). Empty for other kinds,
+     *  and on a delete event that omits it (logged as a warning). */
+    pubnub_string_view_t entity_a_id;
+    /** Entity B of a relationship; same rules as @c entity_a_id. */
+    pubnub_string_view_t entity_b_id;
+    /** Channel of a membership; same rules as @c entity_a_id. */
+    pubnub_string_view_t channel_id;
+    /** User of a membership; same rules as @c entity_a_id. */
+    pubnub_string_view_t user_id;
+    /** Resource payload object (@c data.payload) for create and update
+     *  events; @c NULL when absent and for delete events. Walk it with
+     *  the serialization vtable. */
+    const struct pubnub_json_value* payload;
+    /** The whole @c data object: the resource for create and update
+     *  events, the identifiers for delete events. */
+    const struct pubnub_json_value* data;
+} pubnub_subscribe_data_sync_event_t;
+
+PUBNUB_STATIC_ASSERT(sizeof(pubnub_subscribe_data_sync_event_t) <= 256,
+                     "data_sync_event exceeds embedded stack budget");
 
 #ifdef __cplusplus
 // clang-format off

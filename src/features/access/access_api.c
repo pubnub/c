@@ -19,19 +19,6 @@
 #include <string.h>
 
 /**
- * @brief Return non-zero when at least one resource or pattern count
- *        in the grant options is positive.
- */
-static int has_any_permission(const pubnub_grant_token_opts_t* opts)
-{
-    return (0 != opts->channel_count || 0 != opts->group_count
-            || 0 != opts->uuid_count || 0 != opts->channel_pattern_count
-            || 0 != opts->group_pattern_count || 0 != opts->uuid_pattern_count
-            || 0 != opts->channels_category_permissions
-            || 0 != opts->uuids_category_permissions);
-}
-
-/**
  * @brief Lazy-parse the slot's grant response and cache result.
  *
  * @param slot   Request slot holding the raw HTTP response.
@@ -86,21 +73,9 @@ pubnub_future_t pubnub_grant_token(pubnub_context_t*                ctx,
     size_t                           body_len = 0;
     pubnub_res_t                     rc;
 
-    if (NULL == opts) {
-        return pn_failed_future(PUBNUB_ERR_INVALID_ARGUMENT);
-    }
-
-    if (0 == opts->ttl || opts->ttl > 43200) {
-        return pn_failed_future(PUBNUB_ERR_INVALID_ARGUMENT);
-    }
-
-    if (!has_any_permission(opts)) {
-        return pn_failed_future(PUBNUB_ERR_INVALID_ARGUMENT);
-    }
-
-    if (0 != (opts->channels_category_permissions & ~PUBNUB_ACCESS_GET)
-        || 0 != (opts->uuids_category_permissions & ~PUBNUB_ACCESS_GET)) {
-        return pn_failed_future(PUBNUB_ERR_INVALID_ARGUMENT);
+    rc = pn_access_grant_validate(opts);
+    if (PUBNUB_OK != rc) {
+        return pn_failed_future(rc);
     }
 
     rc = pn_feature_prepare(ctx,

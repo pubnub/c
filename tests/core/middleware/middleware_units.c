@@ -1850,6 +1850,150 @@ static void signature_create_should_reject_null_allocator(void** state)
 
     assert_null(tp);
 }
+
+/* ======================================================================== */
+/* Tests: credential selection (auth token vs. signature)                    */
+/* ======================================================================== */
+
+/* Send one empty request through the auth middleware; return whether the
+ * captured request carried `auth`. */
+static int auth_send_carries_token(pn_middleware_auth_t* mw)
+{
+    pubnub_http_request_t  req;
+    pubnub_http_response_t resp;
+
+    memset(&req, 0, sizeof(req));
+    memset(&resp, 0, sizeof(resp));
+    s_send_called = 0;
+    mw->base.send(&mw->base, &req, &resp);
+    assert_true(s_send_called);
+    return NULL != find_query_param(&s_captured_request, "auth");
+}
+
+static void signature_will_sign_should_match_configuration(void** state)
+{
+    reset_signature_test(state);
+    pn_middleware_signature_t mw;
+    const char*               secret = "sk";
+
+    assert_false(pn_middleware_signature_will_sign(NULL));
+
+    pn_middleware_signature_init(&mw,
+                                 "pub_k",
+                                 &secret,
+                                 &s_mock_crypto,
+                                 &s_mock_allocator,
+                                 &s_mock_platform,
+                                 &s_mock_transport);
+    assert_true(pn_middleware_signature_will_sign(&mw.base));
+
+    secret = NULL;
+    assert_false(pn_middleware_signature_will_sign(&mw.base));
+
+    secret         = "sk";
+    mw.publish_key = NULL;
+    assert_false(pn_middleware_signature_will_sign(&mw.base));
+
+    mw.publish_key = "pub_k";
+    mw.crypto      = NULL;
+    assert_false(pn_middleware_signature_will_sign(&mw.base));
+
+    mw.crypto   = &s_mock_crypto;
+    mw.platform = NULL;
+    assert_false(pn_middleware_signature_will_sign(&mw.base));
+}
+
+static void auth_should_withhold_token_when_signer_signs(void** state)
+{
+    reset_signature_test(state);
+    pn_middleware_signature_t signer;
+    pn_middleware_auth_t      mw;
+    const char*               secret = "sk";
+    const char*               token  = "tok";
+
+    pn_middleware_signature_init(&signer,
+                                 "pub_k",
+                                 &secret,
+                                 &s_mock_crypto,
+                                 &s_mock_allocator,
+                                 &s_mock_platform,
+                                 &s_mock_transport);
+    pn_middleware_auth_init(&mw, &token, &s_mock_transport, &s_mock_allocator);
+    pn_middleware_auth_set_signer(&mw.base, &signer.base);
+
+    assert_false(auth_send_carries_token(&mw));
+
+    pn_middleware_auth_deinit(&mw);
+}
+
+static void auth_should_attach_token_when_signer_cannot_sign(void** state)
+{
+    reset_signature_test(state);
+    pn_middleware_signature_t signer;
+    pn_middleware_auth_t      mw;
+    const char*               secret = "sk";
+    const char*               token  = "tok";
+
+    /* Secret key without a publish key: the signature layer passes
+     * through, so the token is the only credential. */
+    pn_middleware_signature_init(&signer,
+                                 NULL,
+                                 &secret,
+                                 &s_mock_crypto,
+                                 &s_mock_allocator,
+                                 &s_mock_platform,
+                                 &s_mock_transport);
+    pn_middleware_auth_init(&mw, &token, &s_mock_transport, &s_mock_allocator);
+    pn_middleware_auth_set_signer(&mw.base, &signer.base);
+
+    assert_true(auth_send_carries_token(&mw));
+
+    pn_middleware_auth_deinit(&mw);
+}
+
+static void auth_should_follow_runtime_secret_change(void** state)
+{
+    reset_signature_test(state);
+    pn_middleware_signature_t signer;
+    pn_middleware_auth_t      mw;
+    const char*               secret = NULL;
+    const char*               token  = "tok";
+
+    pn_middleware_signature_init(&signer,
+                                 "pub_k",
+                                 &secret,
+                                 &s_mock_crypto,
+                                 &s_mock_allocator,
+                                 &s_mock_platform,
+                                 &s_mock_transport);
+    pn_middleware_auth_init(&mw, &token, &s_mock_transport, &s_mock_allocator);
+    pn_middleware_auth_set_signer(&mw.base, &signer.base);
+
+    assert_true(auth_send_carries_token(&mw));
+    secret = "late-secret";
+    assert_false(auth_send_carries_token(&mw));
+    secret = NULL;
+    assert_true(auth_send_carries_token(&mw));
+
+    pn_middleware_auth_deinit(&mw);
+}
+
+static void auth_set_signer_should_be_null_safe(void** state)
+{
+    reset_signature_test(state);
+    pn_middleware_auth_t mw;
+    const char*          token = "tok";
+
+    pn_middleware_auth_set_signer(NULL, NULL);
+
+    /* Clearing the signer restores unconditional token attachment. */
+    pn_middleware_auth_init(&mw, &token, &s_mock_transport, &s_mock_allocator);
+    assert_null(mw.signer);
+    pn_middleware_auth_set_signer(&mw.base, NULL);
+    assert_true(auth_send_carries_token(&mw));
+
+    pn_middleware_auth_deinit(&mw);
+}
 #endif /* PUBNUB_ENABLE_PAM */
 
 /* ======================================================================== */
@@ -1952,6 +2096,16 @@ int main(void)
                                reset_test),
         cmocka_unit_test_setup(signature_should_delegate_poll_to_next, reset_test),
         cmocka_unit_test_setup(signature_should_delegate_cancel_to_next, reset_test),
+
+        /* credential selection */
+        cmocka_unit_test_setup(signature_will_sign_should_match_configuration,
+                               reset_test),
+        cmocka_unit_test_setup(auth_should_withhold_token_when_signer_signs,
+                               reset_test),
+        cmocka_unit_test_setup(auth_should_attach_token_when_signer_cannot_sign,
+                               reset_test),
+        cmocka_unit_test_setup(auth_should_follow_runtime_secret_change, reset_test),
+        cmocka_unit_test_setup(auth_set_signer_should_be_null_safe, reset_test),
 #endif
 
         /* init argument validation */

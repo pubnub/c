@@ -412,6 +412,81 @@ static pubnub_future_t call_set_relationship(pubnub_context_t*     ctx,
     return pubnub_data_sync_set_relationship(ctx, &o);
 }
 
+static pubnub_future_t call_create_user(pubnub_context_t*     ctx,
+                                        pubnub_json_value_t** trees,
+                                        fault_t               fault)
+{
+    pubnub_data_sync_create_user_opts_t o = PUBNUB_DATA_SYNC_CREATE_USER_OPTS_INIT;
+    o.entity_class_version = (FAULT_MISSING_FIELD == fault) ? 0U : 1U;
+    o.payload              = (FAULT_BOTH_VALUES == fault) ? "{}" : NULL;
+    o.payload_value        = trees[0];
+    return pubnub_data_sync_create_user(ctx, &o);
+}
+
+static pubnub_future_t call_set_user(pubnub_context_t*     ctx,
+                                     pubnub_json_value_t** trees,
+                                     fault_t               fault)
+{
+    pubnub_data_sync_set_user_opts_t o = PUBNUB_DATA_SYNC_SET_USER_OPTS_INIT;
+    o.id                   = (FAULT_MISSING_FIELD == fault) ? NULL : "u1";
+    o.entity_class_version = 1;
+    o.payload              = (FAULT_BOTH_VALUES == fault) ? "{}" : NULL;
+    o.payload_value        = trees[0];
+    return pubnub_data_sync_set_user(ctx, &o);
+}
+
+static pubnub_future_t call_create_channel(pubnub_context_t*     ctx,
+                                           pubnub_json_value_t** trees,
+                                           fault_t               fault)
+{
+    pubnub_data_sync_create_channel_opts_t o =
+        PUBNUB_DATA_SYNC_CREATE_CHANNEL_OPTS_INIT;
+    o.entity_class_version = (FAULT_MISSING_FIELD == fault) ? 0U : 1U;
+    o.payload              = (FAULT_BOTH_VALUES == fault) ? "{}" : NULL;
+    o.payload_value        = trees[0];
+    return pubnub_data_sync_create_channel(ctx, &o);
+}
+
+static pubnub_future_t call_set_channel(pubnub_context_t*     ctx,
+                                        pubnub_json_value_t** trees,
+                                        fault_t               fault)
+{
+    pubnub_data_sync_set_channel_opts_t o = PUBNUB_DATA_SYNC_SET_CHANNEL_OPTS_INIT;
+    o.id                   = (FAULT_MISSING_FIELD == fault) ? "" : "ch1";
+    o.entity_class_version = 1;
+    o.payload              = (FAULT_BOTH_VALUES == fault) ? "{}" : NULL;
+    o.payload_value        = trees[0];
+    return pubnub_data_sync_set_channel(ctx, &o);
+}
+
+static pubnub_future_t call_create_membership(pubnub_context_t*     ctx,
+                                              pubnub_json_value_t** trees,
+                                              fault_t               fault)
+{
+    pubnub_data_sync_create_membership_opts_t o =
+        PUBNUB_DATA_SYNC_CREATE_MEMBERSHIP_OPTS_INIT;
+    o.channel_id                 = "ch1";
+    o.user_id                    = (FAULT_MISSING_FIELD == fault) ? "" : "u1";
+    o.relationship_class_version = 1;
+    o.payload                    = (FAULT_BOTH_VALUES == fault) ? "{}" : NULL;
+    o.payload_value              = trees[0];
+    return pubnub_data_sync_create_membership(ctx, &o);
+}
+
+static pubnub_future_t call_set_membership(pubnub_context_t*     ctx,
+                                           pubnub_json_value_t** trees,
+                                           fault_t               fault)
+{
+    pubnub_data_sync_set_membership_opts_t o =
+        PUBNUB_DATA_SYNC_SET_MEMBERSHIP_OPTS_INIT;
+    o.id                         = "m1";
+    o.relationship_class_version = (FAULT_MISSING_FIELD == fault) ? 0U : 1U;
+    o.payload                    = (FAULT_BOTH_VALUES == fault) ? "{}" : NULL;
+    o.payload_value              = trees[0];
+    o.if_match                   = "etag";
+    return pubnub_data_sync_set_membership(ctx, &o);
+}
+
 static void fill_ops(pubnub_data_sync_patch_op_t* ops,
                      pubnub_json_value_t**        trees,
                      fault_t                      fault)
@@ -460,13 +535,64 @@ static pubnub_future_t call_update_relationship(pubnub_context_t*     ctx,
     return pubnub_data_sync_update_relationship(ctx, &o);
 }
 
+static pubnub_future_t call_update_user(pubnub_context_t*     ctx,
+                                        pubnub_json_value_t** trees,
+                                        fault_t               fault)
+{
+    pubnub_data_sync_patch_op_t ops[MAX_TREES];
+    pubnub_data_sync_update_user_opts_t o = PUBNUB_DATA_SYNC_UPDATE_USER_OPTS_INIT;
+    fill_ops(ops, trees, fault);
+    o.id              = "u1";
+    o.operations      = ops;
+    o.operation_count = MAX_TREES;
+    return pubnub_data_sync_update_user(ctx, &o);
+}
+
+static pubnub_future_t call_update_channel(pubnub_context_t*     ctx,
+                                           pubnub_json_value_t** trees,
+                                           fault_t               fault)
+{
+    pubnub_data_sync_patch_op_t            ops[MAX_TREES];
+    pubnub_data_sync_update_channel_opts_t o =
+        PUBNUB_DATA_SYNC_UPDATE_CHANNEL_OPTS_INIT;
+    fill_ops(ops, trees, fault);
+    o.id              = "ch1";
+    o.operations      = ops;
+    o.operation_count = MAX_TREES;
+    o.if_match        = "1";
+    return pubnub_data_sync_update_channel(ctx, &o);
+}
+
+static pubnub_future_t call_update_membership(pubnub_context_t*     ctx,
+                                              pubnub_json_value_t** trees,
+                                              fault_t               fault)
+{
+    pubnub_data_sync_patch_op_t               ops[MAX_TREES];
+    pubnub_data_sync_update_membership_opts_t o =
+        PUBNUB_DATA_SYNC_UPDATE_MEMBERSHIP_OPTS_INIT;
+    fill_ops(ops, trees, fault);
+    o.id              = "m1";
+    o.operations      = ops;
+    o.operation_count = MAX_TREES;
+    return pubnub_data_sync_update_membership(ctx, &o);
+}
+
 static const api_case_t k_apis[] = {
     {"create_entity",       call_create_entity,       1,         1},
     {"set_entity",          call_set_entity,          1,         1},
     {"create_relationship", call_create_relationship, 1,         1},
     {"set_relationship",    call_set_relationship,    1,         1},
+    {"create_user",         call_create_user,         1,         1},
+    {"set_user",            call_set_user,            1,         1},
+    {"create_channel",      call_create_channel,      1,         1},
+    {"set_channel",         call_set_channel,         1,         1},
+    {"create_membership",   call_create_membership,   1,         1},
+    {"set_membership",      call_set_membership,      1,         1},
     {"update_entity",       call_update_entity,       MAX_TREES, 2},
     {"update_relationship", call_update_relationship, MAX_TREES, 2},
+    {"update_user",         call_update_user,         MAX_TREES, 2},
+    {"update_channel",      call_update_channel,      MAX_TREES, 2},
+    {"update_membership",   call_update_membership,   MAX_TREES, 2},
 };
 
 #define API_COUNT (sizeof(k_apis) / sizeof(k_apis[0]))

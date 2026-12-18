@@ -98,7 +98,7 @@ typedef enum pubnub_endpoint_group {
     PUBNUB_ENDPOINT_PAM = 0x80,
     /** File upload / download / list / delete. */
     PUBNUB_ENDPOINT_FILES = 0x100,
-    /** Data Sync entities and relationships. */
+    /** Data Sync requests of every object family. */
     PUBNUB_ENDPOINT_DATA_SYNC = 0x200
 } pubnub_endpoint_group_t;
 
@@ -235,7 +235,10 @@ typedef struct pubnub_config {
     /**
      * @brief Secret key (@b optional, null-terminated).
      *
-     * @note Required only for PAM signing.
+     * @note Required only for PAM signing. When requests are signed
+     *       (requires @c publish_key and a crypto provider too),
+     *       @c auth_token is not sent: a request carries one credential,
+     *       never both.
      */
     const char* secret_key;
 
@@ -274,6 +277,9 @@ typedef struct pubnub_config {
 
     /**
      * @brief PAM v3 auth token (@b optional, null-terminated).
+     *
+     * Sent as the @c auth query parameter, except on requests signed with
+     * @c secret_key (the signature already authorizes them).
      *
      * @note Runtime-mutable after init via @c pubnub_set_auth_token.
      */
@@ -608,6 +614,9 @@ PUBNUB_API const char* pubnub_get_auth_token(const pubnub_context_t* ctx);
 
 /**
  * @brief Set or clear the PAM auth token.
+ *
+ * The token is not sent on requests signed with the configured
+ * @c secret_key; see @c pubnub_config_t::auth_token.
  *
  * @param ctx   Initialized context (@b borrowed).
  * @param token NUL-terminated token string (@b optional, @b borrowed), or

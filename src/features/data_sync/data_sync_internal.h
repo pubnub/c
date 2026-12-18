@@ -37,8 +37,14 @@ typedef enum pn_data_sync_family {
     PN_DATA_SYNC_FAMILY_ENTITY = 0,
     /** Custom relationships (`/relationships`). */
     PN_DATA_SYNC_FAMILY_RELATIONSHIP = 1,
+    /** Users (`/users`): entity-shaped. */
+    PN_DATA_SYNC_FAMILY_USER = 2,
+    /** Channels (`/channels`): entity-shaped. */
+    PN_DATA_SYNC_FAMILY_CHANNEL = 3,
+    /** Memberships (`/memberships`): user-to-channel relationships. */
+    PN_DATA_SYNC_FAMILY_MEMBERSHIP = 4,
     /** Number of families (table size). */
-    PN_DATA_SYNC_FAMILY_COUNT = 2
+    PN_DATA_SYNC_FAMILY_COUNT = 5
 } pn_data_sync_family_t;
 
 /**
@@ -252,14 +258,28 @@ pubnub_res_t pn_data_sync_check_payload(const char* payload,
 /**
  * @brief Validate a JSON Patch operation array.
  *
+ * Applies the rules documented on @ref pubnub_data_sync_patch_op_t.
+ *
  * @param ops   Operations (may be NULL when @p count is 0).
  * @param count Number of operations.
  * @return PUBNUB_OK, or PUBNUB_ERR_INVALID_ARGUMENT for an empty array,
- *         an unknown op, a NULL path, a MOVE/COPY without @c from, both
- *         value inputs set, or an empty / clear-value raw value.
+ *         an unknown op, both value inputs set, an invalid @c path, an
+ *         ADD/REPLACE/TEST without a value or with an empty raw value,
+ *         a MOVE/COPY without a valid @c from, or a MOVE into a child
+ *         of its own @c from.
  */
 pubnub_res_t pn_data_sync_check_patch(const pubnub_data_sync_patch_op_t* ops,
                                       size_t                             count);
+
+/**
+ * @brief Validate RFC 6901 JSON Pointer syntax (data_sync_wire_pointer.c).
+ *
+ * @param pointer Candidate pointer (may be NULL).
+ * @return PUBNUB_OK for an empty pointer or one that starts with @c "/"
+ *         and uses @c "~" only in @c "~0" and @c "~1"; otherwise (NULL
+ *         and @c PUBNUB_CLEAR_VALUE included) PUBNUB_ERR_INVALID_ARGUMENT.
+ */
+pubnub_res_t pn_data_sync_check_json_pointer(const char* pointer);
 
 /**
  * @brief Validate the mutually exclusive list filters.
@@ -328,6 +348,132 @@ pubnub_json_value_t* pn_data_sync_result_item(pubnub_future_t       future,
                                               pn_data_sync_family_t family,
                                               size_t                index,
                                               pubnub_serialization_provider_t** out_serial);
+
+/* ---- Operations shared by every family (data_sync_api_common.c) --------- */
+
+/**
+ * @brief Fetch one resource by identifier (HTTP GET).
+ *
+ * @param ctx        Client context.
+ * @param family     Resource family.
+ * @param id         Resource identifier (required).
+ * @param timeout_ms Per-request timeout override (0 = context default).
+ * @return Future handle (a failed future on any error).
+ */
+pubnub_future_t pn_data_sync_get_by_id(pubnub_context_t*     ctx,
+                                       pn_data_sync_family_t family,
+                                       const char*           id,
+                                       uint32_t              timeout_ms);
+
+/**
+ * @brief Apply JSON Patch operations to one resource (HTTP PATCH).
+ *
+ * Consumes every operation @c value_tree on every path (see
+ * @ref pn_data_sync_execute).
+ *
+ * @param ctx        Client context.
+ * @param family     Resource family.
+ * @param id         Resource identifier (required).
+ * @param ops        Operations (required, borrowed).
+ * @param count      Number of operations (required, > 0).
+ * @param if_match   If-Match ETag (borrowed, optional).
+ * @param timeout_ms Per-request timeout override (0 = context default).
+ * @return Future handle (a failed future on any error).
+ */
+pubnub_future_t pn_data_sync_update_by_id(pubnub_context_t*     ctx,
+                                          pn_data_sync_family_t family,
+                                          const char*           id,
+                                          const pubnub_data_sync_patch_op_t* ops,
+                                          size_t      count,
+                                          const char* if_match,
+                                          uint32_t    timeout_ms);
+
+/**
+ * @brief Remove one resource by identifier (HTTP DELETE).
+ *
+ * @param ctx        Client context.
+ * @param family     Resource family.
+ * @param id         Resource identifier (required).
+ * @param if_match   If-Match ETag (borrowed, optional).
+ * @param timeout_ms Per-request timeout override (0 = context default).
+ * @return Future handle (a failed future on any error).
+ */
+pubnub_future_t pn_data_sync_remove_by_id(pubnub_context_t*     ctx,
+                                          pn_data_sync_family_t family,
+                                          const char*           id,
+                                          const char*           if_match,
+                                          uint32_t              timeout_ms);
+
+/* ---- Entity-shaped families (data_sync_api_entity.c) -------------------- */
+
+/*
+ * Entities, users and channels share one wire shape. User and channel
+ * wrappers map their options onto the entity option structs and differ
+ * only in the family and in whether the class name is required.
+ */
+
+/**
+ * @brief Create an entity-shaped resource (HTTP POST).
+ *
+ * @param ctx            Client context.
+ * @param family         Entity, user or channel family.
+ * @param opts           Options (may be NULL; rejected).
+ * @param class_required Non-zero when @c entity_class must be set.
+ * @return Future handle (a failed future on any error).
+ */
+pubnub_future_t
+pn_data_sync_entity_create(pubnub_context_t*                            ctx,
+                           pn_data_sync_family_t                        family,
+                           const pubnub_data_sync_create_entity_opts_t* opts,
+                           int class_required);
+
+/**
+ * @brief Replace or create an entity-shaped resource (HTTP PUT).
+ *
+ * @param ctx    Client context.
+ * @param family Entity, user or channel family.
+ * @param opts   Options (may be NULL; rejected).
+ * @return Future handle (a failed future on any error).
+ */
+pubnub_future_t pn_data_sync_entity_set(pubnub_context_t*     ctx,
+                                        pn_data_sync_family_t family,
+                                        const pubnub_data_sync_set_entity_opts_t* opts);
+
+/**
+ * @brief List entity-shaped resources (HTTP GET).
+ *
+ * @param ctx            Client context.
+ * @param family         Entity, user or channel family.
+ * @param opts           Options (may be NULL; rejected).
+ * @param class_required Non-zero when @c entity_class must be set.
+ * @return Future handle (a failed future on any error).
+ */
+pubnub_future_t pn_data_sync_entity_list(pubnub_context_t*     ctx,
+                                         pn_data_sync_family_t family,
+                                         const pubnub_data_sync_get_entities_opts_t* opts,
+                                         int class_required);
+
+/**
+ * @brief Decode the single entity-shaped result of @p future.
+ *
+ * @param future Future to inspect.
+ * @param family Expected resource family.
+ * @return Parsed resource; zero-initialized on any failure.
+ */
+pubnub_data_sync_entity_t pn_data_sync_entity_result(pubnub_future_t future,
+                                                     pn_data_sync_family_t family);
+
+/**
+ * @brief Decode item @p index of an entity-shaped list result.
+ *
+ * @param future Future to inspect.
+ * @param family Expected resource family.
+ * @param index  Zero-based item index.
+ * @return Parsed resource; zero-initialized on any failure.
+ */
+pubnub_data_sync_entity_t pn_data_sync_entity_result_at(pubnub_future_t future,
+                                                        pn_data_sync_family_t family,
+                                                        size_t index);
 
 /* ---- Wire (data_sync_wire_common.c) ------------------------------------- */
 
@@ -413,11 +559,13 @@ pubnub_res_t pn_data_sync_build_document(pubnub_serialization_provider_t* serial
 /**
  * @brief Serialize an RFC 6902 JSON Patch array for PATCH.
  *
- * Consumes every operation @c value_tree on every path.
+ * Validates @p ops with @ref pn_data_sync_check_patch before building
+ * anything, then emits each operation with exactly the members RFC 6902
+ * defines for it. Consumes every operation @c value_tree on every path.
  *
  * @param serial   Serialization provider (borrowed).
  * @param alloc    Allocator for buffer growth (borrowed, may be NULL).
- * @param ops      Validated operations (borrowed).
+ * @param ops      Operations (borrowed).
  * @param count    Number of operations.
  * @param body_buf Destination buffer (non-NULL data, cap > 0); len is set
  *                 on success.
@@ -467,6 +615,17 @@ void pn_data_sync_parse_entity(pubnub_serialization_provider_t* serial,
 void pn_data_sync_parse_relationship(pubnub_serialization_provider_t* serial,
                                      const pubnub_json_value_t*       node,
                                      pubnub_data_sync_relationship_t* out);
+
+/**
+ * @brief Parse a membership object.
+ *
+ * @param serial Serialization provider (borrowed).
+ * @param node   Membership object node (borrowed, may be NULL).
+ * @param out    Receives the membership; zeroed first.
+ */
+void pn_data_sync_parse_membership(pubnub_serialization_provider_t* serial,
+                                   const pubnub_json_value_t*       node,
+                                   pubnub_data_sync_membership_t*   out);
 
 /**
  * @brief Parse list pagination metadata from a response root.

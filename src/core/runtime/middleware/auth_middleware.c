@@ -8,6 +8,9 @@
  * The auth_token is a pointer-to-pointer so that runtime changes via
  * pubnub_set_auth_token() are visible without re-initializing the
  * middleware.
+ *
+ * Requests the chain's signature middleware signs go out without the
+ * token, so a request never carries both credentials.
  */
 
 #include "middleware_internal.h"
@@ -15,6 +18,68 @@
 #include "core/protocol_common/pn_url_encode.h"
 
 #include <string.h>
+
+/**
+ * @brief Make the URL-encoded token cache match @p tok.
+ *
+ * @return 0 when the cache holds @p tok, -1 when an allocation or the
+ *         encoding failed. A failed allocation keeps the previous cache; a
+ *         failed encoding leaves the cache empty.
+ */
+static int auth_refresh_cache(pn_middleware_auth_t* mw, const char* tok)
+{
+    /* strcmp, not pointer compare: a new token may land at the same address
+     * as the freed old one (ABA), making pointer identity miss the change. */
+    if (NULL != mw->cached_raw_str && 0 == strcmp(tok, mw->cached_raw_str)) {
+        return 0;
+    }
+
+    const size_t tok_len  = strlen(tok);
+    char*        raw_copy = (char*)PN_ALLOC(mw->allocator, tok_len + 1, 0);
+    char*        encoded  = NULL;
+
+    /* Allocate the new raw copy before freeing the old cache, so a
+     * failed allocation leaves the old (stale but safe) cached values
+     * intact for the next call. */
+    if (NULL == raw_copy) {
+        PUBNUB_LOG(mw->logger,
+                   PUBNUB_LOG_LEVEL_ERROR,
+                   "auth middleware: allocation of %lu-byte token copy failed",
+                   (unsigned long)(tok_len + 1));
+        return -1;
+    }
+    memcpy(raw_copy, tok, tok_len + 1);
+
+    if (NULL != mw->cached_encoded) {
+        PN_FREE(mw->allocator, mw->cached_encoded);
+        mw->cached_encoded = NULL;
+    }
+    if (NULL != mw->cached_raw_str) {
+        PN_FREE(mw->allocator, mw->cached_raw_str);
+        mw->cached_raw_str = NULL;
+    }
+
+    /* PAM tokens can exceed 10KB (grows with granted resources),
+     * so scratch buffer (typically 128-512B) is not sufficient. */
+    encoded = pn_url_encode_alloc_n(
+        (const uint8_t*)tok, tok_len, mw->allocator, PN_ENCODE_FULL);
+    if (NULL == encoded) {
+        PUBNUB_LOG(mw->logger,
+                   PUBNUB_LOG_LEVEL_ERROR,
+                   "auth middleware: URL encoding of auth token failed "
+                   "(token_len=%lu)",
+                   (unsigned long)tok_len);
+        PN_FREE(mw->allocator, raw_copy);
+        return -1;
+    }
+
+    /* Publish the raw copy only after the encoded value is in
+     * place, so a failed encode never leaves a content match with
+     * a NULL cached_encoded (which would skip re-encode next call). */
+    mw->cached_raw_str = raw_copy;
+    mw->cached_encoded = encoded;
+    return 0;
+}
 
 static pubnub_transport_handle_t* auth_send(pubnub_transport_provider_t* self,
                                             pubnub_http_request_t*  request,
@@ -43,58 +108,18 @@ static pubnub_transport_handle_t* auth_send(pubnub_transport_provider_t* self,
         return mw->next->send(mw->next, request, response);
     }
 
-    const char* tok = *mw->auth_token;
+#if PUBNUB_ENABLE_PAM
+    if (pn_middleware_signature_will_sign(mw->signer)) {
+        PUBNUB_LOG_TEXT(mw->logger,
+                        PUBNUB_LOG_LEVEL_TRACE,
+                        "Auth token not attached: request is signed");
+        return mw->next->send(mw->next, request, response);
+    }
+#endif
 
-    /* strcmp, not pointer compare: a new token may land at the same address
-     * as the freed old one (ABA), making pointer identity miss the change. */
-    if (NULL == mw->cached_raw_str || 0 != strcmp(tok, mw->cached_raw_str)) {
-        const size_t tok_len  = strlen(tok);
-        char*        raw_copy = (char*)PN_ALLOC(mw->allocator, tok_len + 1, 0);
-        char*        encoded  = NULL;
-
-        /* Allocate the new raw copy before freeing the old cache, so a
-         * failed allocation leaves the old (stale but safe) cached values
-         * intact for the next call. */
-        if (NULL == raw_copy) {
-            PUBNUB_LOG(
-                mw->logger,
-                PUBNUB_LOG_LEVEL_ERROR,
-                "auth middleware: allocation of %lu-byte token copy failed",
-                (unsigned long)(tok_len + 1));
-            response->completion = PUBNUB_HTTP_ERROR;
-            return NULL;
-        }
-        memcpy(raw_copy, tok, tok_len + 1);
-
-        if (NULL != mw->cached_encoded) {
-            PN_FREE(mw->allocator, mw->cached_encoded);
-            mw->cached_encoded = NULL;
-        }
-        if (NULL != mw->cached_raw_str) {
-            PN_FREE(mw->allocator, mw->cached_raw_str);
-            mw->cached_raw_str = NULL;
-        }
-
-        /* PAM tokens can exceed 10KB (grows with granted resources),
-         * so scratch buffer (typically 128-512B) is not sufficient. */
-        encoded = pn_url_encode_alloc_n(
-            (const uint8_t*)tok, tok_len, mw->allocator, PN_ENCODE_FULL);
-        if (NULL == encoded) {
-            PUBNUB_LOG(mw->logger,
-                       PUBNUB_LOG_LEVEL_ERROR,
-                       "auth middleware: URL encoding of auth token failed "
-                       "(token_len=%lu)",
-                       (unsigned long)tok_len);
-            PN_FREE(mw->allocator, raw_copy);
-            response->completion = PUBNUB_HTTP_ERROR;
-            return NULL;
-        }
-
-        /* Publish the raw copy only after the encoded value is in
-         * place, so a failed encode never leaves a content match with
-         * a NULL cached_encoded (which would skip re-encode next call). */
-        mw->cached_raw_str = raw_copy;
-        mw->cached_encoded = encoded;
+    if (0 != auth_refresh_cache(mw, *mw->auth_token)) {
+        response->completion = PUBNUB_HTTP_ERROR;
+        return NULL;
     }
 
     pubnub_string_view_t val = {mw->cached_encoded, strlen(mw->cached_encoded)};
@@ -157,6 +182,16 @@ void pn_middleware_auth_init(pn_middleware_auth_t*        mw,
     mw->logger         = NULL;
     mw->cached_raw_str = NULL;
     mw->cached_encoded = NULL;
+    mw->signer         = NULL;
+}
+
+void pn_middleware_auth_set_signer(pubnub_transport_provider_t*       mw,
+                                   const pubnub_transport_provider_t* signer)
+{
+    if (NULL == mw) {
+        return;
+    }
+    ((pn_middleware_auth_t*)mw)->signer = signer;
 }
 
 pubnub_transport_provider_t*

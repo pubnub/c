@@ -872,6 +872,90 @@ static void dispatch_should_append_signature_when_secret_key_set(void** state)
     assert_int_equal(sig->len, 46);
     assert_memory_equal(sig->ptr, "v2.", 3);
 
+    /* A signed request must never carry the auth token as well. */
+    assert_null(find_query_param("auth"));
+
+    pn_pipeline_deinit(&sut);
+}
+
+static void dispatch_should_send_token_when_signing_is_not_possible(void** state)
+{
+    (void)state;
+    pn_pipeline_t sut;
+    const char*   uid    = "u";
+    const char*   token  = "t";
+    const char*   secret = "s";
+
+    /* The secret key creates the signature layer, but without a publish
+     * key it passes through; the token must then still be sent. */
+    const pn_pipeline_prepare_opts_t opts = {
+        .user_id      = &uid,
+        .auth_token   = &token,
+        .pnsdk_suffix = NULL,
+        .publish_key  = NULL,
+        .secret_key   = &secret,
+        .crypto       = &s_mock_crypto,
+        .allocator    = &s_mock_allocator,
+        .platform     = &s_mock_platform,
+        .transport    = &s_mock_transport,
+        .retry_config = NULL,
+    };
+    pubnub_res_t rc = pn_pipeline_prepare_pubnub_middlewares(&sut, &opts);
+    assert_int_equal(rc, PUBNUB_OK);
+
+    pn_request_t req;
+    build_pending_request(&req, NULL);
+    rc = pn_request_dispatch(&sut, &req, NULL);
+
+    assert_int_equal(rc, PUBNUB_OK);
+    assert_false(s_hmac_called);
+    assert_null(find_query_param("signature"));
+    const pubnub_string_view_t* auth = find_query_param("auth");
+    assert_non_null(auth);
+    assert_int_equal(auth->len, 1);
+    assert_memory_equal(auth->ptr, "t", 1);
+
+    pn_pipeline_deinit(&sut);
+}
+
+static void dispatch_should_switch_credentials_on_runtime_secret_change(void** state)
+{
+    (void)state;
+    pn_pipeline_t sut;
+    const char*   uid    = "u";
+    const char*   token  = "t";
+    const char*   secret = "s";
+
+    const pn_pipeline_prepare_opts_t opts = {
+        .user_id      = &uid,
+        .auth_token   = &token,
+        .pnsdk_suffix = NULL,
+        .publish_key  = "p",
+        .secret_key   = &secret,
+        .crypto       = &s_mock_crypto,
+        .allocator    = &s_mock_allocator,
+        .platform     = &s_mock_platform,
+        .transport    = &s_mock_transport,
+        .retry_config = NULL,
+    };
+    pubnub_res_t rc = pn_pipeline_prepare_pubnub_middlewares(&sut, &opts);
+    assert_int_equal(rc, PUBNUB_OK);
+
+    pn_request_t req1;
+    build_pending_request(&req1, NULL);
+    pn_request_dispatch(&sut, &req1, NULL);
+    assert_non_null(find_query_param("signature"));
+    assert_null(find_query_param("auth"));
+
+    /* Clearing the secret disables signing; the token takes over. */
+    secret = NULL;
+    reset_test(NULL);
+    pn_request_t req2;
+    build_pending_request(&req2, NULL);
+    pn_request_dispatch(&sut, &req2, NULL);
+    assert_null(find_query_param("signature"));
+    assert_non_null(find_query_param("auth"));
+
     pn_pipeline_deinit(&sut);
 }
 
@@ -903,13 +987,14 @@ static void dispatch_should_sort_query_params_before_signing(void** state)
 
     pn_request_dispatch(&sut, &req, NULL);
 
-    /* After sorting, query order must be alphabetical: auth, pnsdk,
-     * timestamp, uuid (the signature param itself is appended last
-     * and is NOT included in the pre-signing sort; timestamp is
-     * inserted by the signature middleware before sort and therefore
-     * participates in the alphabetical ordering). */
-    assert_true(s_captured_request.query_param_count >= 5);
-    const char* expected_order[] = {"auth", "pnsdk", "timestamp", "uuid", "signature"};
+    /* After sorting, query order must be alphabetical: pnsdk, timestamp,
+     * uuid (the signature param itself is appended last and is NOT
+     * included in the pre-signing sort; timestamp is inserted by the
+     * signature middleware before sort and therefore participates in the
+     * alphabetical ordering). The auth token is withheld because the
+     * request is signed. */
+    assert_int_equal(s_captured_request.query_param_count, 4);
+    const char* expected_order[] = {"pnsdk", "timestamp", "uuid", "signature"};
     for (size_t i = 0; i < sizeof(expected_order) / sizeof(expected_order[0]); i++) {
         size_t exp_len = strlen(expected_order[i]);
         assert_int_equal(s_captured_request.query_params[i].key.len, exp_len);
@@ -1059,6 +1144,10 @@ int main(void)
             dispatch_should_append_signature_when_secret_key_set, reset_test),
         cmocka_unit_test_setup(dispatch_should_sort_query_params_before_signing,
                                reset_test),
+        cmocka_unit_test_setup(
+            dispatch_should_send_token_when_signing_is_not_possible, reset_test),
+        cmocka_unit_test_setup(
+            dispatch_should_switch_credentials_on_runtime_secret_change, reset_test),
 #endif
 
         /* dispatch: arg validation */

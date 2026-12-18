@@ -47,7 +47,7 @@ typedef enum pubnub_feature {
     PUBNUB_FEATURE_PUSH_NOTIFICATIONS = 11,
     /** Get current PubNub server timetoken. */
     PUBNUB_FEATURE_TIME = 12,
-    /** Data Sync API (entities and relationships). */
+    /** Data Sync API. */
     PUBNUB_FEATURE_DATA_SYNC = 13,
 
     /** Sentinel — must not exceed 31 (bitmap width). */

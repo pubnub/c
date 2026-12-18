@@ -224,6 +224,12 @@ typedef struct pn_middleware_auth {
 
     /** Heap-encoded result shared by all in-flight requests. */
     char* cached_encoded;
+
+    /** Signature layer of the same chain (borrowed, may be NULL). While it
+     *  signs requests the token is withheld: a request carries either the
+     *  token or a signature, since the Data Sync service rejects both
+     *  (403) and the signature already authorizes the request. */
+    const pubnub_transport_provider_t* signer;
 } pn_middleware_auth_t;
 
 /**
@@ -286,6 +292,21 @@ pn_middleware_auth_create(const char* const*           auth_token,
  */
 void pn_middleware_auth_destroy(pubnub_transport_provider_t* mw,
                                 pubnub_allocator_provider_t* allocator);
+
+/**
+ * @brief Link an auth middleware to the signature middleware of its chain.
+ *
+ * While @p signer would sign a request (see
+ * pn_middleware_signature_will_sign()), the auth middleware does not attach
+ * the token. Evaluated per request, so runtime secret-key changes apply.
+ *
+ * @param mw     Auth middleware (from pn_middleware_auth_create() or
+ *               pn_middleware_auth_init(); NULL is a no-op).
+ * @param signer Signature middleware of the same chain (borrowed, must
+ *               outlive @p mw), or NULL to always attach the token.
+ */
+void pn_middleware_auth_set_signer(pubnub_transport_provider_t*       mw,
+                                   const pubnub_transport_provider_t* signer);
 
 /**
  * @brief PAMv3 request-signing middleware.
@@ -386,6 +407,18 @@ pn_middleware_signature_create(const char*                  publish_key,
  */
 void pn_middleware_signature_destroy(pubnub_transport_provider_t* mw,
                                      pubnub_allocator_provider_t* allocator);
+
+/**
+ * @brief Report whether a signature middleware signs its next request.
+ *
+ * True when the secret key, publish key, crypto provider, allocator, and
+ * platform are all configured; external requests are never signed
+ * regardless.
+ *
+ * @param mw Signature middleware (may be NULL).
+ * @return Non-zero when requests are signed, 0 otherwise.
+ */
+int pn_middleware_signature_will_sign(const pubnub_transport_provider_t* mw);
 
 /**
  * @brief Retry middleware (full transport decorator).

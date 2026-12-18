@@ -1236,7 +1236,7 @@ static void test_parse_response_unknown_type_positive_skipped(void** state)
     (void)state;
     pn_subscribe_parsed_response_t out;
     parse_ok("{\"t\":{\"t\":\"42\",\"r\":3},"
-             "\"m\":[{\"c\":\"ch\",\"e\":5,\"d\":\"x\"}]}",
+             "\"m\":[{\"c\":\"ch\",\"e\":6,\"d\":\"x\"}]}",
              &out);
     assert_int_equal(0, out.malformed);
     assert_int_equal(0, out.message_count);
@@ -1419,6 +1419,8 @@ static void test_parse_response_known_types_accepted(void** state)
 {
     (void)state;
     int e;
+    /* Type 5 (Data Sync) also needs a valid payload; it is covered by
+     * subscribe_data_sync_units.c. */
     for (e = 0; e <= 4; ++e) {
         char                           body[128];
         pn_subscribe_parsed_response_t out;

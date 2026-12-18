@@ -203,6 +203,38 @@ static pubnub_res_t oom_proxy_serialize(pubnub_serialization_provider_t* self,
     return p->real->serialize(p->real, root, buf, cap, out_len);
 }
 
+/* Parsing is tracked but never failed: a parse failure is reported as
+ * PUBNUB_ERR_SERIALIZATION, not as out-of-memory. */
+static pubnub_json_value_t* oom_proxy_parse(pubnub_serialization_provider_t* self,
+                                            const uint8_t* json,
+                                            size_t         len)
+{
+    oom_proxy_t*         p    = (oom_proxy_t*)self;
+    pubnub_json_value_t* tree = p->real->parse(p->real, json, len);
+
+    if (NULL != tree) {
+        oom_proxy_track(p, tree);
+    }
+    return tree;
+}
+
+static pubnub_json_value_t* oom_proxy_create_raw(pubnub_serialization_provider_t* self,
+                                                 const uint8_t* bytes,
+                                                 size_t         len)
+{
+    oom_proxy_t*         p = (oom_proxy_t*)self;
+    pubnub_json_value_t* node;
+
+    if (oom_proxy_should_fail(p)) {
+        return NULL;
+    }
+    node = p->real->value_create_raw(p->real, bytes, len);
+    if (NULL != node) {
+        oom_proxy_track(p, node);
+    }
+    return node;
+}
+
 static void oom_proxy_init(oom_proxy_t* p)
 {
     memset(p, 0, sizeof(*p));
@@ -211,9 +243,11 @@ static void oom_proxy_init(oom_proxy_t* p)
     p->base.value_create_object = oom_proxy_create_object;
     p->base.value_create_int    = oom_proxy_create_int;
     p->base.value_create_string = oom_proxy_create_string;
+    p->base.value_create_raw    = oom_proxy_create_raw;
     p->base.object_set          = oom_proxy_object_set;
     p->base.value_destroy       = oom_proxy_value_destroy;
     p->base.serialize           = oom_proxy_serialize;
+    p->base.parse               = oom_proxy_parse;
     p->fail_from                = OOM_PROXY_NEVER;
     p->set_error                = PUBNUB_ERR_OUT_OF_MEMORY;
 }
@@ -256,6 +290,140 @@ static void expect_int_member(pubnub_serialization_provider_t* serial,
     assert_non_null(node);
     assert_int_equal(serial->value_as_int(node, &val), PUBNUB_OK);
     assert_int_equal(val, expected);
+}
+
+/* Structural JSON equality: object member order is not significant (the Go
+ * SDK sorts keys, this SDK keeps insertion order); array order is. */
+// NOLINTNEXTLINE(misc-no-recursion)
+static int json_equal(pubnub_serialization_provider_t* serial,
+                      const pubnub_json_value_t*       a,
+                      const pubnub_json_value_t*       b)
+{
+    const pubnub_json_type_t type = serial->value_type(a);
+
+    if (type != serial->value_type(b)) {
+        return 0;
+    }
+    switch (type) {
+    case PUBNUB_JSON_OBJECT: {
+        pubnub_json_iter_t   iter;
+        const char*          key     = NULL;
+        size_t               key_len = 0;
+        pubnub_json_value_t* value   = NULL;
+
+        if (serial->object_size(a) != serial->object_size(b)) {
+            return 0;
+        }
+        if (!serial->object_iter_init(a, &iter)) {
+            return 1;
+        }
+        while (serial->object_iter_next(&iter, &key, &key_len, &value)) {
+            const pubnub_json_value_t* other = serial->object_get(b, key, key_len);
+            if (NULL == other || !json_equal(serial, value, other)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    case PUBNUB_JSON_ARRAY: {
+        const size_t n = serial->array_size(a);
+        size_t       i;
+
+        if (n != serial->array_size(b)) {
+            return 0;
+        }
+        for (i = 0; i < n; ++i) {
+            if (!json_equal(
+                    serial, serial->array_get(a, i), serial->array_get(b, i))) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    case PUBNUB_JSON_STRING: {
+        size_t      a_len = 0;
+        size_t      b_len = 0;
+        const char* a_str = serial->value_as_string(a, &a_len);
+        const char* b_str = serial->value_as_string(b, &b_len);
+        return a_len == b_len && (0 == a_len || 0 == memcmp(a_str, b_str, a_len));
+    }
+    case PUBNUB_JSON_INT: {
+        int a_val = 0;
+        int b_val = 0;
+        return PUBNUB_OK == serial->value_as_int(a, &a_val)
+            && PUBNUB_OK == serial->value_as_int(b, &b_val) && a_val == b_val;
+    }
+    case PUBNUB_JSON_DOUBLE: {
+        double a_val = 0.0;
+        double b_val = 0.0;
+        return PUBNUB_OK == serial->value_as_double(a, &a_val)
+            && PUBNUB_OK == serial->value_as_double(b, &b_val)
+            && 0 == memcmp(&a_val, &b_val, sizeof(a_val));
+    }
+    case PUBNUB_JSON_BOOL: {
+        int a_val = 0;
+        int b_val = 0;
+        return PUBNUB_OK == serial->value_as_bool(a, &a_val)
+            && PUBNUB_OK == serial->value_as_bool(b, &b_val)
+            && (0 != a_val) == (0 != b_val);
+    }
+    default: return 1;
+    }
+}
+
+/* Assert that @p node is structurally equal to the JSON text @p expected. */
+static void expect_json_node(pubnub_serialization_provider_t* serial,
+                             const pubnub_json_value_t*       node,
+                             const char*                      expected)
+{
+    pubnub_json_value_t* want =
+        serial->parse(serial, (const uint8_t*)expected, strlen(expected));
+
+    assert_non_null(node);
+    assert_non_null(want);
+    if (!json_equal(serial, node, want)) {
+        uint8_t buf[2048];
+        size_t  len = 0;
+        if (PUBNUB_OK == serial->serialize(serial, node, buf, sizeof(buf), &len)) {
+            print_error(
+                "expected %s\n  actual %.*s\n", expected, (int)len, (const char*)buf);
+        }
+        fail();
+    }
+    serial->value_destroy(serial, want);
+}
+
+/* Build the body and assert it equals @p expected byte for byte. */
+static void expect_body(const pubnub_grant_token_opts_t* opts, const char* expected)
+{
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    uint8_t                          buf[2048];
+    size_t                           out_len = 0;
+
+    assert_int_equal(
+        pn_access_grant_build_body(serial, opts, buf, sizeof(buf), &out_len),
+        PUBNUB_OK);
+    if (out_len != strlen(expected) || 0 != memcmp(buf, expected, out_len)) {
+        print_error(
+            "expected %s\n  actual %.*s\n", expected, (int)out_len, (const char*)buf);
+        fail();
+    }
+}
+
+/* Build the body and assert its permissions.meta is structurally equal to
+ * @p expected_meta. */
+static void expect_body_meta(const pubnub_grant_token_opts_t* opts,
+                             const char*                      expected_meta)
+{
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    uint8_t                          buf[2048];
+    pubnub_json_value_t*             tree  = NULL;
+    const pubnub_json_value_t*       perms = NULL;
+
+    perms = build_permissions(serial, opts, buf, sizeof(buf), &tree);
+    assert_non_null(perms);
+    expect_json_node(serial, serial->object_get(perms, "meta", 4), expected_meta);
+    serial->value_destroy(serial, tree);
 }
 
 /* ------------------------------------------------------------------ */
@@ -993,6 +1161,681 @@ static void test_grant_build_body_category_set_failure_code_propagates(void** st
 }
 
 /* ------------------------------------------------------------------ */
+/* Tests: grant validation                                             */
+/* ------------------------------------------------------------------ */
+
+/* Number of scopes limited to PUBNUB_ACCESS_DATA_SYNC_MASK. */
+#define MASKED_SCOPE_COUNT 8U
+
+/* Point the @p index-th scope limited to PUBNUB_ACCESS_DATA_SYNC_MASK
+ * (users, Data Sync resources and their patterns) at @p perms. */
+static void set_masked_scope(pubnub_grant_token_opts_t*                 opts,
+                             size_t                                     index,
+                             const pubnub_access_resource_permission_t* perms,
+                             size_t                                     count)
+{
+    switch (index) {
+    case 0:
+        opts->users      = perms;
+        opts->user_count = count;
+        break;
+    case 1:
+        opts->user_patterns      = perms;
+        opts->user_pattern_count = count;
+        break;
+    case 2:
+        opts->data_sync_entities     = perms;
+        opts->data_sync_entity_count = count;
+        break;
+    case 3:
+        opts->data_sync_relationships      = perms;
+        opts->data_sync_relationship_count = count;
+        break;
+    case 4:
+        opts->data_sync_memberships      = perms;
+        opts->data_sync_membership_count = count;
+        break;
+    case 5:
+        opts->data_sync_entity_patterns      = perms;
+        opts->data_sync_entity_pattern_count = count;
+        break;
+    case 6:
+        opts->data_sync_relationship_patterns      = perms;
+        opts->data_sync_relationship_pattern_count = count;
+        break;
+    default:
+        opts->data_sync_membership_patterns      = perms;
+        opts->data_sync_membership_pattern_count = count;
+        break;
+    }
+}
+
+static void test_grant_validate_ttl_and_null(void** state)
+{
+    (void)state;
+    pubnub_access_resource_permission_t ch[] = {
+        {"ch", PUBNUB_ACCESS_READ}
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.channels      = ch;
+    opts.channel_count = 1;
+
+    assert_int_equal(pn_access_grant_validate(NULL), PUBNUB_ERR_INVALID_ARGUMENT);
+    opts.ttl = 0;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+    opts.ttl = 1;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+    opts.ttl = 43200;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+    opts.ttl = 43201;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+}
+
+static void test_grant_validate_each_data_sync_scope_alone(void** state)
+{
+    (void)state;
+    const pubnub_access_resource_permission_t all[] = {
+        {"r", PUBNUB_ACCESS_DATA_SYNC_MASK},
+    };
+    size_t i;
+
+    for (i = 0; i < MASKED_SCOPE_COUNT; ++i) {
+        pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+        opts.ttl = 60;
+        set_masked_scope(&opts, i, all, 1);
+        assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+    }
+}
+
+static void test_grant_validate_rejects_bits_outside_data_sync_mask(void** state)
+{
+    (void)state;
+    static const uint32_t bad_bits[] = {
+        PUBNUB_ACCESS_READ,
+        PUBNUB_ACCESS_WRITE,
+        PUBNUB_ACCESS_MANAGE,
+        PUBNUB_ACCESS_JOIN,
+        PUBNUB_ACCESS_JOIN << 1U,
+    };
+    size_t i;
+    size_t b;
+
+    for (i = 0; i < MASKED_SCOPE_COUNT; ++i) {
+        for (b = 0; b < sizeof(bad_bits) / sizeof(bad_bits[0]); ++b) {
+            pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+            pubnub_access_resource_permission_t perms[] = {
+                {"ok",  PUBNUB_ACCESS_GET              },
+                {"bad", PUBNUB_ACCESS_GET | bad_bits[b]},
+            };
+
+            opts.ttl = 60;
+            set_masked_scope(&opts, i, perms, 2);
+            assert_int_equal(pn_access_grant_validate(&opts),
+                             PUBNUB_ERR_INVALID_ARGUMENT);
+        }
+    }
+}
+
+static void test_grant_validate_legacy_scopes_keep_any_bits(void** state)
+{
+    (void)state;
+    pubnub_access_resource_permission_t uuids[] = {
+        {"u", PUBNUB_ACCESS_READ | PUBNUB_ACCESS_JOIN | PUBNUB_ACCESS_DATA_SYNC_MASK},
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.ttl        = 60;
+    opts.uuids      = uuids;
+    opts.uuid_count = 1;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+}
+
+static void test_grant_validate_rejects_null_arrays_and_names(void** state)
+{
+    (void)state;
+    pubnub_access_resource_permission_t ok[] = {
+        {"ch", PUBNUB_ACCESS_GET}
+    };
+    pubnub_access_resource_permission_t unnamed[] = {
+        {NULL, PUBNUB_ACCESS_GET}
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+    size_t                    i;
+
+    /* Legacy scopes: a missing array or name is rejected up front instead
+     * of failing (or being silently emitted empty) during serialization. */
+    opts.ttl           = 60;
+    opts.channels      = NULL;
+    opts.channel_count = 1;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+    opts.channels = unnamed;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+    opts.channels = ok;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+    opts.group_patterns      = NULL;
+    opts.group_pattern_count = 2;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+
+    for (i = 0; i < MASKED_SCOPE_COUNT; ++i) {
+        pubnub_grant_token_opts_t ds = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+        ds.ttl = 60;
+        set_masked_scope(&ds, i, NULL, 1);
+        assert_int_equal(pn_access_grant_validate(&ds), PUBNUB_ERR_INVALID_ARGUMENT);
+        set_masked_scope(&ds, i, unnamed, 1);
+        assert_int_equal(pn_access_grant_validate(&ds), PUBNUB_ERR_INVALID_ARGUMENT);
+    }
+}
+
+static void test_grant_validate_projections(void** state)
+{
+    (void)state;
+    pubnub_access_resource_permission_t entity[] = {
+        {"e1", PUBNUB_ACCESS_GET}
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+    const pubnub_access_data_sync_projection_t valid = {
+        PUBNUB_ACCESS_DATA_SYNC_MEMBERSHIPS, "u:c", "viewer", 1};
+    pubnub_access_data_sync_projection_t bad[] = {
+        {PUBNUB_ACCESS_DATA_SYNC_UNKNOWN,       "e1", "admin", 0},
+        {(pubnub_access_data_sync_resource_t)6, "e1", "admin", 0},
+        {PUBNUB_ACCESS_DATA_SYNC_ENTITIES,      NULL, "admin", 0},
+        {PUBNUB_ACCESS_DATA_SYNC_ENTITIES,      "",   "admin", 0},
+        {PUBNUB_ACCESS_DATA_SYNC_ENTITIES,      "e1", NULL,    0},
+        {PUBNUB_ACCESS_DATA_SYNC_ENTITIES,      "e1", "",      0},
+    };
+    size_t i;
+
+    opts.ttl                        = 60;
+    opts.data_sync_projections      = &valid;
+    opts.data_sync_projection_count = 1;
+
+    /* Projections only refine permissions; alone they grant nothing. */
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+
+    opts.data_sync_entities     = entity;
+    opts.data_sync_entity_count = 1;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+
+    opts.data_sync_projections = NULL;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        opts.data_sync_projections = &bad[i];
+        assert_int_equal(pn_access_grant_validate(&opts),
+                         PUBNUB_ERR_INVALID_ARGUMENT);
+    }
+}
+
+static void test_grant_validate_category_bits(void** state)
+{
+    (void)state;
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.ttl = 60;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+    opts.channels_category_permissions = PUBNUB_ACCESS_GET;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+    opts.uuids_category_permissions = PUBNUB_ACCESS_GET | PUBNUB_ACCESS_READ;
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_ERR_INVALID_ARGUMENT);
+}
+
+/* ------------------------------------------------------------------ */
+/* Tests: Data Sync grant bodies (fixtures from the Go SDK, without   */
+/* its always-present empty "users"/"spaces"/"meta" members)          */
+/* ------------------------------------------------------------------ */
+
+static void test_grant_build_body_data_sync_mixed(void** state)
+{
+    (void)state;
+    const pubnub_access_resource_permission_t channels[] = {
+        {"channel-X",
+         PUBNUB_ACCESS_READ | PUBNUB_ACCESS_GET | PUBNUB_ACCESS_UPDATE
+             | PUBNUB_ACCESS_JOIN},
+    };
+    const pubnub_access_resource_permission_t entities[] = {
+        {"order-456", PUBNUB_ACCESS_GET | PUBNUB_ACCESS_UPDATE},
+    };
+    const pubnub_access_resource_permission_t relationships[] = {
+        {"user.A:channel.X", PUBNUB_ACCESS_GET},
+    };
+    const pubnub_access_resource_permission_t memberships[] = {
+        {"user-123:channel-X", PUBNUB_ACCESS_GET},
+    };
+    const pubnub_access_resource_permission_t entity_patterns[] = {
+        {"order-*", PUBNUB_ACCESS_GET},
+    };
+    const pubnub_access_data_sync_projection_t projections[] = {
+        {PUBNUB_ACCESS_DATA_SYNC_ENTITIES,      "user.A",           "admin", 0},
+        {PUBNUB_ACCESS_DATA_SYNC_RELATIONSHIPS, "user.A:channel.X", "admin", 0},
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.ttl                            = 1440;
+    opts.authorized_uuid                = "user-123";
+    opts.channels                       = channels;
+    opts.channel_count                  = 1;
+    opts.data_sync_entities             = entities;
+    opts.data_sync_entity_count         = 1;
+    opts.data_sync_relationships        = relationships;
+    opts.data_sync_relationship_count   = 1;
+    opts.data_sync_memberships          = memberships;
+    opts.data_sync_membership_count     = 1;
+    opts.data_sync_entity_patterns      = entity_patterns;
+    opts.data_sync_entity_pattern_count = 1;
+    opts.data_sync_projections          = projections;
+    opts.data_sync_projection_count     = 2;
+    opts.meta                           = "{\"app_version\":\"2.0\"}";
+
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+    expect_body(
+        &opts,
+        "{\"ttl\":1440,\"permissions\":{\"resources\":{\"channels\":{\"channel-"
+        "X\":"
+        "225},\"groups\":{},\"uuids\":{},\"datasync:entities\":{\"order-456\":"
+        "96},"
+        "\"datasync:relationships\":{\"user.A:channel.X\":32},"
+        "\"datasync:memberships\":{\"user-123:channel-X\":32}},\"patterns\":{"
+        "\"channels\":{},\"groups\":{},\"uuids\":{},\"datasync:entities\":{"
+        "\"order-*\":32}},\"meta\":{\"app_version\":\"2.0\",\"pn-projections\":"
+        "{"
+        "\"res\":{\"datasync:entities:user.A\":\"admin\","
+        "\"datasync:relationships:user.A:channel.X\":\"admin\"}}},"
+        "\"uuid\":\"user-123\"}}");
+}
+
+static void test_grant_build_body_users_are_not_uuids(void** state)
+{
+    (void)state;
+    const pubnub_access_resource_permission_t users[] = {
+        {"goe2e-usr-1", PUBNUB_ACCESS_DATA_SYNC_MASK},
+    };
+    const pubnub_access_resource_permission_t user_patterns[] = {
+        {"goe2e-.*", PUBNUB_ACCESS_DATA_SYNC_MASK},
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.ttl                = 100;
+    opts.users              = users;
+    opts.user_count         = 1;
+    opts.user_patterns      = user_patterns;
+    opts.user_pattern_count = 1;
+
+    assert_int_equal(pn_access_grant_validate(&opts), PUBNUB_OK);
+    expect_body(&opts,
+                "{\"ttl\":100,\"permissions\":{\"resources\":{\"channels\":{},"
+                "\"groups\":{},\"uuids\":{},\"users\":{\"goe2e-usr-1\":120}},"
+                "\"patterns\":{\"channels\":{},\"groups\":{},\"uuids\":{},"
+                "\"users\":{\"goe2e-.*\":120}}}}");
+}
+
+static void test_grant_build_body_uuids_with_memberships(void** state)
+{
+    (void)state;
+    const pubnub_access_resource_permission_t uuids[] = {
+        {"user", PUBNUB_ACCESS_GET | PUBNUB_ACCESS_CREATE},
+    };
+    const pubnub_access_resource_permission_t memberships[] = {
+        {"user:channel-X", PUBNUB_ACCESS_GET | PUBNUB_ACCESS_UPDATE},
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.ttl                        = 100;
+    opts.uuids                      = uuids;
+    opts.uuid_count                 = 1;
+    opts.data_sync_memberships      = memberships;
+    opts.data_sync_membership_count = 1;
+
+    expect_body(
+        &opts,
+        "{\"ttl\":100,\"permissions\":{\"resources\":{\"channels\":{},"
+        "\"groups\":{},\"uuids\":{\"user\":48},\"datasync:memberships\":{"
+        "\"user:channel-X\":96}}}}");
+}
+
+static void test_grant_build_body_empty_data_sync_is_byte_identical(void** state)
+{
+    (void)state;
+    const pubnub_access_resource_permission_t ch[] = {
+        {"ch1", 3}
+    };
+    const pubnub_access_resource_permission_t none[] = {
+        {"unused", PUBNUB_ACCESS_GET}
+    };
+    const pubnub_access_data_sync_projection_t proj = {
+        PUBNUB_ACCESS_DATA_SYNC_ENTITIES, "e", "p", 0};
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+    size_t                    i;
+
+    opts.ttl                   = 60;
+    opts.channels              = ch;
+    opts.channel_count         = 1;
+    opts.data_sync_projections = &proj;
+    for (i = 0; i < MASKED_SCOPE_COUNT; ++i) {
+        set_masked_scope(&opts, i, none, 0);
+    }
+
+    /* Zero-count Data Sync fields must not change a legacy grant body. */
+    expect_body(&opts,
+                "{\"ttl\":60,\"permissions\":{\"resources\":{\"channels\":{"
+                "\"ch1\":3},\"groups\":{},\"uuids\":{}}}}");
+}
+
+static void test_grant_build_body_user_and_channel_projections(void** state)
+{
+    (void)state;
+    const pubnub_access_resource_permission_t users[] = {
+        {"user.A", PUBNUB_ACCESS_GET},
+    };
+    const pubnub_access_data_sync_projection_t projections[] = {
+        {.resource   = PUBNUB_ACCESS_DATA_SYNC_USERS,
+         .id         = "user.A",
+         .projection = "admin",
+         .is_pattern = 0},
+        {.resource   = PUBNUB_ACCESS_DATA_SYNC_CHANNELS,
+         .id         = "channel-X",
+         .projection = "moderator",
+         .is_pattern = 0},
+        {.resource   = PUBNUB_ACCESS_DATA_SYNC_USERS,
+         .id         = "user.*",
+         .projection = PUBNUB_ACCESS_DATA_SYNC_DEFAULT_PROJECTION,
+         .is_pattern = 1},
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.ttl                        = 60;
+    opts.users                      = users;
+    opts.user_count                 = 1;
+    opts.data_sync_projections      = projections;
+    opts.data_sync_projection_count = 3;
+
+    expect_body_meta(
+        &opts,
+        "{\"pn-projections\":{\"pat\":{\"datasync:users:user.*\":"
+        "\"__default__\"},\"res\":{\"datasync:channels:channel-X\":"
+        "\"moderator\",\"datasync:users:user.A\":\"admin\"}}}");
+}
+
+static void test_grant_build_body_projection_wins_on_collision(void** state)
+{
+    (void)state;
+    const pubnub_access_resource_permission_t entities[] = {
+        {"user.A", PUBNUB_ACCESS_GET},
+    };
+    const pubnub_access_data_sync_projection_t projection = {
+        PUBNUB_ACCESS_DATA_SYNC_ENTITIES, "user.A", "admin", 0};
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.ttl                        = 60;
+    opts.data_sync_entities         = entities;
+    opts.data_sync_entity_count     = 1;
+    opts.data_sync_projections      = &projection;
+    opts.data_sync_projection_count = 1;
+    opts.meta = "{\"pn-projections\":{\"res\":{\"datasync:entities:user.A\":"
+                "\"stale\",\"datasync:entities:other\":\"keep\"}}}";
+
+    expect_body_meta(
+        &opts,
+        "{\"pn-projections\":{\"res\":{\"datasync:entities:user.A\":"
+        "\"admin\",\"datasync:entities:other\":\"keep\"}}}");
+}
+
+static void test_grant_build_body_projection_merge_preserves_caller_meta(void** state)
+{
+    (void)state;
+    static const char caller_meta[] =
+        "{\"app\":{\"v\":[1,2.5,true,null,\"x\"]},\"pn-projections\":{\"ver\":"
+        "2,"
+        "\"pat\":{\"datasync:users:u.*\":\"keep\"},\"res\":\"junk\"},\"z\":-1}";
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    const pubnub_access_resource_permission_t entities[] = {
+        {"e1", PUBNUB_ACCESS_GET},
+    };
+    const pubnub_access_data_sync_projection_t projection = {
+        PUBNUB_ACCESS_DATA_SYNC_ENTITIES, "e1", "admin", 0};
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+    char                      meta_copy[sizeof(caller_meta)];
+    uint8_t                   buf[2048];
+    size_t                    out_len = 0;
+
+    memcpy(meta_copy, caller_meta, sizeof(caller_meta));
+    opts.ttl                        = 60;
+    opts.data_sync_entities         = entities;
+    opts.data_sync_entity_count     = 1;
+    opts.data_sync_projections      = &projection;
+    opts.data_sync_projection_count = 1;
+    opts.meta                       = meta_copy;
+
+    /* Unrelated members (and their nested values) survive, the caller's
+     * other projection entries survive, a non-object "res" is replaced. */
+    expect_body_meta(&opts,
+                     "{\"app\":{\"v\":[1,2.5,true,null,\"x\"]},\"z\":-1,"
+                     "\"pn-projections\":{\"ver\":2,\"pat\":{"
+                     "\"datasync:users:u.*\":\"keep\"},\"res\":{"
+                     "\"datasync:entities:e1\":\"admin\"}}}");
+
+    /* Caller members keep their order; "pn-projections" moves last. */
+    assert_int_equal(pn_access_grant_build_body(
+                         serial, &opts, buf, sizeof(buf) - 1U, &out_len),
+                     PUBNUB_OK);
+    buf[out_len] = '\0';
+    assert_non_null(
+        strstr((const char*)buf, "\"z\":-1,\"pn-projections\":{\"ver\":2,"));
+
+    assert_memory_equal(meta_copy, caller_meta, sizeof(caller_meta));
+}
+
+static void test_grant_build_body_projection_replaces_non_object_container(void** state)
+{
+    (void)state;
+    const pubnub_access_resource_permission_t users[] = {
+        {"u", PUBNUB_ACCESS_GET}
+    };
+    const pubnub_access_data_sync_projection_t projection = {
+        PUBNUB_ACCESS_DATA_SYNC_USERS,
+        "user.*",
+        PUBNUB_ACCESS_DATA_SYNC_DEFAULT_PROJECTION,
+        1};
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    opts.ttl                        = 60;
+    opts.users                      = users;
+    opts.user_count                 = 1;
+    opts.data_sync_projections      = &projection;
+    opts.data_sync_projection_count = 1;
+    opts.meta                       = "{\"pn-projections\":\"junk\",\"a\":1}";
+
+    expect_body_meta(&opts,
+                     "{\"a\":1,\"pn-projections\":{\"pat\":{"
+                     "\"datasync:users:user.*\":\"__default__\"}}}");
+}
+
+static void test_grant_build_body_projection_meta_errors(void** state)
+{
+    (void)state;
+    static const char* const not_objects[]  = {"[1]", "\"s\"", "7", "null"};
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    const pubnub_access_resource_permission_t entities[] = {
+        {"e1", PUBNUB_ACCESS_GET},
+    };
+    const pubnub_access_data_sync_projection_t projection = {
+        PUBNUB_ACCESS_DATA_SYNC_ENTITIES, "e1", "admin", 0};
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+    uint8_t                   buf[512];
+    size_t                    out_len = 0;
+    size_t                    i;
+
+    opts.ttl                        = 60;
+    opts.data_sync_entities         = entities;
+    opts.data_sync_entity_count     = 1;
+    opts.data_sync_projections      = &projection;
+    opts.data_sync_projection_count = 1;
+
+    for (i = 0; i < sizeof(not_objects) / sizeof(not_objects[0]); ++i) {
+        opts.meta = not_objects[i];
+        assert_int_equal(
+            pn_access_grant_build_body(serial, &opts, buf, sizeof(buf), &out_len),
+            PUBNUB_ERR_INVALID_ARGUMENT);
+    }
+    opts.meta = "{\"unterminated\":";
+    assert_int_equal(
+        pn_access_grant_build_body(serial, &opts, buf, sizeof(buf), &out_len),
+        PUBNUB_ERR_SERIALIZATION);
+}
+
+static void test_grant_build_body_projection_buffer_boundary(void** state)
+{
+    (void)state;
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    const pubnub_access_resource_permission_t entities[] = {
+        {"e1", PUBNUB_ACCESS_GET},
+    };
+    const pubnub_access_data_sync_projection_t projections[] = {
+        {.resource   = PUBNUB_ACCESS_DATA_SYNC_RELATIONSHIPS,
+         .id         = "a-rather-long-relationship-identifier",
+         .projection = "admin",
+         .is_pattern = 0},
+        {.resource   = PUBNUB_ACCESS_DATA_SYNC_ENTITIES,
+         .id         = "e*",
+         .projection = "viewer",
+         .is_pattern = 1},
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+    uint8_t                   storage[768];
+    uint8_t                   reference[768];
+    size_t                    full_len = 0;
+    size_t                    min_cap  = 0;
+    size_t                    cap;
+    size_t                    i;
+
+    opts.ttl                        = 60;
+    opts.data_sync_entities         = entities;
+    opts.data_sync_entity_count     = 1;
+    opts.data_sync_projections      = projections;
+    opts.data_sync_projection_count = 2;
+    opts.meta =
+        "{\"nested\":{\"list\":[\"one\",\"two\",\"three\"]},\"pn-projections\":"
+        "{\"res\":{\"datasync:entities:x\":\"y\"}}}";
+
+    assert_int_equal(pn_access_grant_build_body(
+                         serial, &opts, reference, sizeof(reference), &full_len),
+                     PUBNUB_OK);
+    assert_true(full_len < sizeof(reference) - 8U);
+
+    /* The buffer doubles as merge scratch: every capacity must either
+     * succeed with identical output or report BUFFER_TOO_SMALL. */
+    for (cap = 1; cap <= full_len + 64U; ++cap) {
+        size_t       out_len = 0;
+        pubnub_res_t rc;
+
+        memset(storage, 0xA5, sizeof(storage));
+        rc = pn_access_grant_build_body(serial, &opts, storage, cap, &out_len);
+
+        for (i = cap; i < sizeof(storage); ++i) {
+            assert_int_equal(storage[i], 0xA5);
+        }
+        if (PUBNUB_OK == rc) {
+            if (0 == min_cap) {
+                min_cap = cap;
+            }
+            assert_int_equal(out_len, full_len);
+            assert_memory_equal(storage, reference, full_len);
+        } else {
+            assert_int_equal(rc, PUBNUB_ERR_BUFFER_TOO_SMALL);
+            assert_int_equal(0, min_cap);
+        }
+    }
+    assert_true(min_cap >= full_len);
+    assert_true(min_cap <= full_len + 64U);
+}
+
+static void test_grant_build_body_data_sync_oom_every_index(void** state)
+{
+    (void)state;
+    oom_proxy_t                               proxy;
+    const pubnub_access_resource_permission_t channels[] = {
+        {"ch", 1}
+    };
+    const pubnub_access_resource_permission_t users[] = {
+        {"u", 32}
+    };
+    const pubnub_access_resource_permission_t entity_pat[] = {
+        {"e*", 32}
+    };
+    const pubnub_access_data_sync_projection_t projections[] = {
+        {PUBNUB_ACCESS_DATA_SYNC_USERS,    "u",  "admin",  0},
+        {PUBNUB_ACCESS_DATA_SYNC_ENTITIES, "e*", "viewer", 1},
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+
+    oom_proxy_init(&proxy);
+    opts.ttl                            = 60;
+    opts.channels                       = channels;
+    opts.channel_count                  = 1;
+    opts.users                          = users;
+    opts.user_count                     = 1;
+    opts.data_sync_entity_patterns      = entity_pat;
+    opts.data_sync_entity_pattern_count = 1;
+    opts.data_sync_projections          = projections;
+    opts.data_sync_projection_count     = 2;
+    opts.authorized_uuid                = "owner";
+    opts.meta = "{\"a\":[1,{\"b\":2}],\"pn-projections\":{\"res\":{\"k\":\"v\"}"
+                ",\"x\":1}}";
+
+    run_oom_sweep(&proxy, &opts);
+}
+
+static void test_grant_build_body_data_sync_failure_code_propagates(void** state)
+{
+    (void)state;
+    static const char* const keys[] = {
+        "users", "datasync:entities", "pn-projections", "res", "pat", "a"};
+    oom_proxy_t                               proxy;
+    const pubnub_access_resource_permission_t users[] = {
+        {"u", 32}
+    };
+    const pubnub_access_resource_permission_t entities[] = {
+        {"e", 32}
+    };
+    const pubnub_access_data_sync_projection_t projections[] = {
+        {PUBNUB_ACCESS_DATA_SYNC_USERS, "u",  "admin",  0},
+        {PUBNUB_ACCESS_DATA_SYNC_USERS, "u*", "viewer", 1},
+    };
+    pubnub_grant_token_opts_t opts = PUBNUB_GRANT_TOKEN_OPTS_INIT;
+    uint8_t                   buf[1024];
+    size_t                    i;
+
+    oom_proxy_init(&proxy);
+    opts.ttl                        = 60;
+    opts.users                      = users;
+    opts.user_count                 = 1;
+    opts.data_sync_entities         = entities;
+    opts.data_sync_entity_count     = 1;
+    opts.data_sync_projections      = projections;
+    opts.data_sync_projection_count = 2;
+    opts.meta                       = "{\"a\":1}";
+
+    for (i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        size_t       out_len = 0;
+        pubnub_res_t rc;
+
+        oom_proxy_rearm(&proxy, OOM_PROXY_NEVER);
+        proxy.fail_key  = keys[i];
+        proxy.set_error = PUBNUB_ERR_SERIALIZATION;
+
+        rc = pn_access_grant_build_body(
+            &proxy.base, &opts, buf, sizeof(buf), &out_len);
+
+        assert_int_equal(proxy.injected, 1);
+        assert_int_equal(rc, PUBNUB_ERR_SERIALIZATION);
+        assert_int_equal(proxy.bad_ownership, 0);
+        assert_int_equal(proxy.live_count, 0);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Tests: revoke path builder                                          */
 /* ------------------------------------------------------------------ */
 
@@ -1275,6 +2118,28 @@ int main(void)
         cmocka_unit_test(test_grant_build_body_category_only_oom_every_index),
         cmocka_unit_test(test_grant_build_body_combined_oom_every_index),
         cmocka_unit_test(test_grant_build_body_category_set_failure_code_propagates),
+        /* Grant validation */
+        cmocka_unit_test(test_grant_validate_ttl_and_null),
+        cmocka_unit_test(test_grant_validate_each_data_sync_scope_alone),
+        cmocka_unit_test(test_grant_validate_rejects_bits_outside_data_sync_mask),
+        cmocka_unit_test(test_grant_validate_legacy_scopes_keep_any_bits),
+        cmocka_unit_test(test_grant_validate_rejects_null_arrays_and_names),
+        cmocka_unit_test(test_grant_validate_projections),
+        cmocka_unit_test(test_grant_validate_category_bits),
+        /* Data Sync grant bodies */
+        cmocka_unit_test(test_grant_build_body_data_sync_mixed),
+        cmocka_unit_test(test_grant_build_body_users_are_not_uuids),
+        cmocka_unit_test(test_grant_build_body_uuids_with_memberships),
+        cmocka_unit_test(test_grant_build_body_empty_data_sync_is_byte_identical),
+        cmocka_unit_test(test_grant_build_body_user_and_channel_projections),
+        cmocka_unit_test(test_grant_build_body_projection_wins_on_collision),
+        cmocka_unit_test(test_grant_build_body_projection_merge_preserves_caller_meta),
+        cmocka_unit_test(
+            test_grant_build_body_projection_replaces_non_object_container),
+        cmocka_unit_test(test_grant_build_body_projection_meta_errors),
+        cmocka_unit_test(test_grant_build_body_projection_buffer_boundary),
+        cmocka_unit_test(test_grant_build_body_data_sync_oom_every_index),
+        cmocka_unit_test(test_grant_build_body_data_sync_failure_code_propagates),
         /* Revoke path builder */
         cmocka_unit_test(test_revoke_build_path_success),
         cmocka_unit_test(test_revoke_build_path_encodes_special_chars),

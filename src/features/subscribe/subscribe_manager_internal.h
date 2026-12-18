@@ -184,6 +184,8 @@ typedef struct pn_subscribe_listener {
     pubnub_subscribe_app_context_cb_t on_app_context;
     /** File event callback (may be NULL). */
     pubnub_subscribe_file_cb_t on_file;
+    /** Data Sync event callback (may be NULL). */
+    pubnub_subscribe_data_sync_cb_t on_data_sync;
     /** Opaque user data forwarded to all callbacks. */
     void* user_data;
     /** Bound handle slot into tracked_subs[], or UINT16_MAX when not bound
@@ -738,7 +740,8 @@ void pn_subscribe_emit_status(pn_subscribe_manager_t*         mgr,
  * @brief Emit a message to the matching typed listener callback.
  *
  * Invokes the callback matching the message type (on_message,
- * on_signal, on_presence, on_message_action, on_app_context, on_file).
+ * on_signal, on_presence, on_message_action, on_app_context, on_file,
+ * on_data_sync).
  *
  * @param mgr   Manager (non-NULL).
  * @param event Event (borrowed, valid for call duration).

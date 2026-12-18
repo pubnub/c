@@ -3,6 +3,7 @@
 
 #include "data_sync_internal.h"
 
+#include "core/clear_value_internal.h"
 #include "core/protocol_common/pn_buf_serialize.h"
 
 #include <string.h>
@@ -11,11 +12,17 @@
 static const char* const s_patch_op_names[] =
     {NULL, "add", "remove", "replace", "move", "copy", "test"};
 
-/** Return non-zero when the operation type always carries "value". */
+/** Return non-zero when the operation type carries "value". */
 static int patch_op_has_value(const pubnub_data_sync_patch_op_type_t op)
 {
     return PUBNUB_DATA_SYNC_PATCH_ADD == op || PUBNUB_DATA_SYNC_PATCH_REPLACE == op
         || PUBNUB_DATA_SYNC_PATCH_TEST == op;
+}
+
+/** Return non-zero when the operation type carries "from". */
+static int patch_op_has_from(const pubnub_data_sync_patch_op_type_t op)
+{
+    return PUBNUB_DATA_SYNC_PATCH_MOVE == op || PUBNUB_DATA_SYNC_PATCH_COPY == op;
 }
 
 /** Attach @p child under @p key; destroys @p child when attaching fails. */
@@ -178,9 +185,13 @@ pubnub_res_t pn_data_sync_build_patch(pubnub_serialization_provider_t*   serial,
     pubnub_res_t rc   = PUBNUB_OK;
     size_t       i;
 
-    if (NULL == serial || NULL == ops || NULL == body_buf
-        || NULL == body_buf->data || 0 == body_buf->cap) {
+    if (NULL == serial || NULL == body_buf || NULL == body_buf->data
+        || 0 == body_buf->cap) {
         rc = PUBNUB_ERR_INVALID_ARGUMENT;
+        goto cleanup;
+    }
+    rc = pn_data_sync_check_patch(ops, count);
+    if (PUBNUB_OK != rc) {
         goto cleanup;
     }
     if (NULL == serial->value_create_array || NULL == serial->value_create_object
@@ -201,11 +212,6 @@ pubnub_res_t pn_data_sync_build_patch(pubnub_serialization_provider_t*   serial,
     for (i = 0; i < count; ++i) {
         const pubnub_data_sync_patch_op_t* op = &ops[i];
 
-        if (op->op < PUBNUB_DATA_SYNC_PATCH_ADD
-            || op->op > PUBNUB_DATA_SYNC_PATCH_TEST || NULL == op->path) {
-            rc = PUBNUB_ERR_INVALID_ARGUMENT;
-            goto cleanup;
-        }
         obj = serial->value_create_object(serial);
         if (NULL == obj) {
             rc = PUBNUB_ERR_OUT_OF_MEMORY;
@@ -224,9 +230,9 @@ pubnub_res_t pn_data_sync_build_patch(pubnub_serialization_provider_t*   serial,
         next  = i + 1;
         if (patch_op_has_value(op->op)) {
             if (NULL == value) {
-                value = (NULL != op->value)
-                          ? create_raw(serial, op->value, op->value_len)
-                          : serial->value_create_null(serial);
+                value = PN_IS_CLEAR_VALUE(op->value)
+                          ? serial->value_create_null(serial)
+                          : create_raw(serial, op->value, op->value_len);
                 if (NULL == value) {
                     rc = PUBNUB_ERR_OUT_OF_MEMORY;
                     goto cleanup;
@@ -241,7 +247,7 @@ pubnub_res_t pn_data_sync_build_patch(pubnub_serialization_provider_t*   serial,
         }
         value = NULL;
 
-        if (pn_data_sync_is_set(op->from)) {
+        if (patch_op_has_from(op->op)) {
             rc = set_string(serial, obj, "from", 4, op->from);
             if (PUBNUB_OK != rc) {
                 goto cleanup;

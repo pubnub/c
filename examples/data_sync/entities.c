@@ -180,12 +180,8 @@ int main(void)
         /* The operations apply atomically, in order. if_match makes the
          * whole patch conditional on the ETag read above. */
         const pubnub_data_sync_patch_op_t ops[] = {
-            {.op    = PUBNUB_DATA_SYNC_PATCH_REPLACE,
-             .path  = "/payload/stock",
-             .value = "8"         },
-            {.op    = PUBNUB_DATA_SYNC_PATCH_ADD,
-             .path  = "/payload/tags",
-             .value = "[\"sale\"]"},
+            PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/stock", "8"),
+            PUBNUB_DATA_SYNC_PATCH_ADD_INIT("/payload/tags", "[\"sale\"]"),
         };
         pubnub_data_sync_update_entity_opts_t opts =
             PUBNUB_DATA_SYNC_UPDATE_ENTITY_OPTS_INIT;

@@ -237,7 +237,7 @@ static int decode_event_type(pubnub_serialization_provider_t* serial,
                    "non-numeric");
         return 0;
     }
-    if (int_val < PUBNUB_SUBSCRIBE_MESSAGE || int_val > PUBNUB_SUBSCRIBE_FILE) {
+    if (int_val < PUBNUB_SUBSCRIBE_MESSAGE || int_val > PUBNUB_SUBSCRIBE_DATA_SYNC) {
         PUBNUB_LOG(log,
                    PUBNUB_LOG_LEVEL_DEBUG,
                    "Unknown event type (%d) has been received",
@@ -253,13 +253,14 @@ static int decode_event_type(pubnub_serialization_provider_t* serial,
  *
  * A missing/non-string/empty "c" channel cannot be routed, so the element
  * is rejected and the caller drops the whole batch. A present "e" that is
- * non-numeric or outside the known event types skips just this element.
+ * non-numeric or outside the known event types skips just this element,
+ * as does a Data Sync element whose payload does not decode.
  * A known "e" decides the type; without "e" a -pnpres channel suffix
  * selects presence, otherwise the type stays message.
  *
  * @param serial Serialization provider.
- * @param log    Logger provider used for the unknown-type debug line; may
- *               be NULL.
+ * @param log    Logger provider for the unknown-type and Data Sync lines;
+ *               may be NULL.
  * @param elem   JSON object for one message.
  * @param event  Output event; may be partially written on SKIP, so the
  *               caller must re-zero it before reuse.
@@ -354,6 +355,16 @@ static pn_parse_msg_result_t parse_single_message(pubnub_serialization_provider_
 
     /* "d" — payload node. Stored unconditionally for accessor use. */
     event->payload = serial->object_get(elem, "d", 1);
+
+    /* Only Data Sync events that decode reach listeners, so the accessor
+     * cannot fail inside on_data_sync. */
+    if (PUBNUB_SUBSCRIBE_DATA_SYNC == event->type) {
+        pubnub_subscribe_data_sync_event_t decoded;
+        if (PN_DATA_SYNC_EVENT_DECODED
+            != pn_subscribe_data_sync_decode(serial, log, event->payload, &decoded)) {
+            return PN_PARSE_MSG_SKIP;
+        }
+    }
 
     /* "u" — user metadata node. */
     event->user_metadata = serial->object_get(elem, "u", 1);

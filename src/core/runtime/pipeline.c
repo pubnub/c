@@ -225,6 +225,10 @@ pubnub_res_t pn_pipeline_prepare_pubnub_middlewares(pn_pipeline_t* pipeline,
      * the next outer layer. Starts at the raw transport. */
     pubnub_transport_provider_t* inner = opts->transport;
 
+    /* Signature layer, if any; the auth layer withholds the token from
+     * requests it signs. */
+    const pubnub_transport_provider_t* signer = NULL;
+
     /* Layer 0 (conditional): compression (innermost, wraps transport).
      * Per-request gating via request->compress_body; features that
      * do not set it get transparent passthrough. */
@@ -254,6 +258,7 @@ pubnub_res_t pn_pipeline_prepare_pubnub_middlewares(pn_pipeline_t* pipeline,
         }
         destroys[count] = pn_middleware_signature_destroy;
         inner           = layers[count];
+        signer          = layers[count];
         count++;
     }
 
@@ -300,6 +305,7 @@ pubnub_res_t pn_pipeline_prepare_pubnub_middlewares(pn_pipeline_t* pipeline,
         return PUBNUB_ERR_OUT_OF_MEMORY;
     }
     destroys[count] = pn_middleware_auth_destroy;
+    pn_middleware_auth_set_signer(layers[count], signer);
     count++;
 
     pubnub_res_t rc = pn_pipeline_init(pipeline,

@@ -107,6 +107,47 @@ static void path_item_percent_encodes_the_id(void** state)
     assert_view(req.path_segments[5], "a%20b%2Fc%3Fd");
 }
 
+static void every_family_has_its_collection_and_content_type(void** state)
+{
+    (void)state;
+
+    static const struct {
+        pn_data_sync_family_t family;
+        const char*           collection;
+        const char*           content_type;
+    } k_expected[] = {
+        {PN_DATA_SYNC_FAMILY_ENTITY,
+         "entities",      "application/vnd.pubnub.objects.entity+json;version=1"      },
+        {PN_DATA_SYNC_FAMILY_RELATIONSHIP,
+         "relationships", "application/vnd.pubnub.objects.relationship+json;version=1"},
+        {PN_DATA_SYNC_FAMILY_USER,
+         "users",         "application/vnd.pubnub.objects.user+json;version=1"        },
+        {PN_DATA_SYNC_FAMILY_CHANNEL,
+         "channels",      "application/vnd.pubnub.objects.channel+json;version=1"     },
+        {PN_DATA_SYNC_FAMILY_MEMBERSHIP,
+         "memberships",   "application/vnd.pubnub.objects.membership+json;version=1"  },
+    };
+
+    size_t i;
+
+    assert_int_equal(PN_DATA_SYNC_FAMILY_COUNT, PN_DS_COUNT(k_expected));
+    for (i = 0; i < PN_DS_COUNT(k_expected); ++i) {
+        const pn_data_sync_resource_t* res =
+            &pn_data_sync_resources[k_expected[i].family];
+        pubnub_http_request_t req = make_request();
+
+        assert_string_equal(k_expected[i].collection, res->collection);
+        assert_int_equal(strlen(k_expected[i].collection), res->collection_len);
+        assert_string_equal(k_expected[i].content_type, res->content_type);
+        assert_int_equal(
+            PUBNUB_OK,
+            pn_data_sync_build_path(&req, "sub-c", k_expected[i].family, "id-1"));
+        assert_int_equal(6, req.path_segment_count);
+        assert_view(req.path_segments[4], k_expected[i].collection);
+        assert_view(req.path_segments[5], "id-1");
+    }
+}
+
 static void path_rejects_invalid_arguments(void** state)
 {
     (void)state;
@@ -345,7 +386,7 @@ static void document_reports_too_small_buffer(void** state)
             pn_serialization_default(), NULL, fields, 1, NULL, 0, NULL, &buf));
 }
 
-static void patch_emits_value_only_for_add_replace_test(void** state)
+static void patch_emits_rfc_members_per_operation(void** state)
 {
     (void)state;
     body_buf_t                        b;
@@ -355,16 +396,17 @@ static void patch_emits_value_only_for_add_replace_test(void** state)
          .value_tree = parse_json("{\"k\":\"v\"}")},
         {.op         = PUBNUB_DATA_SYNC_PATCH_REMOVE,
          .path       = "/payload/b",
+         .from       = "/ignored",
          .value_tree = parse_json("{\"unused\":1}")},
-        {.op = PUBNUB_DATA_SYNC_PATCH_REPLACE, .path = "/payload/c"},
-        {.op = PUBNUB_DATA_SYNC_PATCH_TEST, .path = "/payload/d", .value = "false"},
-        {.op = PUBNUB_DATA_SYNC_PATCH_REPLACE, .path = "/payload/e", .value = "0"},
-        {.op = PUBNUB_DATA_SYNC_PATCH_MOVE, .path = "/payload/f", .from = "/payload/g"},
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/c", PUBNUB_CLEAR_VALUE),
+        PUBNUB_DATA_SYNC_PATCH_TEST_INIT("/payload/d", "false"),
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/e", "0"),
+        PUBNUB_DATA_SYNC_PATCH_MOVE_INIT("/payload/g", "/payload/f"),
         {.op    = PUBNUB_DATA_SYNC_PATCH_COPY,
          .path  = "/payload/h",
          .from  = "/payload/i",
          .value = "\"ignored\""},
-        {.op = PUBNUB_DATA_SYNC_PATCH_ADD, .path = "", .value = "{}", .from = "/x"},
+        {.op = PUBNUB_DATA_SYNC_PATCH_ADD, .path = "", .value = "{}", .from = "/ignored"},
     };
 
     body_init(&b);
@@ -380,8 +422,334 @@ static void patch_emits_value_only_for_add_replace_test(void** state)
         "{\"op\":\"replace\",\"path\":\"/payload/e\",\"value\":0},"
         "{\"op\":\"move\",\"path\":\"/payload/f\",\"from\":\"/payload/g\"},"
         "{\"op\":\"copy\",\"path\":\"/payload/h\",\"from\":\"/payload/i\"},"
-        "{\"op\":\"add\",\"path\":\"\",\"value\":{},\"from\":\"/x\"}]",
+        "{\"op\":\"add\",\"path\":\"\",\"value\":{}}]",
         body_str(&b));
+}
+
+static void patch_escapes_special_characters(void** state)
+{
+    (void)state;
+    body_buf_t                        b;
+    const pubnub_data_sync_patch_op_t ops[] = {
+        PUBNUB_DATA_SYNC_PATCH_ADD_INIT("/payload/q\"b\\s/n\nt\tc\x01", "1"),
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/\xc3\xa9t\xc3\xa9",
+                                            "\"\xe2\x82\xac\""),
+        PUBNUB_DATA_SYNC_PATCH_COPY_INIT("/payload/a~1b", "/payload/c~0d"),
+        PUBNUB_DATA_SYNC_PATCH_TEST_INIT("/payload/s",
+                                         "\"line\\n \\\"q\\\" \\u0041\""),
+    };
+
+    body_init(&b);
+    assert_int_equal(
+        PUBNUB_OK,
+        pn_data_sync_build_patch(
+            pn_serialization_default(), NULL, ops, PN_DS_COUNT(ops), &b.buf));
+    /* Paths are JSON-escaped (UTF-8 passes through); raw values and the
+     * ~0 / ~1 pointer escapes are sent verbatim. */
+    assert_string_equal(
+        "[{\"op\":\"add\",\"path\":\"/payload/q\\\"b\\\\s/n\\nt\\tc\\u0001\","
+        "\"value\":1},"
+        "{\"op\":\"replace\",\"path\":\"/payload/\xc3\xa9t\xc3\xa9\","
+        "\"value\":\"\xe2\x82\xac\"},"
+        "{\"op\":\"copy\",\"path\":\"/payload/c~0d\",\"from\":\"/payload/"
+        "a~1b\"},"
+        "{\"op\":\"test\",\"path\":\"/payload/s\","
+        "\"value\":\"line\\n \\\"q\\\" \\u0041\"}]",
+        body_str(&b));
+}
+
+static void patch_nested_paths_and_every_value_kind(void** state)
+{
+    (void)state;
+    body_buf_t                        b;
+    const pubnub_data_sync_patch_op_t ops[] = {
+        PUBNUB_DATA_SYNC_PATCH_ADD_INIT("/payload/a/b/0", "\"s\""),
+        PUBNUB_DATA_SYNC_PATCH_ADD_INIT("/payload/tags/-", "-1.5e3"),
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/f/on", "true"),
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/f/off", "false"),
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/raw", "null"),
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/clear", PUBNUB_CLEAR_VALUE),
+        PUBNUB_DATA_SYNC_PATCH_ADD_INIT("/payload/obj", "{\"k\":[1,{\"x\":null}]}"),
+        PUBNUB_DATA_SYNC_PATCH_ADD_INIT("/payload/arr", "[]"),
+        PUBNUB_DATA_SYNC_PATCH_ADD_INIT("/payload/sp", "{ \"a\" : 1 }"),
+        {.op         = PUBNUB_DATA_SYNC_PATCH_ADD,
+                                          .path       = "/payload/t/0/deep",
+                                          .value_tree = parse_json("[1,\"two\",{\"three\":null}]")},
+        {.op        = PUBNUB_DATA_SYNC_PATCH_TEST,
+                                          .path      = "/payload/n",
+                                          .value     = "123456",
+                                          .value_len = 3},
+    };
+
+    body_init(&b);
+    assert_int_equal(
+        PUBNUB_OK,
+        pn_data_sync_build_patch(
+            pn_serialization_default(), NULL, ops, PN_DS_COUNT(ops), &b.buf));
+    assert_string_equal(
+        "[{\"op\":\"add\",\"path\":\"/payload/a/b/0\",\"value\":\"s\"},"
+        "{\"op\":\"add\",\"path\":\"/payload/tags/-\",\"value\":-1.5e3},"
+        "{\"op\":\"replace\",\"path\":\"/payload/f/on\",\"value\":true},"
+        "{\"op\":\"replace\",\"path\":\"/payload/f/off\",\"value\":false},"
+        "{\"op\":\"replace\",\"path\":\"/payload/raw\",\"value\":null},"
+        "{\"op\":\"replace\",\"path\":\"/payload/clear\",\"value\":null},"
+        "{\"op\":\"add\",\"path\":\"/payload/"
+        "obj\",\"value\":{\"k\":[1,{\"x\":null}]}},"
+        "{\"op\":\"add\",\"path\":\"/payload/arr\",\"value\":[]},"
+        "{\"op\":\"add\",\"path\":\"/payload/sp\",\"value\":{ \"a\" : 1 }},"
+        "{\"op\":\"add\",\"path\":\"/payload/t/0/deep\","
+        "\"value\":[1,\"two\",{\"three\":null}]},"
+        "{\"op\":\"test\",\"path\":\"/payload/n\",\"value\":123}]",
+        body_str(&b));
+}
+
+static void patch_rejects_invalid_operations(void** state)
+{
+    (void)state;
+    pubnub_serialization_provider_t*  serial = pn_serialization_default();
+    body_buf_t                        b;
+    const pubnub_data_sync_patch_op_t valid =
+        PUBNUB_DATA_SYNC_PATCH_REMOVE_INIT("/a");
+    const pubnub_data_sync_patch_op_t ops[] = {
+        {.op         = PUBNUB_DATA_SYNC_PATCH_ADD,
+         .path       = "/payload/a",
+         .value_tree = parse_json("{\"k\":1}")},
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT("/payload/b", NULL),
+        {.op         = PUBNUB_DATA_SYNC_PATCH_REMOVE,
+         .path       = "/payload/c",
+         .value_tree = parse_json("[]")       },
+    };
+
+    body_init(&b);
+    /* Nothing is built, and every tree is still consumed: the sanitizer
+     * builds flag a leak or a double free. */
+    assert_int_equal(
+        PUBNUB_ERR_INVALID_ARGUMENT,
+        pn_data_sync_build_patch(serial, NULL, ops, PN_DS_COUNT(ops), &b.buf));
+    assert_int_equal(0, b.buf.len);
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                     pn_data_sync_build_patch(serial, NULL, NULL, 1, &b.buf));
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                     pn_data_sync_build_patch(serial, NULL, &valid, 0, &b.buf));
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                     pn_data_sync_build_patch(serial, NULL, &valid, 1, NULL));
+    assert_int_equal(0, b.buf.len);
+}
+
+static void patch_reports_too_small_fixed_buffer(void** state)
+{
+    (void)state;
+    uint8_t                           tiny[16];
+    pubnub_buffer_t                   buf = {.data = tiny, .cap = sizeof(tiny)};
+    const pubnub_data_sync_patch_op_t ops[] = {
+        {.op         = PUBNUB_DATA_SYNC_PATCH_ADD,
+         .path       = "/payload/a",
+         .value_tree = parse_json("{\"k\":\"v\"}")},
+    };
+
+    assert_int_equal(
+        PUBNUB_ERR_BUFFER_TOO_SMALL,
+        pn_data_sync_build_patch(pn_serialization_default(), NULL, ops, 1, &buf));
+    assert_int_equal(0, buf.len);
+}
+
+/* Allocator whose purpose buffers grow in place, up to a fixed limit. */
+typedef struct capped_alloc {
+    pubnub_allocator_provider_t base;
+    uint8_t                     storage[512];
+    size_t                      limit;
+    int                         grows;
+} capped_alloc_t;
+
+static int capped_buf_grow(pubnub_allocator_provider_t* self,
+                           pubnub_buffer_t*             buf,
+                           const size_t                 new_cap)
+{
+    capped_alloc_t* a = (capped_alloc_t*)self;
+
+    if (new_cap > a->limit) {
+        return -1;
+    }
+    ++a->grows;
+    buf->cap = new_cap;
+    return 0;
+}
+
+static void capped_init(capped_alloc_t* a, const size_t limit, pubnub_buffer_t* buf)
+{
+    memset(a, 0, sizeof(*a));
+    a->base.buf_grow = capped_buf_grow;
+    a->limit         = limit;
+    buf->data        = a->storage;
+    buf->cap         = 16;
+    buf->len         = 0;
+}
+
+static void patch_grows_within_allocator_limit(void** state)
+{
+    (void)state;
+    static const char k_expected[] =
+        "[{\"op\":\"replace\",\"path\":\"/payload/title\","
+        "\"value\":\"A title long enough to need growth\"},"
+        "{\"op\":\"add\",\"path\":\"/payload/tags/-\",\"value\":\"sale\"},"
+        "{\"op\":\"remove\",\"path\":\"/payload/promo\"},"
+        "{\"op\":\"move\",\"path\":\"/payload/new\",\"from\":\"/payload/"
+        "old\"}]";
+    const pubnub_data_sync_patch_op_t ops[] = {
+        PUBNUB_DATA_SYNC_PATCH_REPLACE_INIT(
+            "/payload/title", "\"A title long enough to need growth\""),
+        PUBNUB_DATA_SYNC_PATCH_ADD_INIT("/payload/tags/-", "\"sale\""),
+        PUBNUB_DATA_SYNC_PATCH_REMOVE_INIT("/payload/promo"),
+        PUBNUB_DATA_SYNC_PATCH_MOVE_INIT("/payload/old", "/payload/new"),
+    };
+    capped_alloc_t  alloc;
+    pubnub_buffer_t buf;
+
+    /* The body needs 256 bytes: doubling from 16 stops at the 128 limit. */
+    capped_init(&alloc, 128, &buf);
+    assert_int_equal(
+        PUBNUB_ERR_BUFFER_TOO_SMALL,
+        pn_data_sync_build_patch(
+            pn_serialization_default(), &alloc.base, ops, PN_DS_COUNT(ops), &buf));
+    assert_int_equal(3, alloc.grows);
+    assert_int_equal(0, buf.len);
+
+    capped_init(&alloc, sizeof(alloc.storage), &buf);
+    assert_int_equal(
+        PUBNUB_OK,
+        pn_data_sync_build_patch(
+            pn_serialization_default(), &alloc.base, ops, PN_DS_COUNT(ops), &buf));
+    assert_int_equal(4, alloc.grows);
+    assert_int_equal(256, buf.cap);
+    assert_int_equal(sizeof(k_expected) - 1U, buf.len);
+    assert_memory_equal(k_expected, buf.data, buf.len);
+}
+
+/* ---- JSON Pointer ---------------------------------------------------------- */
+
+static void json_pointer_syntax(void** state)
+{
+    (void)state;
+    static const char* const k_valid[] = {
+        "",
+        "/",
+        "//",
+        "/payload",
+        "/payload/a~0b",
+        "/payload/a~1b",
+        "/payload/~01",
+        "/payload/tags/-",
+        "/payload/tags/0",
+        "/payload/\xc3\xa9",
+        "/payload/a b\"c\\d",
+    };
+    static const char* const k_invalid[] = {
+        "payload",
+        " /payload",
+        "~0",
+        "/payload/a~",
+        "/payload/a~2",
+        "/payload/~x",
+        "/a~0~",
+    };
+    size_t i;
+
+    for (i = 0; i < PN_DS_COUNT(k_valid); ++i) {
+        assert_int_equal(PUBNUB_OK, pn_data_sync_check_json_pointer(k_valid[i]));
+    }
+    for (i = 0; i < PN_DS_COUNT(k_invalid); ++i) {
+        assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                         pn_data_sync_check_json_pointer(k_invalid[i]));
+    }
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                     pn_data_sync_check_json_pointer(NULL));
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                     pn_data_sync_check_json_pointer(PUBNUB_CLEAR_VALUE));
+}
+
+static void json_pointer_append_escapes_tokens(void** state)
+{
+    (void)state;
+    char   buf[64];
+    size_t len = 0;
+
+    /* With a length the current content is not read. */
+    buf[0] = 'X';
+    assert_int_equal(
+        PUBNUB_OK,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), &len, "payload"));
+    assert_string_equal("/payload", buf);
+    assert_int_equal(8, len);
+    assert_int_equal(
+        PUBNUB_OK,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), &len, "a/b~c"));
+    assert_string_equal("/payload/a~1b~0c", buf);
+    assert_int_equal(strlen(buf), len);
+    assert_int_equal(
+        PUBNUB_OK,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), &len, "~1"));
+    assert_string_equal("/payload/a~1b~0c/~01", buf);
+    assert_int_equal(strlen(buf), len);
+
+    /* Without a length the pointer is measured. */
+    assert_int_equal(
+        PUBNUB_OK,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), NULL, "-"));
+    assert_string_equal("/payload/a~1b~0c/~01/-", buf);
+    assert_int_equal(PUBNUB_OK, pn_data_sync_check_json_pointer(buf));
+
+    /* Empty tokens, UTF-8 and JSON specials are appended unchanged. */
+    buf[0] = '\0';
+    assert_int_equal(
+        PUBNUB_OK, pubnub_data_sync_json_pointer_append(buf, sizeof(buf), NULL, ""));
+    assert_string_equal("/", buf);
+    assert_int_equal(PUBNUB_OK,
+                     pubnub_data_sync_json_pointer_append(
+                         buf, sizeof(buf), NULL, "\xc3\xa9 \"q\"\\"));
+    assert_string_equal("//\xc3\xa9 \"q\"\\", buf);
+}
+
+static void json_pointer_append_reports_exhaustion(void** state)
+{
+    (void)state;
+    char   buf[8] = "/ab";
+    size_t len    = 3;
+
+    /* "/ab/cd~0" plus the NUL needs 9 bytes. */
+    assert_int_equal(
+        PUBNUB_ERR_BUFFER_TOO_SMALL,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), &len, "cd~"));
+    assert_string_equal("/ab", buf);
+    assert_int_equal(3, len);
+
+    /* "/ab/c~1" plus the NUL fills the buffer exactly. */
+    assert_int_equal(
+        PUBNUB_OK,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), &len, "c/"));
+    assert_string_equal("/ab/c~1", buf);
+    assert_int_equal(7, len);
+    assert_int_equal(
+        PUBNUB_ERR_BUFFER_TOO_SMALL,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), &len, ""));
+    assert_string_equal("/ab/c~1", buf);
+    assert_int_equal(7, len);
+
+    assert_int_equal(
+        PUBNUB_ERR_INVALID_ARGUMENT,
+        pubnub_data_sync_json_pointer_append(NULL, sizeof(buf), NULL, "a"));
+    assert_int_equal(
+        PUBNUB_ERR_INVALID_ARGUMENT,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), NULL, NULL));
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                     pubnub_data_sync_json_pointer_append(buf, 0, NULL, "a"));
+    len = sizeof(buf);
+    assert_int_equal(
+        PUBNUB_ERR_INVALID_ARGUMENT,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), &len, "a"));
+    memset(buf, 'x', sizeof(buf));
+    assert_int_equal(
+        PUBNUB_ERR_INVALID_ARGUMENT,
+        pubnub_data_sync_json_pointer_append(buf, sizeof(buf), NULL, "a"));
 }
 
 /* ---- Validation helpers --------------------------------------------------- */
@@ -432,48 +800,135 @@ static void payload_inputs(void** state)
                      pn_data_sync_check_payload(PUBNUB_CLEAR_VALUE, 0, NULL));
 }
 
+static void assert_patch_op(const pubnub_res_t                 expected,
+                            const pubnub_data_sync_patch_op_t* op)
+{
+    assert_int_equal(expected, pn_data_sync_check_patch(op, 1));
+}
+
 static void patch_rules(void** state)
 {
     (void)state;
+    static const pubnub_data_sync_patch_op_type_t k_value_ops[] = {
+        PUBNUB_DATA_SYNC_PATCH_ADD,
+        PUBNUB_DATA_SYNC_PATCH_REPLACE,
+        PUBNUB_DATA_SYNC_PATCH_TEST,
+    };
+    static const pubnub_data_sync_patch_op_type_t k_from_ops[] = {
+        PUBNUB_DATA_SYNC_PATCH_MOVE,
+        PUBNUB_DATA_SYNC_PATCH_COPY,
+    };
     pubnub_json_value_t*        tree = (pubnub_json_value_t*)(void*)&tree;
     pubnub_data_sync_patch_op_t op;
+    pubnub_data_sync_patch_op_t pair[2];
+    size_t                      i;
 
     assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(NULL, 1));
     memset(&op, 0, sizeof(op));
     op.op   = PUBNUB_DATA_SYNC_PATCH_REMOVE;
     op.path = "/payload/a";
     assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 0));
-    assert_int_equal(PUBNUB_OK, pn_data_sync_check_patch(&op, 1));
+    assert_patch_op(PUBNUB_OK, &op);
 
     op.op = (pubnub_data_sync_patch_op_type_t)0;
-    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 1));
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
     op.op = (pubnub_data_sync_patch_op_type_t)7;
-    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 1));
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
 
-    op.op   = PUBNUB_DATA_SYNC_PATCH_ADD;
+    /* The path is a required RFC 6901 pointer; empty is the document. */
+    op.op   = PUBNUB_DATA_SYNC_PATCH_REMOVE;
     op.path = NULL;
-    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 1));
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+    op.path = PUBNUB_CLEAR_VALUE;
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+    op.path = "payload/a";
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+    op.path = "/payload/a~2";
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
     op.path = "";
-    assert_int_equal(PUBNUB_OK, pn_data_sync_check_patch(&op, 1));
+    assert_patch_op(PUBNUB_OK, &op);
 
+    /* REMOVE ignores the value inputs, but setting both stays an error. */
+    op.value = "";
+    assert_patch_op(PUBNUB_OK, &op);
     op.value      = "1";
     op.value_tree = tree;
-    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 1));
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+    op.value      = NULL;
     op.value_tree = NULL;
-    op.value      = "";
-    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 1));
-    op.value = PUBNUB_CLEAR_VALUE;
-    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 1));
-    op.value = NULL;
 
+    for (i = 0; i < PN_DS_COUNT(k_value_ops); ++i) {
+        op.op   = k_value_ops[i];
+        op.path = "/payload/a";
+        assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op); /* no value */
+        op.value = "";
+        assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+        op.value = "\"\"";
+        assert_patch_op(PUBNUB_OK, &op);
+        op.value = "null";
+        assert_patch_op(PUBNUB_OK, &op);
+        op.value = PUBNUB_CLEAR_VALUE;
+        assert_patch_op(PUBNUB_OK, &op);
+        op.value     = "{}x";
+        op.value_len = 2;
+        assert_patch_op(PUBNUB_OK, &op);
+        op.value_len  = 0;
+        op.value_tree = tree;
+        assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op); /* both */
+        op.value = NULL;
+        assert_patch_op(PUBNUB_OK, &op);
+        op.value_tree = NULL;
+    }
+
+    for (i = 0; i < PN_DS_COUNT(k_from_ops); ++i) {
+        op.op   = k_from_ops[i];
+        op.path = "/payload/b";
+        op.from = NULL;
+        assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+        op.from = "";
+        assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+        op.from = PUBNUB_CLEAR_VALUE;
+        assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+        op.from = "payload/a";
+        assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+        op.from = "/payload/a~";
+        assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+        op.from = "/payload/a";
+        assert_patch_op(PUBNUB_OK, &op);
+        op.value = ""; /* ignored */
+        assert_patch_op(PUBNUB_OK, &op);
+        op.value = NULL;
+    }
+
+    /* MOVE cannot target a child of its source; COPY can. */
+    op.from = "/payload/a";
+    op.path = "/payload/a/b";
+    assert_patch_op(PUBNUB_OK, &op);
     op.op = PUBNUB_DATA_SYNC_PATCH_MOVE;
-    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 1));
-    op.from = "";
-    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(&op, 1));
-    op.from = "/payload/b";
-    assert_int_equal(PUBNUB_OK, pn_data_sync_check_patch(&op, 1));
-    op.op = PUBNUB_DATA_SYNC_PATCH_COPY;
-    assert_int_equal(PUBNUB_OK, pn_data_sync_check_patch(&op, 1));
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+    op.path = "/payload/a";
+    assert_patch_op(PUBNUB_OK, &op);
+    op.path = "/payload/ab";
+    assert_patch_op(PUBNUB_OK, &op);
+    op.path = "/payload/a~1b";
+    assert_patch_op(PUBNUB_OK, &op);
+    op.from = "/payload/a~1b";
+    op.path = "/payload/a~1b/c";
+    assert_patch_op(PUBNUB_ERR_INVALID_ARGUMENT, &op);
+    op.from = "/payload/a/b";
+    op.path = "/payload/a";
+    assert_patch_op(PUBNUB_OK, &op);
+
+    /* One invalid operation rejects the whole array. */
+    memset(pair, 0, sizeof(pair));
+    pair[0].op    = PUBNUB_DATA_SYNC_PATCH_REPLACE;
+    pair[0].path  = "/payload/a";
+    pair[0].value = "1";
+    pair[1].op    = PUBNUB_DATA_SYNC_PATCH_ADD;
+    pair[1].path  = "/payload/b";
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pn_data_sync_check_patch(pair, 2));
+    pair[1].value = "2";
+    assert_int_equal(PUBNUB_OK, pn_data_sync_check_patch(pair, 2));
 }
 
 static void filters_are_exclusive(void** state)
@@ -550,6 +1005,42 @@ static void parse_relationship_and_null_payload(void** state)
     serial->value_destroy(serial, tree);
 }
 
+static void parse_membership_reads_every_field(void** state)
+{
+    (void)state;
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    pubnub_json_value_t*             tree   = parse_json(
+        "{\"status\":201,\"data\":{\"id\":\"m-123\",\"channelId\":\"general\","
+                      "\"userId\":\"alice\",\"relationshipClass\":\"Membership\","
+                      "\"relationshipClassVersion\":1,\"status\":\"active\","
+                      "\"payload\":{\"role\":\"moderator\"},\"eTag\":\"1\","
+                      "\"createdAt\":\"2021-01-01T00:00:00.000Z\","
+                      "\"updatedAt\":\"2021-01-02T00:00:00.000Z\","
+                      "\"expiresAt\":\"2021-02-01T00:00:00.000Z\"}}");
+    pubnub_data_sync_membership_t m;
+
+    pn_data_sync_parse_membership(
+        serial, pn_data_sync_data_member(serial, tree, PUBNUB_JSON_OBJECT), &m);
+    assert_view(m.id, "m-123");
+    assert_view(m.channel_id, "general");
+    assert_view(m.user_id, "alice");
+    assert_view(m.relationship_class, "Membership");
+    assert_int_equal(1, m.relationship_class_version);
+    assert_view(m.status, "active");
+    assert_view(m.etag, "1");
+    assert_view(m.created_at, "2021-01-01T00:00:00.000Z");
+    assert_view(m.updated_at, "2021-01-02T00:00:00.000Z");
+    assert_view(m.expires_at, "2021-02-01T00:00:00.000Z");
+    assert_non_null(m.payload);
+    assert_int_equal(PUBNUB_JSON_OBJECT, serial->value_type(m.payload));
+
+    /* A missing node yields a zeroed membership. */
+    pn_data_sync_parse_membership(serial, NULL, &m);
+    assert_int_equal(0, m.id.len);
+    assert_null(m.payload);
+    serial->value_destroy(serial, tree);
+}
+
 static void parse_page_reads_meta_and_links(void** state)
 {
     (void)state;
@@ -599,6 +1090,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(path_collection_has_five_segments),
         cmocka_unit_test(path_item_percent_encodes_the_id),
+        cmocka_unit_test(every_family_has_its_collection_and_content_type),
         cmocka_unit_test(path_rejects_invalid_arguments),
         cmocka_unit_test(list_query_minimal_sends_class_and_default_limit),
         cmocka_unit_test(list_query_full_keeps_go_order_and_encodes),
@@ -610,7 +1102,15 @@ int main(void)
         cmocka_unit_test(document_raw_payload_honours_explicit_length),
         cmocka_unit_test(document_tree_payload_is_embedded),
         cmocka_unit_test(document_reports_too_small_buffer),
-        cmocka_unit_test(patch_emits_value_only_for_add_replace_test),
+        cmocka_unit_test(patch_emits_rfc_members_per_operation),
+        cmocka_unit_test(patch_escapes_special_characters),
+        cmocka_unit_test(patch_nested_paths_and_every_value_kind),
+        cmocka_unit_test(patch_rejects_invalid_operations),
+        cmocka_unit_test(patch_reports_too_small_fixed_buffer),
+        cmocka_unit_test(patch_grows_within_allocator_limit),
+        cmocka_unit_test(json_pointer_syntax),
+        cmocka_unit_test(json_pointer_append_escapes_tokens),
+        cmocka_unit_test(json_pointer_append_reports_exhaustion),
         cmocka_unit_test(version_bounds),
         cmocka_unit_test(class_level_values),
         cmocka_unit_test(payload_inputs),
@@ -618,6 +1118,7 @@ int main(void)
         cmocka_unit_test(filters_are_exclusive),
         cmocka_unit_test(parse_entity_reads_every_field),
         cmocka_unit_test(parse_relationship_and_null_payload),
+        cmocka_unit_test(parse_membership_reads_every_field),
         cmocka_unit_test(parse_page_reads_meta_and_links),
         cmocka_unit_test(parse_tolerates_missing_and_mistyped_members),
     };
