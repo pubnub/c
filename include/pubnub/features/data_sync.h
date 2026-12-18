@@ -50,6 +50,32 @@
  * Data Sync requests belong to the @c PUBNUB_ENDPOINT_DATA_SYNC group,
  * which @c pubnub_config_defaults() excludes from automatic retry.
  *
+ * @par Memory on embedded builds
+ * Request bodies are written straight into the request's object buffer.
+ * The arena allocator cannot grow that buffer, so a body larger than
+ * @c PUBNUB_CFG_OBJECT_BUFFER_SIZE fails with
+ * @c PUBNUB_ERR_BUFFER_TOO_SMALL. Raw JSON strings are the cheapest
+ * payload and patch values: a @c payload_value or @c value_tree built
+ * with the serializer takes at least one 256-byte arena cell per node,
+ * member and string copy. Each request also holds one cell of state
+ * until its future is released.
+ * @par
+ * Responses are parsed into the arena when they complete, and the cost
+ * grows with the number of JSON tokens. On 32-bit targets a 4 KB page of
+ * entities with small payloads needs about 5.5 times its size while
+ * parsing and keeps about 3.5 times until the future is released;
+ * payloads made of many short members can need 9 to 10 times. The CMake
+ * arena calculator budgets one response of
+ * @c PUBNUB_CFG_RESPONSE_BUFFER_SIZE at 6 times its size. A response
+ * that does not fit still completes the future with @c PUBNUB_OK, but
+ * with an empty result: zero items and empty fields. Keep pages small
+ * with @c limit, release list futures before the next large response
+ * arrives, or set @c PUBNUB_CFG_ARENA_ALLOC_BUDGET explicitly.
+ * @par
+ * List filters, cursors and percent-encoded IDs need
+ * @c PUBNUB_CFG_HTTP_SCRATCH_SIZE of at least 512 bytes. The build
+ * raises @c PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS to 13 automatically.
+ *
  * @par Events
  * With subscribe enabled, resource changes arrive on the listener's
  * @c on_data_sync callback; see @c pubnub_subscribe_data_sync_event_t

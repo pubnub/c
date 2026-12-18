@@ -47,6 +47,57 @@ set(PN_ARENA_BOUND_OVERHEAD 512)
 set(PN_ARENA_BOUND_SERIALIZATION_PEAK 4096)
 set(PN_ARENA_BOUND_SERIALIZATION_PEAK_LIGHT 1024)
 
+# Request, pending and prep slots embed pubnub_http_request_t, whose inline
+# arrays are sized by the PUBNUB_CFG_HTTP_* limits; request slots also embed
+# pubnub_http_response_t and its header array. The slot bounds above hold
+# for the embedded limits below (32-bit sizes at those limits: request slot
+# 848B, pending/prep slot 676B). Limits raised above them grow every slot
+# by the extra elements: 1B per scratch byte, 8B per path segment (string
+# view) and 16B per query parameter or header (key/value pair).
+set(PN_ARENA_SLOT_BASE_HTTP_SCRATCH_SIZE 256)
+set(PN_ARENA_SLOT_BASE_HTTP_MAX_PATH_SEGMENTS 10)
+set(PN_ARENA_SLOT_BASE_HTTP_MAX_QUERY_PARAMS 10)
+set(PN_ARENA_SLOT_BASE_HTTP_MAX_HEADERS 6)
+set(PN_ARENA_SLOT_BASE_HTTP_MAX_RESP_HEADERS 6)
+
+# Data Sync.
+#
+# State: every Data Sync request holds one 256-byte cell of feature state
+#   from the call until its future is released, so in-flight plus pending
+#   requests can hold one each. Request bodies need no Zone B: they are
+#   written straight into the OBJ slot (Zone A).
+#
+# Parse peak: a completed response is parsed into Zone B while the jsmn
+#   token array (16B per token, doubled to a power of two) and the node slab
+#   are both live, so the cost follows the token count rather than the byte
+#   count. Measured on 32-bit for full 4KB pages: 17 entities with small
+#   payloads (3933B) peak at 21760B (5.5x) and keep 13568B (3.5x) until the
+#   future is released; 9 entities with 24 numeric payload members (3675B)
+#   need ~34KB (9.3x) because the token array doubles to 16KB. The budget
+#   covers one response of PUBNUB_CFG_RESPONSE_BUFFER_SIZE at the factor
+#   below. A response that does not fit leaves the future PUBNUB_OK with an
+#   empty result; set PUBNUB_CFG_ARENA_ALLOC_BUDGET explicitly for denser
+#   payloads or for several large results held at once.
+set(PN_ARENA_DATA_SYNC_STATE 256)
+set(PN_ARENA_DATA_SYNC_PARSE_FACTOR 6)
+
+# ---------------------------------------------------------------------------
+# _pn_arena_slot_growth(<out> <var> <base> <unit>)
+#
+# Set <out> in the caller's scope to the bytes a slot grows by when the
+# value of <var> exceeds <base>: (value - base) * unit. Zero when <var> is
+# undefined or not above <base>.
+# ---------------------------------------------------------------------------
+function(_pn_arena_slot_growth _out _var _base _unit)
+    set(_growth 0)
+    if(DEFINED ${_var})
+        if(${${_var}} GREATER ${_base})
+            math(EXPR _growth "(${${_var}} - ${_base}) * ${_unit}")
+        endif()
+    endif()
+    set(${_out} ${_growth} PARENT_SCOPE)
+endfunction()
+
 # ---------------------------------------------------------------------------
 # pubnub_compute_arena_sizes()
 #
@@ -105,20 +156,58 @@ function(pubnub_compute_arena_sizes)
         )
     endif()
 
+    # Slot bounds grown by HTTP limits raised above the embedded baseline.
+    _pn_arena_slot_growth(
+        _pn_grow_scratch
+        PUBNUB_CFG_HTTP_SCRATCH_SIZE
+        ${PN_ARENA_SLOT_BASE_HTTP_SCRATCH_SIZE}
+        1
+    )
+    _pn_arena_slot_growth(
+        _pn_grow_path
+        PUBNUB_CFG_HTTP_MAX_PATH_SEGMENTS
+        ${PN_ARENA_SLOT_BASE_HTTP_MAX_PATH_SEGMENTS}
+        8
+    )
+    _pn_arena_slot_growth(
+        _pn_grow_query
+        PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS
+        ${PN_ARENA_SLOT_BASE_HTTP_MAX_QUERY_PARAMS}
+        16
+    )
+    _pn_arena_slot_growth(
+        _pn_grow_headers
+        PUBNUB_CFG_HTTP_MAX_HEADERS
+        ${PN_ARENA_SLOT_BASE_HTTP_MAX_HEADERS}
+        16
+    )
+    _pn_arena_slot_growth(
+        _pn_grow_resp_headers
+        PUBNUB_CFG_HTTP_MAX_RESP_HEADERS
+        ${PN_ARENA_SLOT_BASE_HTTP_MAX_RESP_HEADERS}
+        16
+    )
+    math(
+        EXPR
+        _pn_pending_slot
+        "${PN_ARENA_BOUND_PENDING_SLOT} + ${_pn_grow_scratch} + ${_pn_grow_path} + ${_pn_grow_query} + ${_pn_grow_headers}"
+    )
+    math(
+        EXPR
+        _pn_request_slot
+        "${PN_ARENA_BOUND_REQUEST_SLOT} + ${_pn_grow_scratch} + ${_pn_grow_path} + ${_pn_grow_query} + ${_pn_grow_headers} + ${_pn_grow_resp_headers}"
+    )
+
     # Request and pending pool
     math(
         EXPR
         PN_BUDGET
-        "${PN_BUDGET} + ${PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS} * ${PN_ARENA_BOUND_REQUEST_SLOT} + ${PUBNUB_CFG_MAX_PENDING_REQUESTS} * ${PN_ARENA_BOUND_PENDING_SLOT}"
+        "${PN_BUDGET} + ${PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS} * ${_pn_request_slot} + ${PUBNUB_CFG_MAX_PENDING_REQUESTS} * ${_pn_pending_slot}"
     )
 
     # Prep pool: staging entries for feature request building before dispatch.
     # Each prep entry has the same layout as a pending slot.
-    math(
-        EXPR
-        PN_BUDGET
-        "${PN_BUDGET} + ${PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS} * ${PN_ARENA_BOUND_PENDING_SLOT}"
-    )
+    math(EXPR PN_BUDGET "${PN_BUDGET} + ${PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS} * ${_pn_pending_slot}")
 
     # Middleware base (always: auth, pnsdk, userid)
     math(EXPR PN_BUDGET "${PN_BUDGET} + ${PN_ARENA_BOUND_MIDDLEWARE_BASE}")
@@ -145,16 +234,19 @@ function(pubnub_compute_arena_sizes)
     #   ~200 tokens × 16B = 3200B (real-world: subscribe batch, history fetch,
     #   app_context list). Lighter responses (publish, time, signal, push list,
     #   channel_groups list) fit comfortably in ~1.5KB of token budget.
+    #
+    # Responses are parsed one at a time, so the largest peak among the
+    # enabled features is budgeted once.
+    set(_pn_parse_peak 0)
     if(
         PUBNUB_ENABLE_SUBSCRIBE
         OR PUBNUB_ENABLE_HISTORY
         OR PUBNUB_ENABLE_APP_CONTEXT
-        OR PUBNUB_ENABLE_DATA_SYNC
         OR PUBNUB_ENABLE_FILES
         OR PUBNUB_ENABLE_MESSAGE_ACTIONS
         OR PUBNUB_ENABLE_PRESENCE
     )
-        math(EXPR PN_BUDGET "${PN_BUDGET} + ${PN_ARENA_BOUND_SERIALIZATION_PEAK}")
+        set(_pn_parse_peak ${PN_ARENA_BOUND_SERIALIZATION_PEAK})
     elseif(
         PUBNUB_ENABLE_CHANNEL_GROUPS
         OR PUBNUB_ENABLE_PUSH_NOTIFICATIONS
@@ -163,8 +255,27 @@ function(pubnub_compute_arena_sizes)
         OR PUBNUB_ENABLE_SIGNAL
         OR PUBNUB_ENABLE_TIME
     )
-        math(EXPR PN_BUDGET "${PN_BUDGET} + ${PN_ARENA_BOUND_SERIALIZATION_PEAK_LIGHT}")
+        set(_pn_parse_peak ${PN_ARENA_BOUND_SERIALIZATION_PEAK_LIGHT})
     endif()
+
+    # Data Sync: per-request state, and a parse peak that scales with the
+    # response buffer (see PN_ARENA_DATA_SYNC_PARSE_FACTOR above).
+    if(PUBNUB_ENABLE_DATA_SYNC)
+        math(
+            EXPR
+            PN_BUDGET
+            "${PN_BUDGET} + (${PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS} + ${PUBNUB_CFG_MAX_PENDING_REQUESTS}) * ${PN_ARENA_DATA_SYNC_STATE}"
+        )
+        math(
+            EXPR
+            _pn_data_sync_peak
+            "${PUBNUB_CFG_RESPONSE_BUFFER_SIZE} * ${PN_ARENA_DATA_SYNC_PARSE_FACTOR}"
+        )
+        if(_pn_data_sync_peak GREATER _pn_parse_peak)
+            set(_pn_parse_peak ${_pn_data_sync_peak})
+        endif()
+    endif()
+    math(EXPR PN_BUDGET "${PN_BUDGET} + ${_pn_parse_peak}")
 
     # Decompression peak: tinfl workspace (~11KB) + per-connection output buffer.
     #

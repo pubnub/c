@@ -487,6 +487,11 @@ function(pubnub_apply_profile)
 
         # Arena pool/budget computed from buffer sizes and feature flags.
         # Must be last: depends on DNS_CACHE_SIZE, ENABLE_SUBSCRIBE, etc.
+        # Feature-raised HTTP limits size the request slots, so they are
+        # applied first (the later call in CMakeLists.txt is then a no-op).
+        if(COMMAND pubnub_apply_feature_requirements)
+            pubnub_apply_feature_requirements()
+        endif()
         pubnub_compute_arena_sizes()
 
     else()

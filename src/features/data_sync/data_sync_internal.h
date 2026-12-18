@@ -531,21 +531,30 @@ void pn_data_sync_state_cleanup(void* state, pubnub_allocator_provider_t* alloca
 /* ---- Request bodies (data_sync_wire_body.c) ----------------------------- */
 
 /**
- * @brief Serialize a `{"data":{...}}` document for POST or PUT.
+ * @brief Write a `{"data":{...}}` document for POST or PUT.
  *
- * Emits @p fields in order, then `payload` from @p payload_value or the
- * raw @p payload. Consumes @p payload_value on every path.
+ * Writes the JSON straight into @p body_buf: @p fields in order (integer
+ * fields always, string fields only when set), then `payload` from
+ * @p payload_value or the raw @p payload, which is sent verbatim. Only
+ * @p payload_value goes through @p serial, so the call allocates nothing
+ * beyond @p body_buf growth. Consumes @p payload_value on every path.
  *
  * @param serial        Serialization provider (borrowed).
  * @param alloc         Allocator for buffer growth (borrowed, may be NULL).
- * @param fields        Document fields (borrowed).
+ * @param fields        Document fields (borrowed); keys are written
+ *                      without escaping.
  * @param field_count   Number of fields.
  * @param payload       Raw JSON payload (borrowed, optional).
  * @param payload_len   Length of @p payload (0 = strlen).
  * @param payload_value Payload tree (consumed, optional).
  * @param body_buf      Destination buffer (non-NULL data, cap > 0); len
- *                      is set on success.
- * @return PUBNUB_OK, or an error code.
+ *                      is set on success and reset to 0 on failure.
+ * @return PUBNUB_OK; PUBNUB_ERR_INVALID_ARGUMENT for missing inputs;
+ *         PUBNUB_ERR_BUFFER_TOO_SMALL when the body outgrows a buffer
+ *         that cannot grow (doubling, capped by
+ *         @c PUBNUB_CFG_MAX_OBJ_BUFFER_SIZE); PUBNUB_ERR_SERIALIZATION
+ *         when a tree is given but @p serial cannot serialize or destroy
+ *         it; or the provider's error from serializing the tree.
  */
 pubnub_res_t pn_data_sync_build_document(pubnub_serialization_provider_t* serial,
                                          pubnub_allocator_provider_t* alloc,
@@ -557,19 +566,24 @@ pubnub_res_t pn_data_sync_build_document(pubnub_serialization_provider_t* serial
                                          pubnub_buffer_t*     body_buf);
 
 /**
- * @brief Serialize an RFC 6902 JSON Patch array for PATCH.
+ * @brief Write an RFC 6902 JSON Patch array for PATCH.
  *
- * Validates @p ops with @ref pn_data_sync_check_patch before building
- * anything, then emits each operation with exactly the members RFC 6902
- * defines for it. Consumes every operation @c value_tree on every path.
+ * Validates @p ops with @ref pn_data_sync_check_patch before writing
+ * anything, then writes each operation straight into @p body_buf with
+ * exactly the members RFC 6902 defines for it. A value is the
+ * operation's tree, JSON @c null for @c PUBNUB_CLEAR_VALUE, or the raw
+ * text verbatim. Only trees go through @p serial. Consumes every
+ * operation @c value_tree on every path, including those of operations
+ * that carry no value.
  *
  * @param serial   Serialization provider (borrowed).
  * @param alloc    Allocator for buffer growth (borrowed, may be NULL).
  * @param ops      Operations (borrowed).
  * @param count    Number of operations.
  * @param body_buf Destination buffer (non-NULL data, cap > 0); len is set
- *                 on success.
- * @return PUBNUB_OK, or an error code.
+ *                 on success and reset to 0 on failure.
+ * @return The codes of @ref pn_data_sync_build_document, with
+ *         PUBNUB_ERR_INVALID_ARGUMENT also covering invalid operations.
  */
 pubnub_res_t pn_data_sync_build_patch(pubnub_serialization_provider_t*   serial,
                                       pubnub_allocator_provider_t*       alloc,

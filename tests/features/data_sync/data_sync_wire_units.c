@@ -625,6 +625,104 @@ static void patch_grows_within_allocator_limit(void** state)
     assert_memory_equal(k_expected, buf.data, buf.len);
 }
 
+static void document_tree_payload_grows_within_allocator_limit(void** state)
+{
+    (void)state;
+    static const char k_expected[] =
+        "{\"data\":{\"entityClassVersion\":1,"
+        "\"payload\":{\"name\":\"Retro\",\"stock\":12}}}";
+    const pn_data_sync_field_t fields[] = {PN_DS_INT("entityClassVersion", 1)};
+    capped_alloc_t             alloc;
+    pubnub_buffer_t            buf;
+
+    /* The members before the tree fit in 64 bytes; the tree does not, and
+     * the buffer may not double to 128. The tree is still consumed. */
+    capped_init(&alloc, 64, &buf);
+    assert_int_equal(PUBNUB_ERR_BUFFER_TOO_SMALL,
+                     pn_data_sync_build_document(
+                         pn_serialization_default(),
+                         &alloc.base,
+                         fields,
+                         1,
+                         NULL,
+                         0,
+                         parse_json("{\"name\":\"Retro\",\"stock\":12}"),
+                         &buf));
+    assert_int_equal(2, alloc.grows);
+    assert_int_equal(0, buf.len);
+
+    /* Serializing the tree into the remaining space fails, so the buffer
+     * doubles and the tree is serialized again after the members. */
+    capped_init(&alloc, sizeof(alloc.storage), &buf);
+    assert_int_equal(PUBNUB_OK,
+                     pn_data_sync_build_document(
+                         pn_serialization_default(),
+                         &alloc.base,
+                         fields,
+                         1,
+                         NULL,
+                         0,
+                         parse_json("{\"name\":\"Retro\",\"stock\":12}"),
+                         &buf));
+    assert_int_equal(3, alloc.grows);
+    assert_int_equal(128, buf.cap);
+    assert_int_equal(sizeof(k_expected) - 1U, buf.len);
+    assert_memory_equal(k_expected, buf.data, buf.len);
+}
+
+/* String members are escaped by the body writer itself; the result must
+ * match what the active serialization provider produces for the same
+ * document, byte for byte, for every non-NUL byte value. */
+static void document_string_escaping_matches_serializer(void** state)
+{
+    (void)state;
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    char                             text[256];
+    uint8_t                          expected[BODY_CAP];
+    size_t                           expected_len = 0;
+    body_buf_t                       b;
+    pubnub_json_value_t*             root;
+    pubnub_json_value_t*             data;
+    int                              c;
+
+    for (c = 1; c < 256; ++c) {
+        text[c - 1] = (char)c;
+    }
+    text[255] = '\0';
+
+    root = serial->value_create_object(serial);
+    data = serial->value_create_object(serial);
+    assert_non_null(root);
+    assert_non_null(data);
+    assert_int_equal(PUBNUB_OK,
+                     serial->object_set(serial,
+                                        data,
+                                        "status",
+                                        6,
+                                        serial->value_create_string(
+                                            serial, text, strlen(text))));
+    assert_int_equal(PUBNUB_OK, serial->object_set(serial, root, "data", 4, data));
+    assert_int_equal(
+        PUBNUB_OK,
+        serial->serialize(serial, root, expected, sizeof(expected), &expected_len));
+    serial->value_destroy(serial, root);
+
+    {
+        const pn_data_sync_field_t fields[] = {PN_DS_STR("status", text)};
+        body_init(&b);
+        assert_int_equal(PUBNUB_OK,
+                         pn_data_sync_build_document(
+                             serial, NULL, fields, 1, NULL, 0, NULL, &b.buf));
+    }
+    assert_int_equal(expected_len, b.buf.len);
+    assert_memory_equal(expected, b.buf.data, expected_len);
+    /* Spot-check the escapes the providers agree on. */
+    assert_non_null(strstr(body_str(&b), "\\u0001"));
+    assert_non_null(strstr(body_str(&b), "\\b\\t\\n\\u000b\\f\\r"));
+    assert_non_null(strstr(body_str(&b), "\\u001f !\\\"#"));
+    assert_non_null(strstr(body_str(&b), "[\\\\]"));
+}
+
 /* ---- JSON Pointer ---------------------------------------------------------- */
 
 static void json_pointer_syntax(void** state)
@@ -1108,6 +1206,8 @@ int main(void)
         cmocka_unit_test(patch_rejects_invalid_operations),
         cmocka_unit_test(patch_reports_too_small_fixed_buffer),
         cmocka_unit_test(patch_grows_within_allocator_limit),
+        cmocka_unit_test(document_tree_payload_grows_within_allocator_limit),
+        cmocka_unit_test(document_string_escaping_matches_serializer),
         cmocka_unit_test(json_pointer_syntax),
         cmocka_unit_test(json_pointer_append_escapes_tokens),
         cmocka_unit_test(json_pointer_append_reports_exhaustion),

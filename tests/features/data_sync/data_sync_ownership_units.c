@@ -22,29 +22,27 @@
 
 #include "support/test_allocator.h"
 
-/* Every Data Sync write must consume (attach or destroy) each
- * caller-provided JSON tree exactly once on every return path. */
+/* Every Data Sync write must consume each caller-provided JSON tree
+ * exactly once on every return path: a tree that carries a value is
+ * serialized into the body, then every tree is destroyed. */
 
 #define MAX_POOL  512
 #define MAX_TREES 3
 #define MAX_SWEEP 64
 
-enum { KIND_SDK = 1, KIND_TREE = 2 };
-
 typedef struct mock_val {
-    int kind;
     int live;
 } mock_val_t;
 
-/* Nodes come from a never-reused pool so a stale pointer cannot alias a
- * fresh node and hide a double release. Attaching a child transfers it
- * to the parent, so it stops counting as live. */
+/* Trees come from a never-reused pool so a stale pointer cannot alias a
+ * fresh tree and hide a double release. The mock offers no constructors
+ * or attach calls: a body writer that builds its own trees fails here. */
 typedef struct mock_serial {
     pubnub_serialization_provider_t base;
     mock_val_t                      pool[MAX_POOL];
     int                             pool_used;
     int                             live_count;
-    int                             consumed_trees;
+    int                             serialized_trees;
     int                             destroyed_trees;
     int                             fail_at;
     int                             ops;
@@ -72,82 +70,15 @@ static int mock_should_fail(mock_serial_t* m)
     return 0;
 }
 
-static pubnub_json_value_t* mock_new_kind(mock_serial_t* m, int kind)
+static pubnub_json_value_t* mock_new_tree(mock_serial_t* m)
 {
     mock_val_t* v;
 
     assert_true(m->pool_used < MAX_POOL);
     v       = &m->pool[m->pool_used++];
-    v->kind = kind;
     v->live = 1;
     ++m->live_count;
     return (pubnub_json_value_t*)v;
-}
-
-static pubnub_json_value_t* mock_create_any(pubnub_serialization_provider_t* self)
-{
-    mock_serial_t* m = (mock_serial_t*)self;
-    return mock_should_fail(m) ? NULL : mock_new_kind(m, KIND_SDK);
-}
-
-static pubnub_json_value_t* mock_create_int(pubnub_serialization_provider_t* self,
-                                            int v)
-{
-    (void)v;
-    return mock_create_any(self);
-}
-
-static pubnub_json_value_t* mock_create_string(pubnub_serialization_provider_t* self,
-                                               const char* str,
-                                               size_t      len)
-{
-    (void)str;
-    (void)len;
-    return mock_create_any(self);
-}
-
-static pubnub_json_value_t* mock_create_raw(pubnub_serialization_provider_t* self,
-                                            const uint8_t* bytes,
-                                            size_t         len)
-{
-    (void)bytes;
-    (void)len;
-    return mock_create_any(self);
-}
-
-static pubnub_res_t mock_attach(pubnub_serialization_provider_t* self,
-                                pubnub_json_value_t*             child)
-{
-    mock_serial_t* m = (mock_serial_t*)self;
-
-    if (mock_should_fail(m)) {
-        return PUBNUB_ERR_OUT_OF_MEMORY;
-    }
-    mock_untrack(m, child);
-    if (KIND_TREE == ((mock_val_t*)child)->kind) {
-        ++m->consumed_trees;
-    }
-    return PUBNUB_OK;
-}
-
-static pubnub_res_t mock_object_set(pubnub_serialization_provider_t* self,
-                                    pubnub_json_value_t*             obj,
-                                    const char*                      key,
-                                    size_t                           key_len,
-                                    pubnub_json_value_t*             child)
-{
-    (void)obj;
-    (void)key;
-    (void)key_len;
-    return mock_attach(self, child);
-}
-
-static pubnub_res_t mock_array_append(pubnub_serialization_provider_t* self,
-                                      pubnub_json_value_t*             arr,
-                                      pubnub_json_value_t*             child)
-{
-    (void)arr;
-    return mock_attach(self, child);
 }
 
 static pubnub_res_t mock_serialize(pubnub_serialization_provider_t* self,
@@ -156,16 +87,22 @@ static pubnub_res_t mock_serialize(pubnub_serialization_provider_t* self,
                                    size_t                           buf_len,
                                    size_t*                          out_len)
 {
-    mock_serial_t* m = (mock_serial_t*)self;
+    mock_serial_t*    m = (mock_serial_t*)self;
+    const mock_val_t* v = (const mock_val_t*)value;
 
-    (void)value;
+    assert_true(v >= m->pool && v < m->pool + m->pool_used);
+    assert_true(v->live);
+    *out_len = 0;
     if (mock_should_fail(m)) {
         return PUBNUB_ERR_OUT_OF_MEMORY;
     }
-    assert_true(buf_len >= 2);
+    if (buf_len < 2) {
+        return PUBNUB_ERR_BUFFER_TOO_SMALL;
+    }
     buf[0]   = '{';
     buf[1]   = '}';
     *out_len = 2;
+    ++m->serialized_trees;
     return PUBNUB_OK;
 }
 
@@ -185,25 +122,15 @@ static void mock_value_destroy(pubnub_serialization_provider_t* self,
     mock_serial_t* m = (mock_serial_t*)self;
 
     mock_untrack(m, value);
-    if (KIND_TREE == ((mock_val_t*)value)->kind) {
-        ++m->destroyed_trees;
-    }
+    ++m->destroyed_trees;
 }
 
 static void mock_reset(void)
 {
     memset(&s_mock, 0, sizeof(s_mock));
-    s_mock.base.parse               = mock_parse;
-    s_mock.base.serialize           = mock_serialize;
-    s_mock.base.value_destroy       = mock_value_destroy;
-    s_mock.base.value_create_object = mock_create_any;
-    s_mock.base.value_create_array  = mock_create_any;
-    s_mock.base.value_create_null   = mock_create_any;
-    s_mock.base.value_create_int    = mock_create_int;
-    s_mock.base.value_create_string = mock_create_string;
-    s_mock.base.value_create_raw    = mock_create_raw;
-    s_mock.base.object_set          = mock_object_set;
-    s_mock.base.array_append        = mock_array_append;
+    s_mock.base.parse         = mock_parse;
+    s_mock.base.serialize     = mock_serialize;
+    s_mock.base.value_destroy = mock_value_destroy;
 }
 
 /* Allocator wrapper that fails the Nth allocation of any kind. */
@@ -343,7 +270,7 @@ static pubnub_context_t* ctx_create(void)
 
 /* API adapters. Payload operations take trees[0]; update operations take
  * one tree per operation (ADD, REMOVE, REPLACE): REMOVE carries no value,
- * so its tree must be destroyed unused. */
+ * so its tree must be destroyed without being serialized. */
 
 typedef enum { FAULT_NONE, FAULT_MISSING_FIELD, FAULT_BOTH_VALUES } fault_t;
 
@@ -355,7 +282,7 @@ typedef struct api_case {
     const char* name;
     call_fn_t   call;
     int         n_trees;
-    int         n_consumed;
+    int         n_serialized;
 } api_case_t;
 
 static pubnub_future_t call_create_entity(pubnub_context_t*     ctx,
@@ -602,13 +529,13 @@ static void make_trees(const api_case_t* api, pubnub_json_value_t** trees)
     int i;
 
     for (i = 0; i < MAX_TREES; ++i) {
-        trees[i] = (i < api->n_trees) ? mock_new_kind(&s_mock, KIND_TREE) : NULL;
+        trees[i] = (i < api->n_trees) ? mock_new_tree(&s_mock) : NULL;
     }
 }
 
 static void assert_all_trees_consumed(const api_case_t* api)
 {
-    assert_int_equal(api->n_trees, s_mock.consumed_trees + s_mock.destroyed_trees);
+    assert_int_equal(api->n_trees, s_mock.destroyed_trees);
     assert_int_equal(0, s_mock.live_count);
 }
 
@@ -626,7 +553,7 @@ static void run_fault(const api_case_t* api, fault_t fault)
     fut = api->call(ctx, trees, fault);
     assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT, pubnub_future_status(fut));
     assert_int_equal(0, s_send_count);
-    assert_int_equal(0, s_mock.consumed_trees);
+    assert_int_equal(0, s_mock.serialized_trees);
     assert_all_trees_consumed(api);
     pubnub_future_release(fut);
     pubnub_destroy(ctx);
@@ -668,7 +595,7 @@ static void missing_serialize_destroys_every_tree(void** state)
     }
 }
 
-static void success_attaches_value_trees(void** state)
+static void success_serializes_value_trees(void** state)
 {
     size_t i;
 
@@ -686,7 +613,7 @@ static void success_attaches_value_trees(void** state)
         fut = k_apis[i].call(ctx, trees, FAULT_NONE);
         assert_int_equal(PUBNUB_IN_PROGRESS, pubnub_future_status(fut));
         assert_int_equal(1, s_send_count);
-        assert_int_equal(k_apis[i].n_consumed, s_mock.consumed_trees);
+        assert_int_equal(k_apis[i].n_serialized, s_mock.serialized_trees);
         assert_all_trees_consumed(&k_apis[i]);
         pubnub_future_release(fut);
         pubnub_destroy(ctx);
@@ -694,7 +621,7 @@ static void success_attaches_value_trees(void** state)
 }
 
 /* Allocator faults reach the feature state and the body buffer; serializer
- * faults reach every node creation, attach and the final serialize. */
+ * faults reach the serialization of every tree that carries a value. */
 static void sweep(const api_case_t* api, int fault_allocator, int min_fault_points)
 {
     int n;
@@ -744,7 +671,7 @@ static void serializer_failure_at_every_step_consumes_trees(void** state)
 
     (void)state;
     for (i = 0; i < API_COUNT; ++i) {
-        sweep(&k_apis[i], 0, 5);
+        sweep(&k_apis[i], 0, k_apis[i].n_serialized);
     }
 }
 
@@ -830,7 +757,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(validation_failure_destroys_every_tree),
         cmocka_unit_test(missing_serialize_destroys_every_tree),
-        cmocka_unit_test(success_attaches_value_trees),
+        cmocka_unit_test(success_serializes_value_trees),
         cmocka_unit_test(serializer_failure_at_every_step_consumes_trees),
         cmocka_unit_test(allocator_failure_at_every_step_consumes_trees),
         cmocka_unit_test(invalid_context_leaves_trees_with_caller),
