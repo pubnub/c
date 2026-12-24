@@ -34,7 +34,10 @@ Include docs/, project rules, harness config, skills and agents that apply. -->
 
 <!-- Spec requirements SR-n, derived from intent R-n / AC-n. Every intent R-n appears in at
 least one row (retired R ids excluded). One behavior per row. Testable.
-Verification column: T ids from S12, or "review: <reviewer> — <reason>" when no test can prove it. -->
+Verification column: T ids from S12 separated by commas, or "review: <reviewer> — <reason>" when no
+test can prove it. The reason stands in the cell, not in a note below the table. Example rows:
+| SR-2 | R-2 | … | T-2, T-3 |
+| SR-3 | R-2 | … | review: <reviewer> — <why no test can prove it> | -->
 
 | SR   | Derived from | Requirement | Verification |
 | ---- | ------------ | ----------- | ------------ |

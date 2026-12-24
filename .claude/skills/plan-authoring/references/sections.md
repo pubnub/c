@@ -37,7 +37,9 @@ test commands run during execution. **Inputs read** lists every source from auth
 ### P2 Execution rules
 
 **[V]** Has the subsections Test strategy, Edit paths, Protected paths, Commit policy, Stop
-conditions. **[V]** Test strategy matches front matter. Test strategy values:
+conditions. **[V]** Test strategy matches front matter. **[V]** The Edit paths code block stands
+directly below its label. Its paths are relative to the checkout, without `..`, and a folder ends
+with a slash (`src/core/`); without the slash the entry names one file. Test strategy values:
 
 - `red-first` — tests for each T are written first, a red-gate step proves they fail for the
   expected reason, then code makes them pass.
@@ -54,22 +56,29 @@ tool set allow the files it must edit (harness roles)?
 
 ### P4 Traceability
 
-**[V]** Every spec SR appears exactly once. **[V]** Every step id referenced exists.
+**[V]** Every spec SR appears exactly once, and no other id. **[V]** Every step id referenced
+exists. **[V]** An SR without T ids has `—` in that cell, a `review:` entry in spec S2, and a step
+of type `review` in "Verified in". **[V]** red-first: the T ids of a row are those of the SR's cell
+in spec S2, separated by commas, and each has a P5 row with the same T and SR.
 
 ### P5 Red tests
 
 **[V]** Required table when `red-first`; `N/A — test_strategy: <value>` otherwise. **[V]** Every T
-in the table is in `Implements` of a `test` step before the `red-gate` step. Questions: is the
-expected failure the right one (assertion failure, not a compile error in an unrelated file)? If a
-test cannot fail first (for example a build-matrix check), say why and use the expected failure kind
-`cannot-fail-first — <reason>` and a review entry.
+in the table is in `Implements` of a `test` step before the `red-gate` step. **[V]** Every row is in
+the P4 row of its SR. Questions: is the expected failure the right one (assertion failure, not a
+compile error in an unrelated file)? If a test cannot fail first (for example a build-matrix check),
+start the expected-failure cell with cannot-fail-first — <reason>, as plain text without backticks,
+and name a `review` step in "Verified in" of the SR's P4 row. **[V]** The marker has a reason and
+that review step.
 
 ### P6 Steps
 
 **[V]** Each `### ST-n — title` block has all fields, in order: Type, Depends on, Owner, Implements,
 Files, Do, Verify, Expected, Done when, On failure. **[V]** `Depends on` references earlier steps
 only. **[V]** Every file in `Files` is inside P2 Edit paths, or the step is a `human-gate`. **[V]**
-red-first: one `red-gate` step; all `code` steps come after it. Step sizing:
+A `setup`, `test` or `red-gate` step names all its files on the `Files` line itself, separated by
+commas; do not wrap that line between files. **[V]** red-first: one `red-gate` step; all `code`
+steps come after it. Step sizing:
 
 - One step = one verifiable change. Usually 1–3 files.
 - Every step has a command in Verify. `human-gate` and `review` steps use a check the executor can

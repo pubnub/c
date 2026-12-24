@@ -145,6 +145,16 @@ def check_skills():
             fail("SKILL WITHOUT DESCRIPTION", skill)
 
 
+# Each authoring skill is self-contained, so it carries its own copy of the shared scripts.
+def check_script_copies():
+    skills = sorted(glob.glob(".claude/skills/*-authoring"))
+    for name in ("sdlc_check.py", "document_approval.py"):
+        copies = [os.path.join(skill, "scripts", name) for skill in skills]
+        missing = [p for p in copies if not os.path.isfile(p)]
+        if missing or len({read(p) for p in copies}) > 1:
+            fail("SCRIPT COPIES DIFFER", f"{name}: {', '.join(missing or copies)} must be identical copies")
+
+
 # 1. Backticked repo paths ------------------------------------------------------------------
 def check_paths():
     roots = {p.split("/")[0] for p in subprocess.check_output(["git", "ls-files"], text=True).split("\n") if p}
@@ -389,7 +399,7 @@ def check_envelopes():
         fail("REVIEW ENVELOPE", "the two reviewer envelopes differ (only `scope` and `role` may differ)")
 
 
-ORDER = [check_links, check_skills, check_paths, check_headings, check_profiles, check_commands,
+ORDER = [check_links, check_skills, check_script_copies, check_paths, check_headings, check_profiles, check_commands,
          check_workflows, check_phrases, check_owners, check_envelopes]
 for step in ORDER:
     step()

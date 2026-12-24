@@ -32,12 +32,17 @@ Questions:
 
 ### S2 Requirements
 
-**[V]** Every non-retired intent `R-n` appears in "Derived from". **[V]** Every `SR` has a `T` id or
-`review:` entry. Questions:
+**[V]** Every non-retired intent `R-n` appears in "Derived from". **[V]** Every Verification cell
+holds `T` ids separated by commas (`T-1, T-2`), or exactly `review: <reviewer> — <reason>` with both
+parts filled. **[V]** `SR` ids are unique and every row has four cells; write a `|` inside a cell as
+`\|`. The plan stage reads this table from the approved spec, so a wrong cell found there costs a
+second approval. Questions:
 
 - Does each SR describe one observable behavior with a pass/fail outcome?
 - Does any intent AC lack an SR that proves it?
 - Did project rules add obligations (parity, ABI, logging) that need their own SR?
+- For each `review:` cell: does the cell itself say why no test can prove the SR? A note below the
+  table is not read.
 
 ### S3 Behavior
 
@@ -116,6 +121,8 @@ implementation. Questions:
   without a test needs a review entry with the reason.
 - What does each test protect (Purpose)? Could a test-writing agent write it from this row alone?
 - Which test level proves each SR? Which project test target/runner hosts it?
+- If the project matches test results by registered test name: does each T of one SR have its own
+  registered test? Two cases inside one registered test are one T.
 - Which fixtures and doubles are needed and where do they live?
 - What cannot be tested, and which reviewer proves it with which checklist?
 - Could each T fail before the change (red-first)? If not, why? The plan uses this when the engineer

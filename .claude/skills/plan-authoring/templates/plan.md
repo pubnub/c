@@ -62,7 +62,8 @@ coordinating conversation. "human" = the engineer. -->
 
 <!-- Every spec SR appears once.
 | SR | T ids | Implemented in | Verified in |
-Review-only SRs: "Verified in" names the review step. -->
+T ids are those of the SR in spec S2, separated by commas.
+Review-only SRs: T ids is "—" and "Verified in" names the review step. -->
 
 | SR   | T ids | Implemented in | Verified in |
 | ---- | ----- | -------------- | ----------- |
@@ -75,6 +76,8 @@ Review-only SRs: "Verified in" names the review step. -->
 Use the target project's proof rules to fill Test target / command.
 When the verifier matches a registered test name, put that exact name here
 and put the invocation in P6 or P7.
+A test that cannot fail first: start the last cell with cannot-fail-first — <reason>, without
+backticks, and name a review step in "Verified in" of the SR's P4 row.
 Write and register these tests before the red-gate step. Production edits come after it. -->
 
 ## P6. Steps
@@ -86,7 +89,7 @@ Write and register these tests before the red-gate step. Production edits come a
 - **Depends on:** none | ST-n, ST-m
 - **Owner:** <role from P3>
 - **Implements:** SR-n, T-n | none
-- **Files:** `path` (create|edit|delete), …  | none
+- **Files:** `path` (create|edit|delete), …  | none   (all files on this one line)
 - **Do:**
   1. <exact instruction: symbol names, signatures, values from spec; no choices>
 - **Verify:** `<command>`

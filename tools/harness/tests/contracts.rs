@@ -10966,3 +10966,432 @@ fn hooks_template_matches_required_matchers() {
         }
     }
 }
+
+/// The shipped authoring examples, edited per test and checked by the skills' own validator.
+struct AuthoredDocuments {
+    dir: tempfile::TempDir,
+    intent: String,
+    spec: String,
+    plan: String,
+}
+
+const EXAMPLE_REVIEW_CELL: &str = "review: sdk-contract-reviewer — no test can observe it";
+
+/// Replace the only occurrence of `from`: a fixture edit that matches nothing is a broken test.
+fn swap(text: &mut String, from: &str, to: &str) {
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    *text = text.replace(from, to);
+}
+
+impl AuthoredDocuments {
+    /// `None` without `python3`, as the ratchet tests do.
+    fn new() -> Option<Self> {
+        let python = Command::new("python3").arg("--version").output();
+        if !python.is_ok_and(|o| o.status.success()) {
+            return None;
+        }
+        let example = |kind: &str| {
+            let path = format!(".claude/skills/{kind}-authoring/examples/approved-sdk-{kind}.md");
+            fs::read_to_string(sdk_root().join(path))
+                .unwrap()
+                .replace("\r\n", "\n")
+        };
+        Some(Self {
+            dir: tempfile::tempdir().unwrap(),
+            intent: example("intent"),
+            spec: example("spec"),
+            plan: example("plan"),
+        })
+    }
+
+    fn script(&self, kind: &str, args: &[&str]) -> (bool, String) {
+        let script = format!(".claude/skills/{kind}-authoring/scripts/sdlc_check.py");
+        let o = Command::new("python3")
+            .arg("-B")
+            .arg(sdk_root().join(script))
+            .args(args)
+            .env("PYTHONUTF8", "1")
+            .current_dir(self.dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            o.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        (o.status.success(), String::from_utf8(o.stdout).unwrap())
+    }
+
+    /// Write the three documents, with the plan linked to the spec as it is now.
+    fn write(&self) {
+        let put = |name: &str, text: &str| fs::write(self.dir.path().join(name), text).unwrap();
+        put("intent.md", &self.intent);
+        put("spec.md", &self.spec);
+        let hash = self.script("spec", &["hash", "spec.md"]).1;
+        let plan: Vec<String> = self
+            .plan
+            .lines()
+            .map(|line| match line.starts_with("spec_checksum:") {
+                true => format!("spec_checksum: \"{}\"", hash.trim()),
+                false => line.to_owned(),
+            })
+            .collect();
+        put("plan.md", &(plan.join("\n") + "\n"));
+    }
+
+    fn validate(&self, kind: &str) -> (bool, String) {
+        self.write();
+        let file = format!("{kind}.md");
+        let mut args = vec!["validate", "--kind", kind, file.as_str()];
+        if kind == "intent" {
+            args.extend(["--part", "all"]);
+        }
+        self.script(kind, &args)
+    }
+
+    fn accepts(&self, kind: &str) {
+        let (ok, out) = self.validate(kind);
+        assert!(ok, "{kind}: {out}");
+    }
+
+    fn refuses(&self, kind: &str, needles: &[&str]) {
+        let (ok, out) = self.validate(kind);
+        assert!(!ok, "{kind} accepted; expected {needles:?}");
+        for needle in needles {
+            assert!(out.contains(needle), "{needle:?} not in:\n{out}");
+        }
+    }
+
+    fn sr3_cell(&mut self, cell: &str) {
+        swap(
+            &mut self.spec,
+            "| T-3          |\n",
+            &format!("| {cell} |\n"),
+        );
+    }
+
+    /// Make SR-3 reviewed-only in both documents; `steps` is the P4 cell that names the review.
+    fn reviewed_sr3(&mut self, steps: &str) {
+        self.sr3_cell(EXAMPLE_REVIEW_CELL);
+        swap(
+            &mut self.plan,
+            "| SR-3 | T-3   | ST-5           | ST-6        |",
+            &format!("| SR-3 | — | ST-5 | {steps} |"),
+        );
+        let row = self
+            .plan
+            .lines()
+            .find(|l| l.starts_with("| T-3 | SR-3 |"))
+            .unwrap()
+            .to_owned();
+        swap(&mut self.plan, &format!("{row}\n"), "");
+        swap(
+            &mut self.plan,
+            "## P7. Final verification",
+            "### ST-7 — Review the limit\n\n- **Type:** review\n- **Depends on:** ST-6\n\
+             - **Owner:** main\n- **Implements:** SR-3\n- **Files:** none\n- **Do:**\n  1. Inspect it.\n\
+             - **Verify:** `git diff`\n- **Expected:** exit 0\n- **Done when:** the limit was inspected.\n\
+             - **On failure:** stop per P2.\n\n## P7. Final verification",
+        );
+    }
+}
+
+#[test]
+fn authoring_examples_pass_their_own_validators() {
+    let Some(mut docs) = AuthoredDocuments::new() else {
+        return;
+    };
+    for kind in ["intent", "spec", "plan"] {
+        docs.accepts(kind);
+    }
+    docs.reviewed_sr3("ST-7");
+    docs.accepts("spec");
+    docs.accepts("plan");
+}
+
+#[test]
+fn spec_review_cell_needs_a_reviewer_and_a_reason() {
+    let Some(base) = AuthoredDocuments::new() else {
+        return;
+    };
+    let with = |cell: &str| {
+        let mut docs = AuthoredDocuments::new().unwrap();
+        docs.sr3_cell(cell);
+        docs
+    };
+    base.accepts("spec");
+    for cell in [
+        EXAMPLE_REVIEW_CELL,
+        "review: reviewer - reason",
+        "T-3",
+        "T-2, T-3",
+        "`T-3`",
+    ] {
+        with(cell).accepts("spec");
+    }
+    for cell in [
+        "review: reviewer",
+        "review: reviewer —",
+        "review: reviewer: reason",
+        "review: reviewer—reason",
+        "review: — reason",
+        "review: - reason",
+        "`review: reviewer — reason`",
+        "by review: reviewer — reason",
+    ] {
+        with(cell).refuses(
+            "spec",
+            &[
+                "S2: SR-3",
+                "review: <reviewer> — <reason>",
+                "not in a note below the table",
+            ],
+        );
+    }
+}
+
+/// The cases of `spec_review_cell_needs_a_reviewer_and_a_reason` and of the T id rule, asked of
+/// the CLI: a cell the CLI refuses at the plan stage is refused by the validator at the spec stage.
+#[test]
+fn spec_validator_refuses_every_verification_cell_the_cli_refuses() {
+    if AuthoredDocuments::new().is_none() {
+        return;
+    }
+    let r = Repo::new();
+    let dir = r.runtime().join("task");
+    fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("task.json");
+    for (cell, tests, cli_accepts) in [
+        ("review: reviewer — reason", "", true),
+        ("review: reviewer - reason", "", true),
+        ("review: reviewer", "", false),
+        ("review: reviewer—reason", "", false),
+        ("`review: reviewer — reason`", "", false),
+        ("T-2, T-3", "T-2, T-3", true),
+        ("T-2 T-3", "T-2, T-3", true),
+        ("T-2; T-3", "T-2, T-3", false),
+        ("T-2/T-3", "T-2, T-3", false),
+        ("(T-3)", "T-3", false),
+    ] {
+        let mut docs = AuthoredDocuments::new().unwrap();
+        docs.sr3_cell(cell);
+        let validated = docs.validate("spec");
+        fs::write(dir.join("spec.md"), &docs.spec).unwrap();
+        fs::write(
+            &input,
+            json!({"schema_version":1,"kind":"sdk","baseline":"HEAD","profiles":["phase"],
+                "requirements":[{"id":"SR-3","outcome":"x","evidence_required":["unit"]}],
+                "decisions":{},"unresolved":[],"review_scopes":["s"]})
+            .to_string(),
+        )
+        .unwrap();
+        let red: String = tests
+            .split(", ")
+            .filter(|t| !t.is_empty())
+            .map(|t| format!("| {t} | SR-3 | test_{} | fails |\n", &t[2..]))
+            .collect();
+        fs::write(
+            dir.join("plan.md"),
+            format!(
+                "## P4. Traceability\n| SR | T ids | Implemented in | Verified in |\n|---|---|---|---|\n\
+                 | SR-3 | {tests} | ST-1 | ST-2 |\n## P5. Red tests\n| T | SR | Test | Expected |\n\
+                 |---|---|---|---|\n{red}## P6. Steps\n### ST-2 — Review\n- **Type:** review\n\
+                 - **Done when:** inspected\n"
+            ),
+        )
+        .unwrap();
+        let out = r.call(&["task-assess", "--input", input.to_str().unwrap(), "--json"]);
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let refused = report["gaps"].as_array().unwrap().iter().any(|gap| {
+            let gap = gap.as_str().unwrap();
+            gap.starts_with("SR-3: reviewed-only needs") || gap.contains("differ from spec.md S2")
+        });
+        assert_eq!(!refused, cli_accepts, "{cell}: {}", report["gaps"]);
+        assert_eq!(validated.0, cli_accepts, "{cell}: {}", validated.1);
+    }
+}
+
+#[test]
+fn plan_gate_names_the_spec_cell_to_correct_and_the_new_approval() {
+    let Some(mut docs) = AuthoredDocuments::new() else {
+        return;
+    };
+    docs.write();
+    let gate = ["gate", "--kind", "plan", "spec.md"];
+    let (ok, out) = docs.script("plan", &gate);
+    assert!(ok, "{out}");
+    docs.sr3_cell("review: reviewer");
+    docs.write();
+    let (ok, out) = docs.script("plan", &gate);
+    assert!(!ok, "{out}");
+    for needle in [
+        "spec: S2: SR-3",
+        "review: <reviewer> — <reason>",
+        "spec-authoring",
+        "approved again",
+    ] {
+        assert!(out.contains(needle), "{needle}: {out}");
+    }
+}
+
+#[test]
+fn spec_requirement_rows_have_the_shape_the_cli_reads() {
+    let Some(mut docs) = AuthoredDocuments::new() else {
+        return;
+    };
+    // An escaped pipe is text, not a cell border.
+    swap(
+        &mut docs.spec,
+        "`limit` is sent as given",
+        "`a \\| b` is sent as given",
+    );
+    docs.accepts("spec");
+    let edits: [(&str, &str, &str); 4] = [
+        ("| T-3          |\n", "| T-3\n", "must end with '|'"),
+        ("| T-3          |\n", "| T-3 | extra |\n", "needs 4 cells"),
+        (
+            "| SR-3 | R-2, AC-2",
+            "| SR-2 | R-2, AC-2",
+            "S2: duplicate id SR-2",
+        ),
+        (
+            "| T-3          |\n",
+            "| T-2; T-3 |\n",
+            "separate T ids with a comma",
+        ),
+    ];
+    for (from, to, needle) in edits {
+        let mut docs = AuthoredDocuments::new().unwrap();
+        swap(&mut docs.spec, from, to);
+        docs.refuses("spec", &["S2: ", needle]);
+    }
+}
+
+#[test]
+fn plan_traceability_agrees_with_the_spec_and_the_red_tests() {
+    if AuthoredDocuments::new().is_none() {
+        return;
+    }
+    const P4: &str = "| SR-3 | T-3   | ST-5           | ST-6        |";
+    let edits: [(&str, &str, &str); 7] = [
+        (
+            P4,
+            "| SR-3 | T-2 | ST-5 | ST-6 |",
+            "P4: SR-3 test ids differ from spec S2",
+        ),
+        (
+            P4,
+            "| SR-3 | T-3; | ST-5 | ST-6 |",
+            "P4: SR-3 test ids differ from spec S2",
+        ),
+        (P4, "| SR-3 | — | ST-5 | ST-6 |", "P4: SR-3 has no T id"),
+        (P4, "| SR-3 | T-3 | ST-5 |", "P4: table row needs 4 cells"),
+        (
+            "| T-3 | SR-3 |",
+            "| T-3 | SR-2 |",
+            "P4: SR-3 T-3 has no P5 row",
+        ),
+        (
+            "| T-3 | SR-3 |",
+            "| T-3 | SR-2 |",
+            "P5: T-3 for SR-2 is not in the P4 row",
+        ),
+        (
+            P4,
+            "| SR-3 | T-3 | ST-5 | ST-6 |\n| SR-9 | T-3 | ST-5 | ST-6 |",
+            "P4: SR-9 is not in spec S2",
+        ),
+    ];
+    for (from, to, needle) in edits {
+        let mut docs = AuthoredDocuments::new().unwrap();
+        swap(&mut docs.plan, from, to);
+        docs.refuses("plan", &[needle]);
+    }
+    // A reviewed-only requirement needs a step of type review in "Verified in".
+    let mut docs = AuthoredDocuments::new().unwrap();
+    docs.reviewed_sr3("ST-6");
+    docs.refuses("plan", &["P4: SR-3 has no T id", "review step"]);
+}
+
+#[test]
+fn plan_red_exception_needs_its_exact_form_and_a_review_step() {
+    if AuthoredDocuments::new().is_none() {
+        return;
+    }
+    let with = |cell: &str, verified: &str| {
+        let mut docs = AuthoredDocuments::new().unwrap();
+        docs.reviewed_sr3("ST-7");
+        docs.spec = docs.spec.replace(EXAMPLE_REVIEW_CELL, "T-3");
+        swap(
+            &mut docs.plan,
+            "| SR-3 | — | ST-5 | ST-7 |",
+            &format!("| SR-3 | T-3 | ST-5 | {verified} |"),
+        );
+        swap(
+            &mut docs.plan,
+            "\n## P6. Steps",
+            &format!("| T-3 | SR-3 | test_limit | {cell} |\n\n## P6. Steps"),
+        );
+        docs
+    };
+    with("cannot-fail-first — a build check", "ST-7").accepts("plan");
+    with("cannot-fail-first - a build check", "ST-6, ST-7").accepts("plan");
+    with("already-satisfied — the clamp exists", "ST-6").accepts("plan");
+    with("limit 150, expected 100", "ST-6").accepts("plan");
+    with("cannot-fail-first — a build check", "ST-6")
+        .refuses("plan", &["P5: T-3 is cannot-fail-first", "review step"]);
+    for cell in [
+        "cannot-fail-first",
+        "cannot-fail-first: a build check",
+        "`cannot-fail-first — a build check`",
+        "already-satisfied",
+        "`already-satisfied` — the clamp exists",
+    ] {
+        with(cell, "ST-7").refuses("plan", &["P5: T-3", "— <reason>", "without backticks"]);
+    }
+    with("", "ST-7").refuses("plan", &["P5: T-3 has no expected failure"]);
+}
+
+#[test]
+fn plan_edit_paths_are_read_as_the_scope_check_reads_them() {
+    if AuthoredDocuments::new().is_none() {
+        return;
+    }
+    const PATHS: &str = "**Edit paths:**\n\n```\nSources/PubNub/APIs/MessageActionsRouter.swift\n\
+                         Sources/PubNub/PubNub.swift\nSources/PubNub/Models/PubNubBoundedPage.swift\n";
+    let with = |paths: &str| {
+        let mut docs = AuthoredDocuments::new().unwrap();
+        swap(&mut docs.plan, PATHS, paths);
+        docs
+    };
+    with("**Edit paths:**\n\n```\nSources/PubNub/\n").accepts("plan");
+    with("**Edit paths:**\n\n```\nSources/PubNub\n").refuses("plan", &["write Sources/PubNub/"]);
+    for bad in ["/Sources/", "../Sources/"] {
+        with(&format!("{PATHS}{bad}\n")).refuses("plan", &["P2: edit path", bad]);
+    }
+    with(&PATHS.replacen("\n\n", "\n\nEverything below.\n\n", 1)).refuses(
+        "plan",
+        &["P2: Edit paths needs a code block", "directly below"],
+    );
+}
+
+#[test]
+fn plan_test_step_files_stand_on_one_line() {
+    if AuthoredDocuments::new().is_none() {
+        return;
+    }
+    const FILES: &str = "- **Files:** `Sources/PubNub/Models/PubNubBoundedPage.swift` (create), `Sources/PubNub/PubNub.swift`\n  (edit)\n";
+    for (files, ok) in [
+        ("- **Files:** `Sources/PubNub/Models/PubNubBoundedPage.swift` (create), `Sources/PubNub/PubNub.swift` (edit)\n", true),
+        ("- **Files:** `Sources/PubNub/Models/PubNubBoundedPage.swift` (create),\n  `Sources/PubNub/PubNub.swift` (edit)\n", false),
+        ("- **Files:**\n  - `Sources/PubNub/Models/PubNubBoundedPage.swift` (create)\n", false),
+    ] {
+        let mut docs = AuthoredDocuments::new().unwrap();
+        swap(&mut docs.plan, FILES, files);
+        if ok {
+            docs.accepts("plan");
+        } else {
+            docs.refuses("plan", &["ST-1: ", "on the Files line itself"]);
+        }
+    }
+}

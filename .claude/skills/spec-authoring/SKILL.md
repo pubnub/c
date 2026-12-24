@@ -137,7 +137,9 @@ repositories for naming and parity, public service docs, related GitHub issues/P
    temp write. It records `intent_checksum`.
 4. Fill S1–S15 using each section's guiding questions and the environment profile.
 5. Build S2 first: one SR per behavior, covering every intent `R-n` and `AC-n`. Then S12 so every SR
-   has a T or a review entry. Then the other sections.
+   has a T or a review entry. When no test can prove an SR, write `review: <reviewer> — <reason>` in
+   its Verification cell, with the reason in the cell and not in a note below the table. Then the
+   other sections.
 6. Every gap becomes `SOQ-n` in S16. The section body says `Pending — see SOQ-n`.
 7. Write each design choice as `D-n` in S13 with options and rationale. Ask the engineer to confirm
    every `D-n` you propose (Step 4) — a proposal is an open question until confirmed.

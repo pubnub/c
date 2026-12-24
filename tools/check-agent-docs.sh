@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Check agent-facing Markdown: links, skill names, repo paths, headings, profile and command names,
-# workflow files, forbidden phrases, owner pointers and reviewer envelopes (logic in
-# tools/check-agent-docs.py). Needs no harness binary; CLI-backed categories report
-# "skipped: harness unavailable" without it. Exits 1 after listing every failing category.
+# workflow files, forbidden phrases, owner pointers, reviewer envelopes and identical copies of the
+# authoring scripts (logic in tools/check-agent-docs.py). Needs no harness binary; CLI-backed
+# categories report "skipped: harness unavailable" without it. Exits 1 after listing every failing
+# category.
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT" || exit 1

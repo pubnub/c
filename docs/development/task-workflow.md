@@ -89,10 +89,11 @@ What each artifact holds:
   inner cmocka case name with `task-red --case TEST=TEXT`: the Red record stores it, and
   `red-record.md` is its view. Without a Red record file the hand-written `red-baseline.md` applies.
 - **Reviewed-only requirements.** In the spec's Requirements table (S2), use
-  `review: reviewer — reason` with a concrete, nonblank reason in Verification. Leave T IDs empty in
-  Traceability (P4), omit the requirement from Red tests (P5), and point Verified in to a review
-  step in Steps (P6) with a concrete Done when condition. The CLI derives `reviewed_only` from this
-  linkage. Required review scopes still apply.
+  `review: reviewer — reason` with a concrete, nonblank reason in the Verification cell itself, not
+  in a note below the table: the validator of the spec skill refuses the short form. Leave T IDs
+  empty in Traceability (P4), omit the requirement from Red tests (P5), and point Verified in to a
+  review step in Steps (P6) with a concrete Done when condition. The CLI derives `reviewed_only`
+  from this linkage. Required review scopes still apply.
 
 `task.json` holds, per requirement, only these fields (fields: `schema --name task`):
 

@@ -85,12 +85,15 @@ P2_LABELS = ["Test strategy", "Edit paths", "Protected paths", "Commit policy",
              "Stop conditions"]
 
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+CELL_BORDER_RE = re.compile(r"(?<!\\)\|")  # an escaped pipe is text of the cell
 CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.S)  # code is exempt from placeholder checks
 PLACEHOLDER_RE = re.compile(r"<(?!https?:|mailto:|!--|br\s*/?>)[^>\n]{1,80}>")
 HEDGE_RE = re.compile(r"\b(INFERRED|TBD|TODO|possibly|probably|maybe)\b|\babout \d+", re.I)
 CHOICE_RE = re.compile(r"\b(as needed|if needed|as appropriate|etc\.|and so on|decide|choose|"
                        r"consider|figure out|accordingly)\b", re.I)
 NA_RE = re.compile(r"^\s*N/A\s+[—-]\s+\S")
+REVIEW_FORM = "review: <reviewer> — <reason>"
+RED_EXCEPTIONS = ("cannot-fail-first", "already-satisfied")
 
 
 # ─── shared helpers ───────────────────────────────────────────────────────
@@ -216,8 +219,65 @@ def table_rows(body):
         ln = ln.strip()
         if not ln.startswith("|") or re.match(r"^\|[\s\-|:]+\|$", ln):
             continue
-        rows.append([c.strip() for c in ln.strip("|").split("|")])
+        rows.append([c.strip() for c in CELL_BORDER_RE.split(ln.strip("|"))])
     return rows[1:] if rows else []
+
+
+# The checks below hold a document to what the project's plan gate reads from it later, so that an
+# approved document does not have to be edited, and approved again, for its format.
+
+def check_table_shape(body, sid, width, errors):
+    """Every table line of a section ends with '|' and has `width` cells."""
+    for ln in body.splitlines():
+        ln = ln.strip()
+        if not ln.startswith("|"):
+            continue
+        if len(ln) < 2 or not ln.endswith("|"):
+            errors.append("%s: table row must end with '|': %s" % (sid, ln))
+        elif len(CELL_BORDER_RE.split(ln[1:-1])) != width:
+            errors.append("%s: table row needs %d cells (write a '|' inside a cell as '\\|'): %s"
+                          % (sid, width, ln))
+
+
+def t_ids(cell):
+    """T ids of a table cell: only commas, spaces and backticks separate them."""
+    return [t for t in re.split(r"[, `]", cell) if re.fullmatch(r"T-[0-9]+", t)]
+
+
+def review_entry(cell):
+    """(reviewer, reason) of a 'review:' cell, a missing part empty; None for any other cell."""
+    if not cell.startswith("review:"):
+        return None
+    value = cell[len("review:"):]
+    for separator in (" — ", " - "):
+        if separator in value:
+            reviewer, reason = value.split(separator, 1)
+            return reviewer.strip(), reason.strip()
+    return value.strip(), ""
+
+
+def check_requirement_rows(s2, errors):
+    """S2 rules that the plan stage depends on: row shape, unique ids, Verification cells."""
+    check_table_shape(s2, "S2", 4, errors)
+    seen = set()
+    for c in table_rows(s2):
+        if len(c) < 4 or not re.fullmatch(r"SR-\d+", c[0]):
+            continue
+        if c[0] in seen:
+            errors.append("S2: duplicate id %s" % c[0])
+        seen.add(c[0])
+        review = review_entry(c[3])
+        named = set(re.findall(r"\bT-\d+\b", c[3]))
+        if review is not None:
+            complete = all(review)
+        else:
+            complete = bool(named) or "review:" not in c[3]
+        if not complete:
+            errors.append("S2: %s Verification must read '%s', all of it in the cell and not in a "
+                          "note below the table; found '%s'" % (c[0], REVIEW_FORM, c[3]))
+        elif review is None and named != set(t_ids(c[3])):
+            errors.append("S2: %s separate T ids with a comma and nothing else; found '%s'"
+                          % (c[0], c[3]))
 
 
 def check_questions(body, prefix, targets, errors, sid):
@@ -290,6 +350,12 @@ def spec_gate(spec_path, base_dir, errors):
                       % fm.get("stage"))
     if str(fm.get("open_questions")) != "0":
         errors.append("spec: open_questions=%s, need 0" % fm.get("open_questions"))
+    s2_errors = []
+    check_requirement_rows(sections(body)[1].get("S2", ""), s2_errors)
+    if s2_errors:
+        errors += ["spec: " + e for e in s2_errors]
+        errors.append("spec: the plan cannot use these S2 rows — reopen the spec with "
+                      "spec-authoring, correct them and have the spec approved again")
     ipath = resolve(spec_path, fm.get("intent_path", "intent.md"), base_dir)
     ibody = intent_gate(ipath, errors)
     if ibody is not None and fm.get("intent_checksum") != body_hash(ipath):
@@ -526,6 +592,7 @@ def validate_spec(path, base_dir, upstream_only):
 
     r_ids, _ = intent_ids(ibody) if ibody else ([], [])
     rows = table_rows(b.get("S2", ""))
+    check_requirement_rows(b.get("S2", ""), errors)
     sr_ids, derived, sr_t = [], set(), {}
     for c in rows:
         if not c or c[0].startswith("~~"):
@@ -538,8 +605,8 @@ def validate_spec(path, base_dir, upstream_only):
         if not c[2]:
             errors.append("S2: %s has empty requirement" % c[0])
         ts = re.findall(r"\bT-\d+\b", c[3])
-        if not ts and not re.search(r"review:\s*\S", c[3]):
-            errors.append("S2: %s has no T id or 'review: <reviewer>'" % c[0])
+        if not ts and "review:" not in c[3]:
+            errors.append("S2: %s has no T id or '%s'" % (c[0], REVIEW_FORM))
         sr_t[c[0]] = ts
     if not sr_ids:
         errors.append("S2: no SR rows")
@@ -608,6 +675,62 @@ def parse_steps(p6, errors):
     return steps
 
 
+def check_red_exception(tid, cell, errors):
+    """The marker that starts an expected-failure cell; None when there is none."""
+    if not cell:
+        errors.append("P5: %s has no expected failure" % tid)
+    m = re.match(r"[`*\"'(]*(%s)\b" % "|".join(RED_EXCEPTIONS), cell)
+    if not m:
+        return None
+    if not re.match(r"%s\s+[—-]\s*\S" % m.group(1), cell):
+        errors.append("P5: %s expected failure must read '%s — <reason>', without backticks; "
+                      "found '%s'" % (tid, m.group(1), cell))
+    return m.group(1)
+
+
+def check_traceability(p4_rows, p5_rows, s2_rows, steps, red_first, errors):
+    """P4 against S2, P5 and the review steps of P6."""
+    reviews = {sid for sid, v in steps
+               if v.get("Type", "").strip("` ") == "review" and v.get("Done when")}
+    spec = {c[0]: c[3] for c in s2_rows if len(c) >= 4}
+    red, mapped = {}, set()
+    for tid, sr, _, expected in (c for c in p5_rows if len(c) == 4):
+        red[(tid, sr.strip("`"))] = check_red_exception(tid, expected, errors)
+    for sr, tests, _, verified in (c for c in p4_rows if len(c) == 4):
+        if sr not in spec:
+            errors.append("P4: %s is not in spec S2" % sr)
+            continue
+        ids = set(t_ids(tests))
+        reviewed = bool(reviews & set(re.split(r"[, `]", verified)))
+        if not ids and tests in ("", "—", "-", "none", "N/A"):
+            if not reviewed or review_entry(spec[sr]) is None:
+                errors.append("P4: %s has no T id, so spec S2 must say '%s' and 'Verified in' must "
+                              "name a review step of P6" % (sr, REVIEW_FORM))
+            continue
+        if not red_first:
+            continue
+        if ids != set(t_ids(spec[sr])):
+            errors.append("P4: %s test ids differ from spec S2: '%s' here, '%s' there (separate "
+                          "them with a comma)" % (sr, tests, spec[sr]))
+        for tid in sorted(ids):
+            mapped.add((tid, sr))
+            if (tid, sr) not in red:
+                errors.append("P4: %s %s has no P5 row" % (sr, tid))
+            elif red[(tid, sr)] == "cannot-fail-first" and not reviewed:
+                errors.append("P5: %s is cannot-fail-first, so 'Verified in' of %s in P4 must name "
+                              "a review step of P6" % (tid, sr))
+    for tid, sr in red:
+        if (tid, sr) not in mapped:
+            errors.append("P5: %s for %s is not in the P4 row of that requirement" % (tid, sr))
+
+
+def edit_path(line):
+    """Path of an Edit paths line: its first word, without a list marker, backticks and './'."""
+    line = re.sub(r"^[-*] ", "", line.strip()).strip().strip("`")
+    token = (line.split() or [""])[0].strip("`")
+    return token[2:] if token.startswith("./") else token
+
+
 def validate_plan(path, base_dir, upstream_only):
     errors = []
     _, fm, body, has_fm = load(path)
@@ -645,10 +768,14 @@ def validate_plan(path, base_dir, upstream_only):
     m = re.search(r"\*\*Test strategy:\*\*\s*`?([a-z-]+)", p2)
     if m and m.group(1) != strategy:
         errors.append("P2: test strategy '%s' differs from front matter '%s'" % (m.group(1), strategy))
-    em = re.search(r"\*\*Edit paths:\*\*.*?```[a-z]*\n(.*?)```", p2, re.S)
-    edit_paths = [ln.strip().rstrip("/") for ln in em.group(1).splitlines() if ln.strip()] if em else []
+    em = re.search(r"^\s*\*\*Edit paths:\*\*[^\n]*\n\s*```[a-z]*\n(.*?)```", p2, re.S | re.M)
+    edit_paths = [edit_path(ln) for ln in em.group(1).splitlines() if edit_path(ln)] if em else []
     if not edit_paths:
-        errors.append("P2: Edit paths needs a code block with at least one path")
+        errors.append("P2: Edit paths needs a code block with at least one path, directly below "
+                      "the '**Edit paths:**' line")
+    for p in edit_paths:
+        if p.startswith("/") or ".." in p.split("/"):
+            errors.append("P2: edit path must be relative to the checkout, without '..': %s" % p)
 
     # P6 steps
     steps = parse_steps(b.get("P6", ""), errors)
@@ -667,8 +794,22 @@ def validate_plan(path, base_dir, upstream_only):
         if t != "human-gate":
             for f in re.findall(r"`([^`]+)`\s*\((?:create|edit|delete)\)", v.get("Files", "")):
                 f = f.strip().rstrip("/")
-                if not any(f == p or f.startswith(p + "/") for p in edit_paths):
+                if any(f == p.rstrip("/") or (p.endswith("/") and f.startswith(p))
+                       for p in edit_paths):
+                    continue
+                folder = next((p for p in edit_paths if f.startswith(p + "/")), None)
+                if folder:
+                    errors.append("%s: file %s is not covered by edit path %s, which names a "
+                                  "single file: write %s/ for the folder" % (sid, f, folder, folder))
+                else:
                     errors.append("%s: file %s is outside P2 Edit paths" % (sid, f))
+        if t in ("setup", "test", "red-gate"):
+            files = v.get("Files", "")
+            on_line = {i.split("(")[0].strip("` ") for i in files.partition("\n")[0].split(",")}
+            for f in re.findall(r"`([^`]+)`\s*\((?:create|edit|delete)\)", files):
+                if f.strip() not in on_line:
+                    errors.append("%s: write file %s on the Files line itself, separated by commas; "
+                                  "a continuation line is not read" % (sid, f))
         if not re.search(r"`[^`]+`", v.get("Verify", "")):
             errors.append("%s: Verify needs a command in backticks" % sid)
         for field in ("Do", "Expected", "Done when", "On failure"):
@@ -704,6 +845,15 @@ def validate_plan(path, base_dir, upstream_only):
         for sr in spec_ids(sbody):
             if listed.count(sr) != 1:
                 errors.append("P4: %s listed %d times (must be exactly 1)" % (sr, listed.count(sr)))
+        check_table_shape(b.get("P4", ""), "P4", 4, errors)
+        p5_rows = []
+        if strategy == "red-first":
+            check_table_shape(b.get("P5", ""), "P5", 4, errors)
+            p5_rows = [c for c in table_rows(b.get("P5", ""))
+                       if c and re.fullmatch(r"T-\d+", c[0])]
+        s2_rows = [c for c in table_rows(sections(sbody)[1].get("S2", ""))
+                   if re.fullmatch(r"SR-\d+", c[0])]
+        check_traceability(p4_rows, p5_rows, s2_rows, steps, strategy == "red-first", errors)
         for c in p4_rows:
             for st in re.findall(r"\bST-\d+\b", " ".join(c[1:])):
                 if st not in ids:
