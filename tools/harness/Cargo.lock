@@ -772,6 +772,7 @@ name = "pubnub-checks"
 version = "0.6.0"
 dependencies = [
  "clang",
+ "clang-sys",
  "ctrlc",
  "fs2",
  "harness-adapters",

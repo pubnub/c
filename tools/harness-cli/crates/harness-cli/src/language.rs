@@ -191,6 +191,7 @@ fn execute(
             env: BTreeMap::new(),
             coverage: vec![],
             report: None,
+            collect: vec![],
         };
         if let Some(overlay) = &s.overlay {
             let replace: serde_json::Map<String, Value> = overlay
@@ -255,17 +256,24 @@ fn execute(
     write_json(&dir.join("result.json"), &result)?;
     if let Some(out) = output {
         let p = Path::new(out);
-        let rel = if p.is_absolute() {
-            p.strip_prefix(root)
-                .map_err(|_| "report outside repository")?
+        // Reports belong to the runtime directory that `paths --json` names; a relative path is
+        // taken from the repository root.
+        let runtime = harness_core::state::directory(root);
+        let target = if p.is_absolute() {
+            p.to_path_buf()
         } else {
-            p
+            root.join(p)
         };
-        if !rel.starts_with(".harness") {
-            return Err("adapter reports must be under .harness".into());
+        if target
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+            || !target.starts_with(&runtime)
+        {
+            return Err(
+                "adapter reports must be under the runtime directory (paths --json)".into(),
+            );
         }
-        let p = identity::local(root, &rel.to_string_lossy())?;
-        write_json(&p, &result)?;
+        write_json(&target, &result)?;
     }
     emit(&result)?;
     Ok(if success { 0 } else { 1 })
@@ -331,7 +339,7 @@ impl extensions::LanguageAdapter for Languages {
                 emit(&result)?;
                 return Ok(0);
             }
-            println!("adapter capabilities [--adapter LANGUAGE]\nadapter schema\nadapter init --language LANGUAGE --output FILE [--framework NAME]\nadapter plan --request FILE\nadapter run --request FILE|--request-json JSON [--report .harness/FILE] [--jobs N] [--timeout SECONDS]\nWorkflow: use shared verify, task-*, complete, progress, job, hooks and status. Configuration: tools/harness/harness.json (or global --config). No portable workflow/state store exists.");
+            println!("adapter capabilities [--adapter LANGUAGE]\nadapter schema\nadapter init --language LANGUAGE --output FILE [--framework NAME]\nadapter plan --request FILE|--request-json JSON\nadapter run --request FILE|--request-json JSON [--report FILE_IN_RUNTIME_DIR] [--jobs N] [--timeout SECONDS]\nWorkflow: use shared verify, task-*, complete, progress, job, hooks and status. Configuration: tools/harness/harness.json (or global --config). No portable workflow/state store exists.");
             return Ok(0);
         }
         match command {
@@ -466,6 +474,7 @@ impl extensions::LanguageAdapter for Languages {
                         "activity",
                         include_str!("../../../schemas/activity.schema.json"),
                     ),
+                    ("prune", include_str!("../../../schemas/prune.schema.json")),
                     (
                         "self-check",
                         include_str!("../../../schemas/self-check.schema.json"),
@@ -483,6 +492,18 @@ impl extensions::LanguageAdapter for Languages {
                         include_str!("../../../schemas/task-approve.schema.json"),
                     ),
                     (
+                        "task-red",
+                        include_str!("../../../schemas/task-red.schema.json"),
+                    ),
+                    (
+                        "task-deviation",
+                        include_str!("../../../schemas/task-deviation.schema.json"),
+                    ),
+                    (
+                        "task-attempt",
+                        include_str!("../../../schemas/task-attempt.schema.json"),
+                    ),
+                    (
                         "profiles",
                         include_str!("../../../schemas/profiles.schema.json"),
                     ),
@@ -498,6 +519,10 @@ impl extensions::LanguageAdapter for Languages {
                     (
                         "bootstrap",
                         include_str!("../../../schemas/bootstrap.schema.json"),
+                    ),
+                    (
+                        "approval-records",
+                        include_str!("../../../schemas/approval-records.schema.json"),
                     ),
                 ] {
                     schemas[name] = serde_json::from_str(text)?;

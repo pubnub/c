@@ -20,6 +20,11 @@ pub struct Stage {
     #[serde(default)]
     pub coverage: Vec<String>,
     pub report: Option<String>,
+    /// Files the stage's own tool writes outside the run directory (placeholders expand). After
+    /// the stage the runner copies each to `{run}/{stage}-{file name}`, whatever the exit status;
+    /// a missing file fails the stage.
+    #[serde(default)]
+    pub collect: Vec<String>,
 }
 /// Return the default stage timeout in seconds (600).
 fn timeout_default() -> u64 {
@@ -104,6 +109,9 @@ pub struct Config {
 
     #[serde(default = "default_source_roots")]
     pub source_roots: Vec<String>,
+    /// Most stages one scheduling batch starts at once (1 to 8, default 2).
+    #[serde(default = "default_max_parallel_stages")]
+    pub max_parallel_stages: usize,
     pub completion_profile: String,
     #[serde(default)]
     pub adapter_tools: BTreeMap<String, String>,
@@ -139,6 +147,10 @@ pub struct Config {
     /// does not bind a verdict to its text.
     #[serde(default)]
     pub require_review_provenance: bool,
+    /// Who grants `task-attempt --extend` for a blocked repair problem. `task-attempt` reads it at
+    /// every call, so a changed value applies to open tasks at once.
+    #[serde(default)]
+    pub repair_extensions: RepairExtensions,
     /// Coverage-report toolchain ids that a task requirement with `coverage_mode: "gate"` accepts.
     /// Empty means no toolchain is verified, so a gate is refused. Ids come from the report's
     /// per-entry `toolchain` key.
@@ -159,6 +171,12 @@ pub struct Record {
     pub staged: bool,
     pub fingerprint: String,
     pub after_fingerprint: String,
+    /// `tree_state` immediately before the "before" fingerprint; empty in older records.
+    #[serde(default)]
+    pub tree_before: String,
+    /// `tree_state` immediately after the "after" fingerprint; empty in older records.
+    #[serde(default)]
+    pub tree_after: String,
     pub status: String,
     pub changed: Vec<String>,
     pub stages: Vec<StageResult>,
@@ -182,11 +200,31 @@ pub struct RequiredMatcher {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Host permission rules the repository expects in its host settings, each list compared as a set
+/// of exact rule strings with the list of the same kind. Empty lists mean no check.
+pub struct RequiredPermissions {
+    /// Rules that must appear in the host settings' `allow` list.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Rules that must appear in the host settings' `ask` list.
+    #[serde(default)]
+    pub ask: Vec<String>,
+    /// Rules that must appear in the host settings' `deny` list.
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 /// Repository-specific role routing, snapshots, context and edit-action configuration.
 pub struct HookPolicy {
     /// Exact files and directory prefixes containing harness policy and definitions.
     #[serde(default)]
     pub control_paths: Vec<String>,
+    /// Harness CLI commands denied to agents in Bash, each one or two command words, for example
+    /// `adapter run`. Empty means none.
+    #[serde(default)]
+    pub denied_cli_commands: Vec<String>,
     /// Roles allowed to maintain control files; an empty role denotes the main conversation.
     #[serde(default)]
     pub control_editing_roles: Vec<String>,
@@ -196,6 +234,9 @@ pub struct HookPolicy {
     /// Host hook registrations the repository expects in its host settings, checked by self-check.
     #[serde(default)]
     pub required_matchers: Vec<RequiredMatcher>,
+    /// Host permission rules the repository expects in its host settings, checked by self-check.
+    #[serde(default)]
+    pub required_permissions: RequiredPermissions,
     #[serde(default)]
     pub require_task: bool,
     #[serde(default)]
@@ -212,6 +253,15 @@ pub struct HookPolicy {
     pub protected_suffixes: Vec<String>,
     #[serde(default)]
     pub protected_names: Vec<String>,
+    /// Folders that hold no SDK sources. When the list is not empty, a path with a protected
+    /// suffix is protected in every folder except these; when it is empty, a protected suffix
+    /// counts only under `protected_prefixes`.
+    #[serde(default)]
+    pub unprotected_prefixes: Vec<String>,
+    /// Roles that change no file: every edit tool is denied for them, and a shell write outside
+    /// the output folder.
+    #[serde(default)]
+    pub read_only_roles: Vec<String>,
     #[serde(default)]
     pub editing_roles: Vec<String>,
     /// Subagent types the repository names for activity attribution. Naming a role here grants no
@@ -240,6 +290,21 @@ pub struct HookPolicy {
     /// Agent-dispatch guard; absent means no restriction.
     #[serde(default)]
     pub agent_model_guard: Option<AgentModelGuard>,
+    /// Contract gate; absent means the gate does nothing.
+    #[serde(default)]
+    pub contract_gate: Option<ContractGate>,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+/// Denies edits of protected paths and dispatch of implementation agents until a draft or the
+/// active task is at `ready`.
+pub struct ContractGate {
+    /// `subagent_type` values whose dispatch is gated.
+    #[serde(default)]
+    pub implementation_agents: Vec<String>,
+    /// Roles exempt from the edit gate because their edits are checked as comment-only.
+    #[serde(default)]
+    pub comment_only_agents: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -280,8 +345,28 @@ pub struct ToolRule {
     /// module flag, for example `["python3", "-m", "pytest"]`. The program word matches by file name.
     #[serde(default)]
     pub argv_prefix: Vec<String>,
+    /// Lifts the denial when a repository-declared operation succeeds. The engine runs it and
+    /// never interprets what it checks.
+    #[serde(default)]
+    pub unless: Option<ToolCondition>,
     /// Denial text; it must name the matching CLI command.
     pub message: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+/// A repository operation whose success allows a matched command.
+pub struct ToolCondition {
+    /// Operation declared by the repository executable.
+    pub operation: String,
+    /// Arguments passed to the operation.
+    #[serde(default)]
+    pub argv: Vec<String>,
+    /// Top-level stdout JSON key that must equal `json_equals`; absent means exit code only.
+    #[serde(default)]
+    pub json_key: Option<String>,
+    /// Required string value of `json_key`.
+    #[serde(default)]
+    pub json_equals: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -294,7 +379,7 @@ pub struct DeletionGuard {
     /// Smallest share (percent) of the file that must be removed to trigger the guard.
     #[serde(default = "default_guard_percent")]
     pub percent: usize,
-    /// Pre-edit backups kept per file under `.harness/backups`.
+    /// Pre-edit backups kept per file under `backups` in the runtime directory.
     #[serde(default = "default_guard_keep")]
     pub keep_backups: usize,
 }
@@ -332,6 +417,11 @@ pub struct EditAction {
     pub timeout_seconds: u64,
 }
 
+/// Return the default number of stages started at once: 2.
+fn default_max_parallel_stages() -> usize {
+    2
+}
+
 /// Return the default production roots: src and include.
 fn default_source_roots() -> Vec<String> {
     vec!["src".into(), "include".into()]
@@ -364,6 +454,79 @@ pub struct RecommendationRule {
     pub names: Vec<String>,
     #[serde(default)]
     pub intents: Vec<String>,
+    /// When true, `complete` refuses a task whose changed paths match this rule unless every
+    /// profile of the rule is selected. Declared intents do not make a rule required.
+    #[serde(default)]
+    pub required: bool,
+}
+
+impl RecommendationRule {
+    /// Whether a repository path matches one of the rule's prefixes, suffixes or file names.
+    pub fn matches_path(&self, path: &str) -> bool {
+        self.prefixes.iter().any(|p| path.starts_with(p))
+            || self.suffixes.iter().any(|s| path.ends_with(s))
+            || self
+                .names
+                .iter()
+                .any(|n| path.rsplit('/').next() == Some(n.as_str()))
+    }
+}
+
+/// Policy value `repair_extensions`: `"ask"`, `"never"` or a number of extensions per problem.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepairExtensions {
+    /// The CLI grants every extension it is given; the host's permission rule asks the engineer.
+    #[default]
+    Ask,
+    /// The CLI refuses every extension.
+    Never,
+    /// The CLI grants at most this many extensions per problem (loop and item); 0 is `Never`.
+    AtMost(u64),
+}
+
+impl RepairExtensions {
+    /// Whether a problem that already had `granted` extensions may get one more.
+    pub fn allows(self, granted: usize) -> bool {
+        match self {
+            Self::Ask => true,
+            Self::Never => false,
+            Self::AtMost(limit) => u64::try_from(granted).is_ok_and(|n| n < limit),
+        }
+    }
+}
+
+/// The value as written in the policy file.
+impl std::fmt::Display for RepairExtensions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ask => f.write_str("ask"),
+            Self::Never => f.write_str("never"),
+            Self::AtMost(limit) => write!(f, "{limit}"),
+        }
+    }
+}
+
+impl Serialize for RepairExtensions {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::AtMost(limit) => to.serialize_u64(*limit),
+            word => to.collect_str(word),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RepairExtensions {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(from)?;
+        match (value.as_str(), value.as_u64()) {
+            (Some("ask"), _) => Ok(Self::Ask),
+            (Some("never"), _) => Ok(Self::Never),
+            (_, Some(limit)) => Ok(Self::AtMost(limit)),
+            _ => Err(serde::de::Error::custom(format!(
+                "repair_extensions must be \"ask\", \"never\" or a whole number from 0, not {value}"
+            ))),
+        }
+    }
 }
 
 /// Repository-specific completeness checklist; matching fields are requirements, not inferred facts.
@@ -378,6 +541,22 @@ pub struct TaskPolicy {
     /// task.json. Absent key means none required; a present approvals block is still checked.
     #[serde(default)]
     pub required_approvals: Vec<String>,
+    /// Profile this kind completes against; absent means the global `completion_profile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_profile: Option<String>,
+}
+
+impl Config {
+    /// Profile that completion requires for a task of `kind`.
+    ///
+    /// # Parameters
+    /// - `kind`: Task kind; unknown or unregistered kinds use the global completion profile.
+    pub fn completion_profile_for(&self, kind: &str) -> &str {
+        self.task_types
+            .get(kind)
+            .and_then(|policy| policy.completion_profile.as_deref())
+            .unwrap_or(&self.completion_profile)
+    }
 }
 
 fn default_true() -> bool {

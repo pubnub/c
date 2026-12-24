@@ -10,7 +10,7 @@
     },
     "path": {
       "type": "string",
-      "description": "Checkout-relative path of the approved Markdown file; editing it afterwards makes the approval stale and the plan must be approved again."
+      "description": "Path of the approved Markdown file relative to the drafts root, for example ID/spec.md; editing it afterwards makes the approval stale and the plan must be approved again."
     },
     "digest": {
       "type": "string",
@@ -23,6 +23,22 @@
         "type": "string",
         "description": "One earlier stage digest."
       }
+    },
+    "authority": {
+      "type": "string",
+      "description": "Who decided: engineer."
+    },
+    "provenance": {
+      "type": "string",
+      "description": "How the approval is known: caller-attested, the caller's statement of the engineer's decision."
+    },
+    "selection_digest": {
+      "type": "string",
+      "description": "Plan stage only: lower-case hex SHA-256 of the compact bytes of selection, stored in the plan approval record."
+    },
+    "selection": {
+      "type": "object",
+      "description": "Plan stage only: the canonical verification selection the plan approval binds: breaking_changes, sorted profiles, and per requirement (sorted by id) coverage_mode, sorted coverage_paths, sorted evidence_required and id."
     },
     "decision_recorded": {
       "const": true,

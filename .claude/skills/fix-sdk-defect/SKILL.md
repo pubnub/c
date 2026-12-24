@@ -18,12 +18,15 @@ description: Investigate and fix a C SDK defect with a deterministic regression 
    and authoritative contracts.
 3. Build the smallest deterministic reproducer. Prefer scripted transport, fake time, allocator
    failure injection and fixed seeds over live-service timing.
-4. Demonstrate failure before the correction where practical; record an honest reason if it cannot
-   be reproduced. Do not call a hypothesis confirmed until the reproducer ran. Assert externally
-   observable behavior and boundary cases.
+4. Demonstrate failure before the correction and record it as Red. When it cannot fail first, the
+   plan row says `cannot-fail-first` with the reason. Do not call a hypothesis confirmed until the
+   reproducer ran. Assert externally observable behavior and boundary cases. A guard or mitigation
+   needs a test that reaches its condition first (owner: docs/development/task-workflow.md §
+   Deviations and test-first changes).
 5. Route implementation through the implementer (main-codegen-architect). Follow `verify-change` for
    verification, independent review and revisions. Add TSan for shared state, ASan/UBSan for
    ownership/memory, and portable lanes for configuration boundaries. For a race, name the field and
-   its threads in the plan's Shared state entry and follow `change-sdk-contract` step 6.
+   its threads in the plan's Shared state entry and follow `change-sdk-contract` step 6 (owner:
+   docs/development/task-workflow.md § Before editing).
 6. Report the fixed trigger, behavior, regression evidence and remaining limitations, then the four
    closing fields from `AGENTS.md` "Reporting".

@@ -4,7 +4,8 @@ name: PR gate
 # every PR. Path scope is decided inside each job by the `changes` job, so a skipped lane counts
 # as passing only when its own scope flag is false.
 #
-# Not here: heavy tests (heavy-gate.yml, after approval), harness CLI (harness.yml, dispatch only).
+# Not here: heavy tests (heavy-gate.yml, after approval), harness CLI (harness.yml, on harness
+# paths).
 
 on:
   pull_request:
@@ -88,7 +89,7 @@ jobs:
   unit:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
-    name: "unit / ${{ matrix.os }} / ${{ matrix.preset }} / ${{ matrix.compiler }}"
+    name: "unit / ${{ matrix.os == 'macos-gh' && 'macOS' || 'Linux' }} / ${{ matrix.preset }} / ${{ matrix.compiler }}"
     runs-on:
       group: ${{ matrix.os }}
     strategy:
@@ -165,7 +166,7 @@ jobs:
   socket:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
-    name: "socket / ASan+UBSan / ${{ matrix.os }} / ${{ matrix.compiler }}"
+    name: "socket / ASan+UBSan / ${{ matrix.os == 'macos-gh' && 'macOS' || 'Linux' }} / ${{ matrix.compiler }}"
     runs-on:
       group: ${{ matrix.os }}
     strategy:
@@ -526,7 +527,7 @@ jobs:
   binary-size:
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
-    name: "Binary size / embedded / ${{ matrix.os }}"
+    name: "Binary size / embedded / ${{ matrix.os == 'macos-gh' && 'macOS' || 'Linux' }}"
     runs-on:
       group: ${{ matrix.os }}
     strategy:
@@ -746,7 +747,7 @@ jobs:
         run: command -v pre-commit >/dev/null 2>&1 || python -m pip install pre-commit==4.3.0
       - name: Run pre-commit (same command as local; harness hooks skipped in CI)
         env:
-          SKIP: harness-commit,harness-staged-lint
+          SKIP: harness-commit,harness-staged-lint,abi-layout-note
         run: pre-commit run --all-files --show-diff-on-failure
       - if: ${{ failure() }}
         uses: ./.github/actions/fail-fast-cancel
@@ -839,11 +840,12 @@ jobs:
           wget -qO- "https://github.com/cppcheck-opensource/cppcheck/archive/refs/tags/${CPPCHECK_VERSION}.tar.gz" | tar xz
           cmake -S "cppcheck-${CPPCHECK_VERSION}" -B cppcheck-build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/cppcheck-${CPPCHECK_VERSION}" \
             -DHAVE_RULES=OFF \
             -DBUILD_TESTS=OFF \
             -DBUILD_GUI=OFF
           cmake --build cppcheck-build -j "$(nproc)"
-          cmake --install cppcheck-build --prefix "$HOME/cppcheck-${CPPCHECK_VERSION}"
+          cmake --install cppcheck-build
       - name: Add cppcheck to PATH
         run: echo "$HOME/cppcheck-2.21.0/bin" >> "$GITHUB_PATH"
       - name: Install build dependencies
@@ -896,8 +898,8 @@ jobs:
           path: build/ci-lint
       - name: Run C99 syntax check (production C, joined -I/-D flags)
         run: |
-          # Plain replacement for tools/c99-check.sh. Compiles each production C entry as C99 with
-          # pedantic errors, syntax only. Only joined -I/-D/-isystem forms are carried over.
+          # Plain C99 syntax check of each production source. Compiles each production C entry as
+          # C99 with pedantic errors, syntax only. Only joined -I/-D/-isystem forms are carried over.
           status=0
           while IFS= read -r entry; do
             file=$(jq -r '.file' <<< "$entry")
@@ -944,6 +946,58 @@ jobs:
             | grep -E '/(src/cpp|tests/cpp)/' \
             | sort -u \
             | xargs clang-tidy-22 -p build/cpp-tidy --warnings-as-errors='*'
+
+  # Report only: compares public struct layouts with the last release tag. It is not listed in an
+  # aggregator, always exits 0 and uses no secrets (owner: tools/harness/docs/coverage.md § ABI
+  # layout report).
+  abi-layout:
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.code == 'true' }}
+    name: ABI layout report (non-blocking)
+    runs-on:
+      group: organization/Default
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install build dependencies
+        run: bash tools/ci/apt-install.sh cmake libclang-dev jq
+      - name: Harness build (cached)
+        uses: ./.github/actions/harness
+      - name: Compare struct layouts with the last release
+        run: |
+          mkdir -p .harness
+          rc=0
+          bash tools/harness.sh check abi-layout --report .harness/abi-layout.json || rc=$?
+          if [ "$rc" -ne 0 ] || [ ! -s .harness/abi-layout.json ]; then
+            echo "::warning::abi-layout could not run (exit $rc); no layout comparison"
+            echo "ABI layout comparison did not run (exit $rc)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -r '.findings[] | select(.classification == "BREAK")
+                 | "::warning::ABI layout break in \(.struct)\(if .member then "." + .member else "" end): \(.kind), old \(.old), new \(.new)"' \
+            .harness/abi-layout.json
+          {
+            echo "### ABI layout vs release $(jq -r .previous_version .harness/abi-layout.json)"
+            echo
+            jq -r 'if .status == "skipped" then "Comparison skipped: \(.reason)."
+                   else "Compared \(.structs_previous) structs (previous) with \(.structs_current) (current); \(.findings | length) findings, \(.breaks) breaking."
+                   end' .harness/abi-layout.json
+            echo
+            if [ "$(jq '.findings | length' .harness/abi-layout.json)" -gt 0 ]; then
+              echo "| Struct | Member | Kind | Old | New | Classification |"
+              echo "| --- | --- | --- | --- | --- | --- |"
+              jq -r '.findings[] | "| \(.struct) | \(.member // "") | \(.kind) | \(.old) | \(.new) | \(.classification) |"' \
+                .harness/abi-layout.json
+            fi
+            if [ "$(jq '(.layout_toggles // []) | length' .harness/abi-layout.json)" -gt 0 ]; then
+              echo
+              echo "Toggles whose default changed the layout:"
+              jq -r '.layout_toggles[] | "- `\(.macro)`: \(.old) -> \(.new)"' .harness/abi-layout.json
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
 
   # ---------------------------------------------------------------------------------------------
   # Aggregators: the two required checks. Each reads every need. A job passes if it succeeded, or

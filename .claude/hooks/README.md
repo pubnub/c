@@ -11,10 +11,13 @@ command checks; it is not a sandbox.
 UserPromptSubmit checkpoints each turn; SessionStart is a fallback. SessionStart and SubagentStart
 inject the shell rules (owner: tools/harness/harness.json § hooks.shell_rules). Stop reminders apply
 to current implementation inputs/task activation, not dirty state inherited by read-only requests.
-Setup warnings are passive. Missing or stale binary behavior: a missing binary denies editing-tool
-writes until bootstrap; a stale one keeps its installed guards but refuses verification and
-completion (owner: docs/development/enforcement.md § Bootstrap and degraded operation). Explicit
-verify/complete and installed pre-commit remain strict.
+Setup warnings are passive. Missing or stale binary behavior: a missing binary denies every tool
+except reads and the bootstrap command until bootstrap; a stale one keeps its installed guards but
+refuses verification and completion, and session start tells the model (owner:
+docs/development/enforcement.md § Bootstrap and degraded operation). Both PreToolUse hooks set
+`"onFailure": "block"`, so a failed or timed-out pre-tool hook blocks the call on Claude Code
+2.1.295 or later (owner: docs/development/enforcement.md § Bootstrap and degraded operation).
+Explicit verify/complete and installed pre-commit remain strict.
 
 ## Integration
 

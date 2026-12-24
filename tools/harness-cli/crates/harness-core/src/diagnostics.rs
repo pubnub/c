@@ -237,7 +237,8 @@ pub fn summarize(paths: &[(&Path, &str)], failed: bool) -> Summary {
                 summary.scan_truncated = true;
                 break;
             };
-            lines.push(ansi().replace_all(&line, "").into_owned());
+            let line = crate::process::strip_log_timestamp(&line);
+            lines.push(ansi().replace_all(line, "").into_owned());
         }
         blocks.extend(parse_stream(&lines, stream));
         let mut tail_lines = vec![];
@@ -251,7 +252,10 @@ pub fn summarize(paths: &[(&Path, &str)], failed: bool) -> Summary {
                         tail_lines = text
                             .lines()
                             .skip(1)
-                            .map(|s| ansi().replace_all(s, "").into_owned())
+                            .map(|s| {
+                                let s = crate::process::strip_log_timestamp(s);
+                                ansi().replace_all(s, "").into_owned()
+                            })
                             .collect();
                         let mut tail_blocks = parse_stream(&tail_lines, stream);
                         for block in &mut tail_blocks {

@@ -1,6 +1,6 @@
 //! `--json` result envelopes for commands whose default stdout is text.
 //!
-//! Each envelope is one JSON value on stdout. Full logs stay on disk under `.harness/commands`.
+//! Each envelope is one JSON value on stdout. Full logs stay on disk under `commands` in the runtime directory.
 //! Operations keep their own exit codes; the envelope reports them, it never changes them.
 //! Shared and repository checks run in a child of this executable so their text output and exit
 //! status are exactly what the plain command produces.

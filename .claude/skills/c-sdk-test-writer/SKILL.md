@@ -12,12 +12,11 @@ description: Design and write deterministic C and C++ PubNub SDK regressions fro
    `tests/cpp/core/future_units.cpp`. Preserve existing provider and feature guards and the C++11
    lane where relevant. Integration tests depend on their configured credentials and approval.
 3. Reuse mock transport, scripted callbacks and existing time or allocation failure fixtures for
-   deterministic cases. Keep fixtures and registration shared with other suites under the
-   coordinator's ownership. Return the target and expected red condition for the coordinator to run
-   via the harness, then keep the accepted assertions stable during implementation. Return a table
-   of requirement ID, CTest target name and expected failure per test. The coordinator writes it
-   into `plan.md` `## Red targets` and the actual red results and case names into `red-baseline.md`.
-   A target the plan does not name is `BLOCKED` (owner: docs/development/task-workflow.md §
-   Deviations and test-first changes).
-4. Ask the coordinator about ambiguous behavior. Change an assertion after an approved spec
-   deviation or a documented test mistake. Explain which requirement and proof changed.
+   deterministic cases. Keep shared fixtures and registration with `main-codegen-architect`. Return
+   the target and expected red condition for the coordinator to run via the harness, then keep the
+   accepted assertions stable during implementation. Return the handoff table. The coordinator
+   records observed results and case names in the Red record with `task-red` (without a Red record,
+   in `red-baseline.md`). A target the plan does not name is `BLOCKED` (owner:
+   docs/development/task-workflow.md § Deviations and test-first changes).
+4. Ask the coordinator about ambiguous behavior. Change an assertion only after the applicable
+   deviation review or engineer approval. Explain which requirement and proof changed.

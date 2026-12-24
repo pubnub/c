@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:prune:1",
+  "title": "Harness prune result",
+  "description": "Result of prune --json: what is (or with --apply was) removed from the runtime folders, and what stays although it is beyond its limit.",
+  "type": "object",
+  "required": [
+    "applied",
+    "runs",
+    "jobs",
+    "iterations",
+    "edit_calls",
+    "commands",
+    "activity",
+    "kept_because_referenced"
+  ],
+  "properties": {
+    "applied": {
+      "type": "boolean",
+      "description": "True with --apply: the listed entries were removed. False: a preview; nothing was removed."
+    },
+    "runs": { "$ref": "#/$defs/names", "description": "Run ids under runs/." },
+    "jobs": { "$ref": "#/$defs/names", "description": "Job ids under jobs/." },
+    "iterations": { "$ref": "#/$defs/names", "description": "Iteration ids under iterations/." },
+    "edit_calls": { "$ref": "#/$defs/names", "description": "Folder names under edit-calls/." },
+    "commands": { "$ref": "#/$defs/names", "description": "Folder names under commands/." },
+    "activity": {
+      "type": "object",
+      "description": "The activity log: its size and whether it is rotated.",
+      "required": ["rotate", "bytes"],
+      "properties": {
+        "rotate": {
+          "type": "boolean",
+          "description": "The activity log is (or with --apply was) renamed to activity.jsonl.YYYYMMDD."
+        },
+        "bytes": { "type": "integer", "minimum": 0, "description": "Current size of activity.jsonl." },
+        "skipped": {
+          "const": "open task",
+          "description": "Present when the log is over the limit but a task is open, so it is not rotated."
+        }
+      }
+    },
+    "kept_because_referenced": {
+      "type": "array",
+      "description": "Runs, jobs and iterations beyond their limit that stay, each with the reason.",
+      "items": {
+        "type": "object",
+        "description": "One kept entry.",
+        "required": ["item", "by"],
+        "properties": {
+          "item": { "type": "string", "description": "Run, job or iteration id." },
+          "by": {
+            "enum": ["open-task", "active-job", "kept-run", "record", "newer-evidence", "unreadable"],
+            "description": "open-task: an open task's baseline, draft or record names it; active-job: the active or a still running job; kept-run: a job that names a kept run; record: a record, pointer file or shared store entry names it; newer-evidence: a run newer than a kept run with the same fingerprint; unreadable: its record, time a file that may name it or a task draft could not be read."
+          },
+          "task": { "type": "string", "description": "Present only when by is open-task." }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "names": {
+      "type": "array",
+      "description": "Entry names, newest first.",
+      "items": { "type": "string", "description": "One entry name." }
+    }
+  }
+}

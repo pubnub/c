@@ -39,6 +39,22 @@
       },
       "description": "Environment values the repository adapter supplies for stage execution."
     },
+    "configure_environment": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Value for each named entry. Environment values added to configure stages when the caller has not set them."
+      },
+      "description": "Environment values the repository adapter supplies for configure stages only."
+    },
+    "configure_directories": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "One entry. Directory created before a configure stage that receives configure_environment."
+      },
+      "description": "Directories the engine creates before configure stages run."
+    },
     "extra_inputs": {
       "type": "array",
       "items": {
@@ -50,14 +66,11 @@
     "operations": {
       "type": "array",
       "items": {
-        "enum": [
-          "check",
-          "doctor",
-          "iterate"
-        ],
-        "description": "One entry. Executable operation families supported by this repository extension."
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$",
+        "description": "One entry. An operation family: check, doctor, iterate, or a repository-owned passthrough operation name that is not a shared command."
       },
-      "description": "Executable operation families supported by this repository extension."
+      "description": "Executable operation families supported by this repository extension. A name other than check, doctor and iterate is forwarded verbatim as `--root R NAME ARGS...` and returns the executable's exit code."
     },
     "queries": {
       "type": "array",

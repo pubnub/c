@@ -12,7 +12,7 @@ use crate::{
     checks::{self, Entry, Language},
     Result,
 };
-use clang::{Clang, Entity, EntityKind as K, Index, TypeKind};
+use clang::{Entity, EntityKind as K, Index, TypeKind};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -47,6 +47,22 @@ fn words(node: Entity<'_>) -> Vec<String> {
     node.get_range()
         .map(|r| r.tokenize().into_iter().map(|t| t.get_spelling()).collect())
         .unwrap_or_default()
+}
+/// The C library name of a called function: `NAME` for `NAME`, `__builtin_NAME` and
+/// `__builtin___NAME_chk`. Fortified C libraries (the macOS SDK by default) expand some library
+/// calls to these builtins, so every rule that names a library call reads the name through here.
+fn library_name(name: &str) -> &str {
+    if let Some(checked) = name
+        .strip_prefix("__builtin___")
+        .and_then(|rest| rest.strip_suffix("_chk"))
+    {
+        return checked;
+    }
+    name.strip_prefix("__builtin_").unwrap_or(name)
+}
+/// The C library name of the function a call expression calls; see [`library_name`].
+fn call_name(node: Entity<'_>) -> Option<String> {
+    node.get_name().map(|name| library_name(&name).to_owned())
 }
 /// AST traversal state with changed-line filters and deduplicated findings.
 struct Review<'a> {
@@ -136,7 +152,7 @@ impl Review<'_> {
                         }
                     }
                     K::CallExpr => {
-                        if cfg!(unix) && node.get_name().as_deref() == Some("select") {
+                        if cfg!(unix) && call_name(node).as_deref() == Some("select") {
                             self.emit(path,line,"PN-POSIX-001","use the configured poll/transport abstraction instead of POSIX select");
                         }
                     }
@@ -147,7 +163,7 @@ impl Review<'_> {
                             let current = pair[1];
                             if previous.get_kind() != K::DeclStmt
                                 || current.get_kind() != K::CallExpr
-                                || current.get_name().as_deref() != Some("memset")
+                                || call_name(current).as_deref() != Some("memset")
                             {
                                 continue;
                             }
@@ -197,12 +213,13 @@ impl Review<'_> {
 /// - `entries`: Compilation entries selected for AST analysis.
 /// - `files`: Selected changed file paths.
 pub fn analyze(root: &Path, entries: &[Entry], files: &[PathBuf]) -> Result<i32> {
-    let clang = Clang::new().map_err(|e| {
+    let clang = crate::libclang().map_err(|e| {
         format!("libclang unavailable; install LLVM/libclang and set LIBCLANG_PATH if needed: {e}")
     })?;
     let index = Index::new(&clang, false, false);
     // libclang reports canonical paths; a symlinked root (macOS /tmp) must not mix with them.
-    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root =
+        harness_core::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut review = Review {
         root: &canonical_root,
         ranges: BTreeMap::new(),
@@ -214,7 +231,7 @@ pub fn analyze(root: &Path, entries: &[Entry], files: &[PathBuf]) -> Result<i32>
             .contains(&file.extension().and_then(|s| s.to_str()).unwrap_or(""))
         {
             let ranges = checks::changed_ranges(root, file)?;
-            let key = fs::canonicalize(file).unwrap_or_else(|_| file.clone());
+            let key = harness_core::paths::canonicalize(file).unwrap_or_else(|_| file.clone());
             review.ranges.insert(key, ranges);
         }
     }
@@ -278,7 +295,7 @@ mod tests {
     #[test]
     /// Check real ast rules when libclang is available.
     fn real_ast_rules_when_libclang_is_available() {
-        let clang = match Clang::new() {
+        let clang = match crate::libclang() {
             Ok(c) => c,
             Err(error) => {
                 assert!(
@@ -312,5 +329,173 @@ mod tests {
         r.visit(tu.get_entity()).unwrap();
         assert!(r.findings.iter().any(|s| s.contains("PN-YODA-001")));
         assert!(r.findings.iter().any(|s| s.contains("PN-DOC-004")));
+    }
+    #[test]
+    /// The clean counterpart of the case above: a constant on the left of `==` and a Doxygen
+    /// comment on the public prototype give neither PN-YODA-001 nor PN-DOC-004.
+    fn ast_clean_yoda_and_documented_prototype_report_nothing() {
+        let clang = match crate::libclang() {
+            Ok(c) => c,
+            Err(error) => {
+                assert!(
+                    std::env::var_os("HARNESS_REQUIRE_LIBCLANG").is_none(),
+                    "required AST contract cannot load libclang: {error}"
+                );
+                eprintln!("libclang unavailable: optional AST contract not run");
+                return;
+            }
+        };
+        let index = Index::new(&clang, false, false);
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("include")).unwrap();
+        let file = dir.path().join("include/a.h");
+        fs::write(
+            &file,
+            "enum E { A=1 };\n/** Documented. */\nint pubnub_documented(int x);\nstatic int f(int x){return A == x;}\n",
+        )
+        .unwrap();
+        let tu = index
+            .parser(&file)
+            .arguments(&["-x", "c", "-std=c11"])
+            .parse()
+            .unwrap();
+        let mut r = Review {
+            root: dir.path(),
+            ranges: BTreeMap::from([(file, vec![(1, 100)])]),
+            findings: BTreeSet::new(),
+            c_language: true,
+        };
+        r.visit(tu.get_entity()).unwrap();
+        assert!(
+            !r.findings
+                .iter()
+                .any(|s| s.contains("PN-YODA-001") || s.contains("PN-DOC-004")),
+            "{:?}",
+            r.findings
+        );
+    }
+    /// Parse `text` as `src/a.c` of a temporary root and return the AST findings for every line,
+    /// or `None` when libclang cannot be loaded and the AST contract is optional.
+    fn findings_of(text: &str) -> Option<BTreeSet<String>> {
+        let clang = match crate::libclang() {
+            Ok(c) => c,
+            Err(error) => {
+                assert!(
+                    std::env::var_os("HARNESS_REQUIRE_LIBCLANG").is_none(),
+                    "required AST contract cannot load libclang: {error}"
+                );
+                eprintln!("libclang unavailable: optional AST contract not run");
+                return None;
+            }
+        };
+        let index = Index::new(&clang, false, false);
+        let dir = tempfile::tempdir().unwrap();
+        let root = harness_core::paths::canonicalize(dir.path()).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        let file = root.join("src/a.c");
+        fs::write(&file, text).unwrap();
+        let mut args = vec!["-x".to_string(), "c".into(), "-std=c11".into()];
+        // Production parses with the SDK the stage environment gives (SDKROOT); without it
+        // libclang finds no system headers on a macOS host that has only Xcode.
+        if let Some(sdk) = crate::process::macos_sdk_root() {
+            args.extend(["-isysroot".into(), sdk.to_string()]);
+        }
+        let tu = index.parser(&file).arguments(&args).parse().unwrap();
+        let errors: Vec<_> = tu
+            .get_diagnostics()
+            .into_iter()
+            .filter(|d| {
+                matches!(
+                    d.get_severity(),
+                    clang::diagnostic::Severity::Error | clang::diagnostic::Severity::Fatal
+                )
+            })
+            .map(|d| d.get_text())
+            .collect();
+        assert!(errors.is_empty(), "fixture must parse: {errors:?}");
+        let mut r = Review {
+            root: &root,
+            ranges: BTreeMap::from([(file, vec![(1, 100)])]),
+            findings: BTreeSet::new(),
+            c_language: true,
+        };
+        r.visit(tu.get_entity()).unwrap();
+        Some(r.findings)
+    }
+    #[test]
+    /// A POSIX select call is reported; a file without it is not.
+    fn ast_reports_pn_posix_001() {
+        if !cfg!(unix) {
+            eprintln!("PN-POSIX-001 is active only on unix: not run");
+            return;
+        }
+        let Some(bad) =
+            findings_of("#include <sys/select.h>\nvoid f(void){ select(0, 0, 0, 0, 0); }\n")
+        else {
+            return;
+        };
+        assert!(
+            bad.iter().any(|s| s.contains("src/a.c:2: PN-POSIX-001")),
+            "{bad:?}"
+        );
+        let good = findings_of("void f(void){}\n").unwrap();
+        assert!(!good.iter().any(|s| s.contains("PN-POSIX-001")), "{good:?}");
+    }
+    #[test]
+    /// A select call spelled as a builtin, as a C library may map it, is reported too.
+    fn ast_reports_pn_posix_001_for_the_builtin_spelling() {
+        if !cfg!(unix) {
+            eprintln!("PN-POSIX-001 is active only on unix: not run");
+            return;
+        }
+        let Some(bad) = findings_of(
+            "int __builtin_select(int, void *, void *, void *, void *);\nvoid f(void){ __builtin_select(0, 0, 0, 0, 0); }\n",
+        ) else {
+            return;
+        };
+        assert!(
+            bad.iter().any(|s| s.contains("src/a.c:2: PN-POSIX-001")),
+            "{bad:?}"
+        );
+    }
+    #[test]
+    /// A memset of a just declared aggregate spelled as the checking builtin is reported.
+    fn ast_reports_pn_init_001_for_the_builtin_spelling() {
+        let Some(bad) = findings_of(
+            "struct t { int a; };\nvoid f(void){ struct t x; __builtin___memset_chk(&x, 0, sizeof x, __builtin_object_size(&x, 0)); }\n",
+        ) else {
+            return;
+        };
+        assert!(
+            bad.iter().any(|s| s.contains("src/a.c:2: PN-INIT-001")),
+            "{bad:?}"
+        );
+    }
+    #[test]
+    /// The call name strips the builtin and checking-builtin prefixes and nothing else.
+    fn call_name_reads_builtin_spellings() {
+        assert_eq!(library_name("memset"), "memset");
+        assert_eq!(library_name("__builtin_memset"), "memset");
+        assert_eq!(library_name("__builtin___memset_chk"), "memset");
+        assert_eq!(library_name("__builtin_select"), "select");
+        assert_eq!(library_name("my_select"), "my_select");
+        assert_eq!(library_name("__builtin___x"), "__x");
+    }
+    #[test]
+    /// A memset of a just declared aggregate is reported; a `= {0}` initializer is not.
+    fn ast_reports_pn_init_001() {
+        let Some(bad) = findings_of(
+            "#include <string.h>\nstruct t { int a; };\nvoid f(void){ struct t x; memset(&x, 0, sizeof x); }\n",
+        ) else {
+            return;
+        };
+        assert!(
+            bad.iter().any(|s| s.contains("src/a.c:3: PN-INIT-001")),
+            "{bad:?}"
+        );
+        let good =
+            findings_of("struct t { int a; };\nvoid f(void){ struct t x = {0}; (void)x; }\n")
+                .unwrap();
+        assert!(!good.iter().any(|s| s.contains("PN-INIT-001")), "{good:?}");
     }
 }

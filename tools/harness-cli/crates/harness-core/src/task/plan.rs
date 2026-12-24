@@ -5,19 +5,13 @@
 
 use super::{assessment::assess, contract::Contract, documents, proof::resolve};
 use crate::{
-    config::{document, select},
-    evidence::{base_commit, fingerprint, lower_hex},
+    config::{document, policy_digest as digest, select},
+    evidence::{base_commit, fingerprint},
     model::Config,
     Result,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path};
-
-/// Hash canonical serialized JSON, independent of input indentation and key ordering.
-fn digest(value: &Value) -> Result<String> {
-    Ok(lower_hex(Sha256::digest(serde_json::to_vec(value)?)))
-}
 
 /// Construct an immutable-by-hash plan bound to task, policy, baseline and current source state.
 ///
@@ -49,4 +43,22 @@ pub(super) fn build(root: &Path, c: &Config, task: &Contract, input: &str) -> Re
     let hash = digest(&value)?;
     value["plan_hash"] = json!(hash);
     Ok(value)
+}
+
+/// Compare the saved checkout binding to the live inputs without exposing environment values.
+pub(super) fn comparison(saved: &Value, current: &Value) -> Value {
+    let keys: BTreeSet<_> = [saved, current]
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|value| value.keys())
+        .collect();
+    let changed: Vec<_> = keys
+        .into_iter()
+        .filter(|key| saved.get(*key) != current.get(*key))
+        .collect();
+    json!({
+        "saved_hash": saved["plan_hash"],
+        "current_hash": current["plan_hash"],
+        "changed_fields": changed,
+    })
 }

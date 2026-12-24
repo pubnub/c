@@ -251,6 +251,7 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
     fs::create_dir_all(&run)?;
     let changed = changed(root, Some(&base), staged)?;
     write_json(&run.join("changed.json"), &changed)?;
+    let tree_before = crate::evidence::tree_state(root)?;
     let before = fingerprint(root, c)?;
     let mut done: BTreeMap<String, StageResult> = BTreeMap::new();
     fs::write(crate::state::directory(root).join("current.tmp"), &run_id)?;
@@ -277,8 +278,10 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
         if ready.is_empty() {
             return Err("cannot schedule stage graph".into());
         }
-        // Each batch is bounded; independent checks proceed after another lane fails.
-        for batch in ready.chunks(jobs.clamp(1, 2)).take(1) {
+        // Each batch is bounded; independent checks proceed after another lane fails. The policy
+        // sets the bound (1 to 8, checked by the schema); clamp it again for an unchecked policy.
+        let max_parallel = c.max_parallel_stages.clamp(1, 8);
+        for batch in ready.chunks(jobs.clamp(1, max_parallel)).take(1) {
             operations::progress(
                 &run,
                 &run_id,
@@ -288,7 +291,10 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
                 batch,
                 "running",
             )?;
-            let stage_jobs = (jobs / batch.len()).max(1);
+            // Only stages whose command takes `{jobs}` share the budget; the batch is never
+            // larger than `jobs`, so the shares handed out stay within it.
+            let takers = batch.iter().filter(|id| takes_jobs(&c.stages[*id])).count();
+            let stage_jobs = (jobs / takers.max(1)).max(1);
             let results = std::thread::scope(|scope| {
                 let mut handles = vec![];
                 for id in batch {
@@ -329,7 +335,7 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
                                 }
                                 configured.coverage.clear();
                             }
-                            process::run(id, &configured, root, run, stage_jobs)
+                            process::run_stamped(id, &configured, root, run, stage_jobs)
                         }
                     }));
                 }
@@ -383,6 +389,7 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
         }
     }
     let after = fingerprint(root, c)?;
+    let tree_after = crate::evidence::tree_state(root)?;
     let status = if before != after {
         "stale"
     } else if done.values().all(|r| r.non_failing()) {
@@ -400,11 +407,20 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
         staged,
         fingerprint: before,
         after_fingerprint: after,
+        tree_before,
+        tree_after,
         status: status.into(),
         changed,
         stages: done.into_values().collect(),
         stale_binary: std::env::var("HARNESS_STALE_BINARY").as_deref() == Ok("1"),
     };
+    // Everything a reader of a finished run needs is written before the run reads as finished:
+    // `progress --wait` returns on the final snapshot, and `task-brief` dates the run's end from
+    // `timing.json`.
+    write_json(
+        &run.join("timing.json"),
+        &json!({"wall_seconds":wall_start.elapsed().as_secs_f64(),"run_id":run_id}),
+    )?;
     write_json(&run.join("verify.json"), &record)?;
     let done = record
         .stages
@@ -429,20 +445,28 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
     if !focused {
         note_profile_run(root, profile, &run_id);
     }
-    write_json(
-        &run.join("timing.json"),
-        &json!({"wall_seconds":wall_start.elapsed().as_secs_f64(),"run_id":run_id}),
-    )?;
     if json_output {
         println!("{}", serde_json::to_string(&record)?);
     } else {
         println!(
             "{} profile={profile}; evidence={}",
             summary_status(status, &record.stages),
-            run.join("verify.json").display()
+            crate::paths::shown(&run.join("verify.json")).display()
         );
     }
     Ok(if status == "passed" { 0 } else { 1 })
+}
+/// True when the stage's command takes a share of the job budget: its argv or one of its
+/// environment values holds the `{jobs}` placeholder.
+///
+/// # Parameters
+/// - `stage`: Stage as the policy declares it.
+fn takes_jobs(stage: &crate::model::Stage) -> bool {
+    stage
+        .argv
+        .iter()
+        .chain(stage.env.values())
+        .any(|s| s.contains("{jobs}"))
 }
 /// Render the profile verdict; a pass that skipped stages names how many were not applicable.
 ///

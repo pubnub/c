@@ -2,7 +2,7 @@
 //! tripwire, an uncommitted-work report and whole-tree checkpoints.
 //!
 //! Git cannot restore uncommitted work, and one mistaken edit can delete a lot of it. These helpers
-//! keep byte-exact copies in `.harness/backups` (ignored by Git) and in private refs under
+//! keep byte-exact copies in `backups` of the runtime directory (inside the Git directory) and in private refs under
 //! `refs/harness/checkpoint/`. They add no trust: a caller can still delete either location.
 
 use super::*;
@@ -26,7 +26,9 @@ pub fn large_deletion(guard: &DeletionGuard, old: usize, new: usize) -> bool {
 
 /// Directory holding the backups of one repository-relative file.
 fn backup_dir(root: &Path, rel: &Path) -> PathBuf {
-    let key = lower_hex(Sha256::digest(rel.to_string_lossy().as_bytes()));
+    let key = lower_hex(Sha256::digest(
+        crate::paths::shown(rel).to_string_lossy().as_bytes(),
+    ));
     crate::state::directory(root)
         .join("backups")
         .join(&key[..16])
@@ -62,7 +64,10 @@ pub fn backup_before_edit(
     };
     let dir = backup_dir(root, rel);
     fs::create_dir_all(&dir)?;
-    fs::write(dir.join("path"), rel.to_string_lossy().as_bytes())?;
+    fs::write(
+        dir.join("path"),
+        crate::paths::shown(rel).to_string_lossy().as_bytes(),
+    )?;
     let digest = lower_hex(Sha256::digest(&bytes));
     let tag = &digest[..12];
     let mut ids = backup_ids(&dir);
@@ -119,8 +124,8 @@ pub fn write_shrink_reason(
         "Write would cut {} of {} lines from {}, which holds uncommitted work Git cannot restore. Use Edit for targeted changes. A backup of the current file was kept; list it with `{launcher} restore {} --list`.",
         old - new,
         old,
-        rel.display(),
-        rel.display(),
+        crate::paths::shown(rel).display(),
+        crate::paths::shown(rel).display(),
         launcher = crate::cli::launcher_label()
     ))
 }
@@ -134,11 +139,11 @@ pub fn shrink_warning(root: &Path, c: &Config, rel: &Path, current: &Path) -> Op
     }
     Some(format!(
         "WARNING: {} shrank from {} to {} lines ({} removed). If that was not intended, stop and run `{launcher} restore {} --list`, then `--apply ID`, before any other change.",
-        rel.display(),
+        crate::paths::shown(rel).display(),
         old,
         new,
         old - new,
-        rel.display(),
+        crate::paths::shown(rel).display(),
         launcher = crate::cli::launcher_label()
     ))
 }
@@ -396,7 +401,10 @@ pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Resul
                 root,
                 &[
                     "show",
-                    &format!("refs/harness/checkpoint/{name}:{}", rel.to_string_lossy()),
+                    &format!(
+                        "refs/harness/checkpoint/{name}:{}",
+                        crate::paths::shown(&rel).to_string_lossy()
+                    ),
                 ],
             )
             .map_err(|_| "file not found in that checkpoint; use `checkpoint --list`")?,
@@ -414,7 +422,7 @@ pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Resul
         println!(
             "{}",
             serde_json::to_string_pretty(
-                &json!({"file":rel,"backups":entries,"order":"oldest first","restore":format!("{} restore {} --apply ID",crate::cli::launcher_label(),rel.display())})
+                &json!({"file":crate::paths::shown(&rel),"backups":entries,"order":"oldest first","restore":format!("{} restore {} --apply ID",crate::cli::launcher_label(),crate::paths::shown(&rel).display())})
             )?
         );
         return Ok(0);
@@ -429,7 +437,7 @@ pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Resul
     fs::write(&actual, &bytes)?;
     println!(
         "{}",
-        json!({"restored":rel,"from":source,"lines":count_lines(&bytes),"note":"The previous content was backed up first; list it with --list."})
+        json!({"restored":crate::paths::shown(&rel),"from":source,"lines":count_lines(&bytes),"note":"The previous content was backed up first; list it with --list."})
     );
     Ok(0)
 }

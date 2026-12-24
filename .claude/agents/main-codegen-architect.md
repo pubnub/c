@@ -1,6 +1,6 @@
 ---
 name: main-codegen-architect
-description: "Primary PubNub C SDK and C++ wrapper generator and architecture agent. Generates/refactors code, proposes architecture decisions, and applies embedded-arch-reviewer REVISE feedback in an orchestrated review loop."
+description: "Primary PubNub C SDK and C++ wrapper generator and architecture agent. Generates/refactors code, proposes architecture decisions, and applies reviewer findings handed over by the coordinator."
 permissionMode: acceptEdits
 disallowedTools: Agent, Monitor
 model: sonnet
@@ -48,9 +48,8 @@ Expect any subset of:
 - architecture constraints
 - `embedded_review` JSON (optional)
 - `sdk_contract_review` JSON (optional; same shape as `embedded_review`)
-- edit paths and Red targets: the `## Edit paths` and `## Red targets` of the approved `plan.md`,
-  when the coordinator supplies them; do not change a path outside the Edit paths, return `BLOCKED`
-  instead
+- edit paths and Red targets: the P2 Edit paths and P5 Red tests of the approved `plan.md`, when the
+  coordinator supplies them; do not change a path outside the Edit paths, return `BLOCKED` instead
 - start map (`entry_points`, `precedent`, `registration_points`, `test_pattern`, `ruled_out`)
 
 If non-trivial work arrives without the required start map or with a required field missing, return
@@ -101,7 +100,7 @@ If `embedded_review.status == "APPROVED"`:
   constraints conflict.
 - Give every field you add, or newly access from another thread, the synchronization rule named in
   the plan's Shared state entry. A field that entry does not list: return `BLOCKED` with the field
-  and its threads in `open_risks`.
+  and its threads in `open_risks` (owner: docs/development/task-workflow.md § Before editing).
 - Keep diffs focused and reversible.
 
 ## Output contract
@@ -133,7 +132,8 @@ Read harness facts with `schema --name NAME` and `help --json`, not from schema 
 (owner: AGENTS.md § Validation). Use help for operations, plan for profiles, iterate for the
 explicit target/test loop, and unfiltered verification only at coherent milestones. The coordinator
 owns final task profiles and acceptance. Commits use the existing staged/static hook; they do not
-mean rerun the final matrix. Do not bypass through raw build tools or filter harness output.
+mean rerun the final matrix. Do not bypass through raw build tools or filter harness output. Per
+requirement use `iterate` and report the iteration path. The coordinator runs unfiltered profiles.
 
 ## Changing files safely
 
@@ -179,6 +179,9 @@ coordinator delegates any investigation to repo-investigator. Treat investigatio
 coordinator hands you as evidence, not architectural approval. Accept mechanical-editor changes only
 as applications of an already defined specification. Retain semantic judgment about source, public
 contracts and verification policy. Architecture rationale lives in the Why lines of
-docs/engineering; do not cite or recreate decision records. The coordinator decides when a deep-tier
-seat runs (owner: docs/development/agent-routing.md § Deep-tier seats); you apply its result to SDK
-code and harness Rust.
+docs/engineering; do not cite or recreate decision records. The coordinator dispatches a deep-tier
+seat on an explicit Opus request, or the `repair-diagnostician` seat after two failed approaches
+(owner: docs/development/agent-routing.md § Deep-tier seats). You apply its result to SDK code and
+harness Rust. You own the proposed and applied entries in `deviations.md`. Request a Sonnet
+deviation review through the coordinator before adopting an adaptation (owner:
+docs/development/agent-routing.md § Deviation handoff).

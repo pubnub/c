@@ -15,7 +15,7 @@ use crate::{
     checks::{self, Language},
     Result,
 };
-use clang::{Clang, Entity, EntityKind as K, Index, Unsaved};
+use clang::{Entity, EntityKind as K, Index, Unsaved};
 use regex::Regex;
 use serde_json::json;
 use std::{
@@ -173,7 +173,7 @@ fn compare(surface: &Surface, manifest: &Manifest) -> Vec<String> {
 }
 
 /// Collect every header under `dir`, skipping the wrapper subdirectory, in sorted order.
-fn headers(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+pub(crate) fn headers(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)?
         .map(|e| e.map(|e| e.path()))
         .collect::<std::io::Result<_>>()?;
@@ -202,9 +202,10 @@ fn visit(node: Entity<'_>, include: &Path, root: &Path, surface: &mut Surface) {
     if !file.starts_with(include) {
         return;
     }
+    // `shown`: one separator (`/`) on Windows, where libclang's path mixes `/` and `\`.
     let place = format!(
         "{}:{}",
-        file.strip_prefix(root).unwrap_or(&file).display(),
+        harness_core::paths::shown(file.strip_prefix(root).unwrap_or(&file)).display(),
         location.line
     );
     let name = node.get_name().unwrap_or_default();
@@ -313,7 +314,7 @@ fn read_surface(root: &Path, build: Option<&str>) -> Result<Surface> {
         writeln!(output, "#include \"{}\"", path.display()).unwrap();
         output
     });
-    let clang = Clang::new().map_err(|e| {
+    let clang = crate::libclang().map_err(|e| {
         format!("libclang unavailable; install LLVM/libclang and set LIBCLANG_PATH if needed: {e}")
     })?;
     let index = Index::new(&clang, false, false);
@@ -339,10 +340,15 @@ fn read_surface(root: &Path, build: Option<&str>) -> Result<Surface> {
         }
         return Err("the public headers do not parse as C".into());
     }
-    let include = fs::canonicalize(root.join(HEADERS))?;
+    let include = harness_core::paths::canonicalize(root.join(HEADERS))?;
     let mut surface = Surface::default();
     for node in tu.get_entity().get_children() {
-        visit(node, &include, &fs::canonicalize(root)?, &mut surface);
+        visit(
+            node,
+            &include,
+            &harness_core::paths::canonicalize(root)?,
+            &mut surface,
+        );
     }
     Ok(surface)
 }

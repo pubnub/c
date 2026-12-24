@@ -37,6 +37,14 @@
       "minLength": 1,
       "description": "Input fingerprint after execution; a mismatch invalidates the run as current evidence."
     },
+    "tree_before": {
+      "type": "string",
+      "description": "SHA-256 of the tracked and untracked non-ignored files before the stages ran, without policy, environment or runner. Optional so older records stay valid; empty means absent. task-red needs it equal to tree_after and to the tree now."
+    },
+    "tree_after": {
+      "type": "string",
+      "description": "SHA-256 of the same file set after the stages ran. Optional so older records stay valid; empty means absent."
+    },
     "status": {
       "enum": [
         "passed",

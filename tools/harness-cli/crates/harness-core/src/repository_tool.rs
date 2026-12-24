@@ -3,7 +3,6 @@
 //! bounded and timed, and executable/input bytes participate in evidence freshness.
 use crate::*;
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 use std::sync::OnceLock;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -29,6 +28,10 @@ struct Descriptor {
     #[serde(default)]
     environment: BTreeMap<String, String>,
     #[serde(default)]
+    configure_environment: BTreeMap<String, String>,
+    #[serde(default)]
+    configure_directories: Vec<String>,
+    #[serde(default)]
     extra_inputs: Vec<String>,
 }
 fn default_operations() -> Vec<String> {
@@ -51,10 +54,11 @@ fn argv(root: &Path, spec: &ToolSpec) -> Result<Vec<String>> {
     if spec.argv.is_empty() || spec.argv.iter().any(|s| s.is_empty()) {
         return Err("repository_tool.argv must contain nonempty direct arguments".into());
     }
+    let root = crate::process::argument_path(root)?;
     Ok(spec
         .argv
         .iter()
-        .map(|s| s.replace("{root}", &root.to_string_lossy()))
+        .map(|s| s.replace("{root}", &root))
         .collect())
 }
 /// Query JSON metadata, limiting wall time, response size and diagnostic output.
@@ -88,6 +92,7 @@ fn query(root: &Path, spec: &ToolSpec, operation: &str, payload: Value) -> Resul
             env: BTreeMap::from([(process::HARNESS_CLI_EXE.to_string(), cli_exe())]),
             coverage: vec![],
             report: None,
+            collect: vec![],
         },
         root,
         &dir,
@@ -137,10 +142,16 @@ pub fn activate(root: &Path) -> Result<()> {
         json!({"protocol_version":1,"options":spec.options}),
     )?;
     let descriptor: Descriptor = serde_json::from_value(data)?;
-    if descriptor
-        .operations
-        .iter()
-        .any(|s| !["check", "doctor", "iterate"].contains(&s.as_str()))
+    // Beyond check, doctor and iterate a repository may declare passthrough operations. A name
+    // must be a plain lowercase word and must not shadow a shared command.
+    let valid_operation = |s: &String| {
+        ["check", "doctor", "iterate"].contains(&s.as_str())
+            || (!machine::COMMANDS.contains(&s.as_str())
+                && s.starts_with(|c: char| c.is_ascii_lowercase())
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+    };
+    if descriptor.operations.iter().any(|s| !valid_operation(s))
         || descriptor
             .queries
             .iter()
@@ -193,8 +204,7 @@ fn invoke(root: &Path, operation: &str, args: &[String]) -> Result<i32> {
         operation.into(),
     ]);
     cmd.extend_from_slice(args);
-    Ok(Command::new(&cmd[0])
-        .args(&cmd[1..])
+    Ok(process::command(&cmd[0], &cmd[1..])?
         .env(process::HARNESS_CLI_EXE, cli_exe())
         .current_dir(root)
         .status()?
@@ -231,8 +241,7 @@ fn invoke_counted(root: &Path, args: &[String]) -> Result<i32> {
         "check".into(),
     ]);
     cmd.extend_from_slice(args);
-    let out = Command::new(&cmd[0])
-        .args(&cmd[1..])
+    let out = process::command(&cmd[0], &cmd[1..])?
         .env(process::HARNESS_CLI_EXE, cli_exe())
         .current_dir(root)
         .output()?;
@@ -313,8 +322,47 @@ impl extensions::RepositoryAdapter for External {
     fn doctor_tools(&self, root: &Path, args: &[String]) -> Result<i32> {
         invoke(root, "doctor", args)
     }
+    fn doctor_report(&self, root: &Path, args: &[String]) -> Result<(i32, Option<Value>)> {
+        let c = context()?;
+        let mut cmd = argv(root, &c.spec)?;
+        cmd.extend([
+            "--root".into(),
+            root.to_string_lossy().into(),
+            "doctor".into(),
+        ]);
+        cmd.extend_from_slice(args);
+        let out = process::command(&cmd[0], &cmd[1..])?
+            .env(process::HARNESS_CLI_EXE, cli_exe())
+            .current_dir(root)
+            .output()?;
+        std::io::Write::write_all(&mut std::io::stderr(), &out.stderr)?;
+        let code = out.status.code().unwrap_or(1);
+        match serde_json::from_slice::<Value>(&out.stdout) {
+            Ok(report) if report.is_object() => Ok((code, Some(report))),
+            _ => {
+                std::io::Write::write_all(&mut std::io::stdout(), &out.stdout)?;
+                Ok((code, None))
+            }
+        }
+    }
     fn iterate(&self, root: &Path, _: &Config, args: &[String]) -> Result<i32> {
         invoke(root, "iterate", args)
+    }
+    fn operation(&self, root: &Path, name: &str, args: &[String]) -> Result<i32> {
+        invoke(root, name, args)
+    }
+    fn operation_output(&self, root: &Path, name: &str, args: &[String]) -> Result<(i32, Vec<u8>)> {
+        let c = context()?;
+        let mut cmd = argv(root, &c.spec)?;
+        cmd.extend(["--root".into(), root.to_string_lossy().into(), name.into()]);
+        cmd.extend_from_slice(args);
+        let out = process::command(&cmd[0], &cmd[1..])?
+            .env(process::HARNESS_CLI_EXE, cli_exe())
+            .current_dir(root)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()?;
+        Ok((out.status.code().unwrap_or(1), out.stdout))
     }
     fn stage_environment(&self) -> BTreeMap<String, String> {
         CONTEXT
@@ -322,6 +370,22 @@ impl extensions::RepositoryAdapter for External {
             .expect("active context")
             .descriptor
             .environment
+            .clone()
+    }
+    fn configure_environment(&self) -> BTreeMap<String, String> {
+        CONTEXT
+            .get()
+            .expect("active context")
+            .descriptor
+            .configure_environment
+            .clone()
+    }
+    fn configure_directories(&self) -> Vec<String> {
+        CONTEXT
+            .get()
+            .expect("active context")
+            .descriptor
+            .configure_directories
             .clone()
     }
     fn extra_inputs(&self, _: &Path) -> Vec<String> {

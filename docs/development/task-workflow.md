@@ -2,12 +2,13 @@
 
 ## Setup
 
-For initial source-based installation, install Rust >=1.85 with rustfmt/clippy and jq, then run
+For initial source-based installation, install `rustup` and jq (the Rust version is pinned:
+[Rust version](../../tools/harness/docs/maintenance.md#rust-version)), then run
 `bash tools/harness.sh bootstrap`. This is setup, not a step for every SDK task. Run
 `bash tools/harness.sh self-check` and `doctor --profile phase` to check policy, baseline, hook
-registration and tool prerequisites. A missing or stale binary produces hook context that explains
-the bootstrap requirement. Build or runtime errors are reported as BLOCKED; a missing tool is never
-a passing test.
+registration and tool prerequisites. A missing binary denies everything except reads and bootstrap.
+A stale binary is announced at session start; tool-call hooks keep the installed guards. Build or
+runtime errors are reported as BLOCKED; a missing tool is never a passing test.
 
 ## Task-aware completion
 
@@ -20,7 +21,7 @@ the wrapper: a `cpp-wrapper` task requires the `cpp*` coverage labels.
 ### Before editing
 
 For every SDK implementation task, create and review these documents in order under
-`.harness/tasks/<id>/`. Use a few lines per file for a small fix.
+`<drafts>/<id>/`. Use a few lines per file for a small fix.
 
 | Checkpoint     | Record      | What the engineer approves                                                             |
 | -------------- | ----------- | -------------------------------------------------------------------------------------- |
@@ -28,46 +29,70 @@ For every SDK implementation task, create and review these documents in order un
 | Specification  | `spec.md`   | Requirement IDs and observable outcomes, interfaces, assumptions, unresolved decisions |
 | Implementation | `plan.md`   | File and work order, applicable skills, risks, Edit paths, Red targets and waivers     |
 
-Draft only the current artifact. Ask targeted questions where an answer can change an observable
-requirement, constraint or implementation decision. Revise that artifact with the engineer until
-they approve it. Intent approval unlocks the spec. Spec approval unlocks the plan and the
-`task.json` fields copied from it. Plan approval unlocks test writing and implementation. Use stable
-requirement IDs and run `task-assess` to check the machine contract. `coverage_paths` scopes
-changed-line evidence per requirement. The final `task-plan` command still creates the
-checkout-bound verification record after edits. For a design-choice case, the coordinator drafts the
-spec or plan from a deep-tier seat's options (owner: docs/development/agent-routing.md § Deep-tier
-seats).
+Before drafting `intent.md`, run `bash tools/harness.sh checkpoint --dirty`. If it lists files, stop
+and ask the engineer which pre-existing mode to use (§ Pre-existing changes). Do not draft until
+that is answered.
+
+Before presenting `plan.md` for approval, list the files changed since the baseline, including
+untracked ones, and check that P2 Edit paths covers each one. A changed path that the plan does not
+cover means the plan is not ready.
+
+Draft only the current artifact. In Claude Code the write hook enforces this: a later document,
+under its own name or with its front matter at any path, is denied until the earlier approval is
+current. Other clients get the refusal at approval. Each stage runs a question loop: ask targeted
+questions where an answer can change an observable requirement, constraint or implementation
+decision, and present the draft with its open questions, then end the turn. Stay in the stage until
+consequential questions are resolved and the engineer explicitly approves the exact draft. Naming
+the next stage alone does not grant approval. Record approval with `task-approve` and the engineer's
+own words in `--decision`. Draft the next artifact only after that approval. Intent approval unlocks
+the spec. Spec approval unlocks the plan. After spec approval, copy the requirement IDs and outcomes
+into `task.json`. Before asking for plan approval, fill the verification selection there:
+`profiles`, and per requirement `evidence_required`, `coverage_paths` and `coverage_mode`. Show the
+selection with the plan preview. Plan approval binds it: a later change makes the plan approval
+stale. Recording plan approval starts implementation. During plan review, P2 lists the test sources,
+fixtures and registration files the task will edit. P5 records the intended test names and expected
+failures. For tested requirements, the first implementation phase writes and registers those tests
+within P2, then records the expected failures with `task-red` (without a Red record, in
+`red-baseline.md`). Production edits for those requirements start after the Red evidence is
+verified. In Claude Code the edit gate enforces this for protected SDK paths. A name change after
+approval is a plan edit and needs re-approval. Use stable requirement IDs and run `task-assess` to
+check the machine contract. `coverage_paths` scopes changed-line evidence per requirement. The final
+`task-plan` command still creates the checkout-bound verification record after edits. For a
+design-choice case, the coordinator drafts the spec or plan from a deep-tier seat's options, and
+only when the user asked for one; otherwise the coordinator presents the options to the user (owner:
+docs/development/agent-routing.md § Deep-tier seats).
 
 What each artifact holds:
 
-- **Intent.** It bounds the scope: every requirement outcome must stay inside it. It supplies no
-  `task.json` field.
-- **Spec.** It holds requirement IDs and outcome prose only, one `### Rn` section per requirement
-  under `## Requirements`. Tests, evidence labels, paths, verification and waivers are not spec
-  content; they belong to `plan.md` or `task.json`.
-- **Plan.** It holds file order, skills, `## Red targets`, `## Reviewed-only exceptions`,
-  `## Edit paths` and `## Risks`. In `## Risks`, a **Shared state** entry lists every field the
-  change adds or newly reads or writes from more than one thread, with its synchronization rule:
-  context lock, `PUBNUB_ATOMIC_*`, ordered by thread join or semaphore, or single-thread. Write
-  `Shared state: none` when no field qualifies. Before writing the entry: MUST read
+- **Intent.** Record the problem, source, requested outcome, affected users, constraints and open
+  questions. It bounds every requirement. It supplies no `task.json` field.
+- **Spec.** Record interfaces, observable behavior, constraints, assumptions and unresolved
+  questions. S2 holds the stable SR IDs, outcomes and verification design.
+- **Plan.** P2 holds edit scope, P4 maps requirements to tests or review steps, P5 names each red
+  test, and P6/P7 hold execution and verification commands. In P8 Risks, include a **Shared state**
+  entry for each field newly accessed by multiple threads, with its synchronization rule. Write
+  `Shared state: none` if no field qualifies. Before writing these entries, read
   docs/engineering/01-concurrency-and-locks.md § Lock discipline (non-recursive locks).
 
-`plan.md` carries three machine-read sections. A requirement's verification is derived from which
-table names its ID:
+### Machine-read scope and proof
 
-- **`## Edit paths`.** The checkout-relative files and `DIR/` prefixes the work may change.
-  `task-plan` records them as `edit_paths`; `task-brief` and `complete` report "changed outside plan
-  edit paths: PATH" for any other changed path. Paths under `.harness/` are ignored.
-- **`## Red targets`.** A table `| Requirement | CTest test | Expected failure |`, one row per
-  requirement and test, written before plan approval. The test cell is exactly one registered CTest
-  name (the executable junit reports), not a cmocka case. Several requirements may share a test. A
-  requirement listed here is `tested`.
-- **`## Reviewed-only exceptions`.** A table `| Requirement | Reason |`, one row per waived
-  requirement, with a nonblank reason. A requirement listed here is `reviewed_only`.
-
-The CTest name in Red targets is binding: `complete` matches it by exact equality with the passing
-junit result. Case names inside a target are free and go into `red-baseline.md`. A new or renamed
-CTest target is a plan edit.
+- **Edit paths in Execution rules (P2).** List checkout-relative files and `DIR/` prefixes in the
+  fenced Edit paths block. `task-plan` records them as `edit_paths`. The scope check in `task-brief`
+  and `complete` reports `changed outside plan edit paths: PATH` for out-of-scope changes. Files in
+  the checkout's private harness runtime directory are outside this source change list.
+- **Tested requirements.** In Traceability (P4), list the T IDs from the spec's Requirements table
+  (S2). Before plan approval, add one Red tests (P5) row for each requirement and T ID, with the
+  expected failure and one exact registered test name in the Test target / command column. Use the
+  CTest name for C/C++ and the Nextest case name for harness Rust. Several requirements may share a
+  test. Put commands in Steps (P6) or Final verification (P7). `complete` matches each test name
+  exactly against a passing JUnit testcase from a fresh run. Record each observed failure and its
+  inner cmocka case name with `task-red --case TEST=TEXT`: the Red record stores it, and
+  `red-record.md` is its view. Without a Red record file the hand-written `red-baseline.md` applies.
+- **Reviewed-only requirements.** In the spec's Requirements table (S2), use
+  `review: reviewer — reason` with a concrete, nonblank reason in Verification. Leave T IDs empty in
+  Traceability (P4), omit the requirement from Red tests (P5), and point Verified in to a review
+  step in Steps (P6) with a concrete Done when condition. The CLI derives `reviewed_only` from this
+  linkage. Required review scopes still apply.
 
 `task.json` holds, per requirement, only these fields (fields: `schema --name task`):
 
@@ -79,8 +104,20 @@ CTest target is a plan edit.
 | `coverage_paths`    | approved `plan.md` Edit paths       |
 | `coverage_mode`     | coordinator, from the plan's choice |
 
+The top-level field `breaking_changes` lists the breaks the task declares, from the approved
+`spec.md` compatibility section. Each entry has `kind` (`abi-layout`, `public-surface` or
+`behavior`), `subject` (for `abi-layout` the struct name as the layout report spells it),
+`description` (one line for SDK users: what breaks and what to do) and `requirements`. Fill it
+before plan approval: it is part of the plan's selection digest, so a later change makes the plan
+stale. The declaration counts only while the intent, spec and plan approvals are all current: with a
+stale or missing approval the `abi_layout` stage treats every break as undeclared. The `abi_layout`
+stage of `phase` confirms an `abi-layout` entry; other kinds stay declared. `task-brief` and
+`task-outcome` show each entry as `declared`, `confirmed` or `declared-not-observed`, and
+`check commit-message` requires a `BREAKING CHANGES:` footer for a confirmed one.
+
 `verification`, `tests` and `exception_reason` are not `task.json` keys; a contract that carries one
-exits 2. They are derived from `plan.md` and bound by `plan_hash`. Label rules:
+exits 2. The CLI derives them from the spec and plan linkage and binds them by `plan_hash`. Label
+rules:
 
 - Choose `profiles` from `info.when` of each profile in `inspect --section profiles --all --json`,
   or from `recommend --intent INTENT --json`. Take labels only from `available_coverage` in
@@ -97,47 +134,166 @@ exits 2. They are derived from `plan.md` and bound by `plan_hash`. Label rules:
 - `coverage_paths` lists the Edit paths that hold the requirement's production code, never test
   paths.
 - `coverage_mode` is `gate` only when the plan requires changed-line coverage, the requirement has a
-  Red targets row and the task runs on a toolchain in `coverage_gate_toolchains`; otherwise omit it.
+  P5 Red tests row and the task runs on a toolchain in `coverage_gate_toolchains`; otherwise omit
+  it.
+- A task selects the `coverage` profile only when a requirement uses `coverage_mode: gate`;
+  otherwise it stays on request. Without it, a gate requirement gets 'gate has no fresh coverage
+  report' at `complete`.
 
 Task contract rules (fields: `schema --name task`, `schema --name assessment`):
 
 - **Placeholders.** A `REPLACE` placeholder left in `task.json` is an assessment gap.
 - **Test names.** `task-assess` and `task-plan` list Red-target tests whose name is not a literal in
   the `tests/` CMake files under `unverified_static`. That is not a gap: names generated by CMake
-  loops or configure options cannot be read statically. `complete` checks every Red-target name
-  against passing junit results and is authoritative.
+  loops or configure options cannot be read statically. `complete` checks every P5 test name against
+  passing junit results and is authoritative.
 - **Profiles.** `profiles` in the contract lists what `task-verify` runs. Choose them by the label
-  rules above.
+  rules above. Record each tested requirement's focused command in the worker handoff. Supply the
+  lane, build target and anchored test regex for SDK tests or the focused workspace and regex for
+  Rust tests.
+
+### Authoring skills
+
+Use `intent-authoring`, `spec-authoring`, and `plan-authoring` for their respective drafts. Read
+each skill's bundled template and section reference. Use the `task_dir` reported by `task-init`, or
+resume the selected task from its existing `task.json` path and `task-assess` result. Use the task
+directory's `intent.md`, `spec.md`, and `plan.md`. A temporary review preview can use the existing
+permitted draft or scratch location. If host protection blocks the document write, report the
+blocked path and resume when it can be written through the approved workflow.
+
+On Claude Code the skills draft in the host's plan mode and the engineer reviews the document in the
+plan dialog. `task-approve` still records the approval, with the same digest check; the write-order
+rule still applies afterwards.
+
+Use the shared templates as shipped and follow
+[Machine-read scope and proof](#machine-read-scope-and-proof). Copy the SR IDs and exact outcomes
+from Requirements (S2) into the task contract. Use red-first for tested requirements. Use the
+verification entry points documented by this repository for the affected checks. Ask the engineer to
+resolve any missing or ambiguous command. Authoring leaves build and test execution to the
+implementation stage.
+
+Run the skill's validation and prepare a final preview with approval fields populated. Show the
+preview, destination, diff and affected downstream approvals in one review. Before requesting
+approval, capture the preview and destination digests used by the skill's publisher. Also capture
+the preview's Git blob digest using `git hash-object --no-filters -- PREVIEW`.
+
+After the engineer approves, use the skill's guarded publication command and run `task-approve` with
+that decision and `--expected-digest` set to the preview's Git blob digest. Compare the returned
+digest and confirm the stage via `task-assess` before advancing. If interrupted, check the stored
+stage and digest before retrying with the same decision. Request another review if the preview,
+destination or upstream approvals changed during review. A failed or mismatched record blocks the
+next stage. No harness state path belongs inside the authored document.
+
+When reopening a document, clear its document-level approval using its skill. Retain the other
+drafts for review and treat later stages as stale until the revised upstream is recorded. The CLI
+supersedes dependent approvals and files on reapproval. Check the new upstream content before
+relinking and regenerating the downstream drafts. After plan approval, follow the existing
+test-first handoff, hooks, verification, review, and completion rules.
+
+#### Project binding
+
+The authoring skills are a shared package. These lines bind them to this repository.
+
+- `intent_environment: sdk`
+- `intent_storage:` is the `task_dir` printed by `task-init`; the spec and plan skills write to the
+  same folder.
+- `task-workflow.md` is a local development workflow that `AGENTS.md` references, so it counts as
+  project rules for the intent skill's Step 6.2.
+- Task IDs (`GH-N`, `PR-N`, `LOCAL-…`, or `GH-owner-repo-N`; see § Select a task identifier) name
+  the folder. The skills' own document IDs stay in the front matter.
+- Executor: the implementer this repository routes code to. Write one `code` step per requirement.
+  Its `Do` states the outcome and the constraints from the spec, not line edits. The owner of `code`
+  and `setup` steps is `main-codegen-architect`, never `main`. The owner of `test` steps is
+  `c-sdk-test-designer`. The owner of a Markdown or JSON step is `main` (the coordinator) when the
+  file is under `hooks.control_paths`, which includes `.claude/` and `docs/development/`, and
+  `mechanical-editor` for an exact, already specified edit elsewhere (`agent-routing.md` § Reserved
+  control files). `noncode-editor` is only for comment-only C and header edits.
+- For `code` steps this binding overrides the plan template's instruction to write exact edits:
+  state the outcome, the symbols and the signatures from the spec, not a sequence of line edits.
+- Test strategy: `red-first` for tested requirements (§ Deviations and test-first changes).
+- In P5, this project accepts two markers in the expected-failure cell: `cannot-fail-first — reason`
+  and `already-satisfied — evidence`.
+- Protected paths and roles (spec S11, plan P2 and P3): read `protected_prefixes`, `control_paths`,
+  `editing_roles`, `test_editing_roles` and `control_editing_roles` in `tools/harness/harness.json`,
+  and name who may edit each path.
+
+**Change map (spec S11).** Start from the feature's entry in docs/engineering/module-map.md. For
+each changed or new symbol, list:
+
+- its declaration and its definition;
+- its callers, found by search, and whether each must change;
+- the build registration: the CMake file that lists the source, and the feature toggle that gates
+  it;
+- the provider table or transport it belongs to, and whether both transports are affected;
+- the wrapper mapping entry, when a public C declaration is added or changed;
+- the docs and examples that mention it.
+
+**Edit paths (plan P2).** List every file from the change map, plus test sources, fixtures, test
+registration files and build files that list sources. A directory entry ends with a slash. List a
+directory when the change adds files to it. Never list `CHANGELOG.md` or `.pubnub.yml`.
+
+**Test targets (plan P5).** Each test ID names one registered test: the CTest name for C and C++,
+the nextest name for harness Rust. Find it in the `tests/` CMake files or the test file. Inner case
+names go into the Red record, not the plan. For each requirement say which transports, C standard,
+wrapper standard and platforms it reaches; that decides the profiles and labels in `task.json`. A
+stub the tests need, or a file that holds both tests and production code, goes under a `setup` step.
+
+**Compatibility (spec S9).** List each breaking change as its own item: what breaks, for whom, and
+the migration. Copy each into `task.json` `breaking_changes` before plan approval, as an object with
+`kind` (`abi-layout`, `public-surface` or `behavior`), `subject`, a one-line `description` for SDK
+users and `requirements` (the SR IDs). Prefer a compatible design, but do not add a near-duplicate
+struct or function only to avoid a break.
+
+**Who does what.** The coordinator names the tests in the plan from the spec's verification design
+(spec S12). After plan approval `c-sdk-test-designer` writes them; `main-codegen-architect` makes
+fixture and registration edits. The coordinator runs the focused check and records Red.
+
+**Test handoff table.** One shape everywhere:
+`requirement | T id | registered test | file | expected failure`. The `T id` column is the plan's T
+id. The `file` column holds the test source file the designer wrote or changed. The plan does not
+carry it; the designer fills it in on return.
 
 ### Approvals
 
 Required approvals per task kind are `required_approvals` in `schema --name task-policy` (owner:
-tools/harness/harness.json § task_types). Kinds `sdk` and `cpp-wrapper` require `intent`, `spec` and
-`plan`; a missing stage is an assessment gap whether or not `task.json` has an `approvals` block.
+tools/harness/harness.json § task_types). The configured `sdk`, `cpp-wrapper` and `harness` kinds
+require `intent`, `spec` and `plan`. A missing stage is an assessment gap.
 
 Record each approval after the engineer has approved that exact file:
 
 ```sh
-bash tools/harness.sh task-approve --input .harness/tasks/TICKET/task.json --stage intent \
+bash tools/harness.sh task-approve --input <drafts>/TICKET/task.json --stage intent \
   --approver-ref REF --decision "TEXT"
 ```
 
 `task-approve` computes the path, Git blob digest and prerequisite digests from the file bytes,
-writes `approvals.<stage>` in `task.json` and stores the decision text verbatim. It refuses without
-an explicit `--approver-ref` and `--decision`, and refuses when an earlier stage is missing or
-stale. It never approves on its own: the coordinator passes the engineer's actual decision. Editing
-an approved file, or re-approving an earlier stage, makes that stage and the later ones stale; the
-first gap in `task-assess` names the stage to reopen and approve again. Result fields:
-`schema --name task-approve`.
+writes the record of the stage into the task's approval record file and stores the decision text
+verbatim. The record file is `<runtime>/records/approvals/<task id>.json`, where `<runtime>` is the
+field `runtime` of `paths --json` and the task id is the draft's folder name; its shape is
+`schema --name approval-records`. Only `task-approve` writes it, and the hooks deny an agent's Edit,
+Write and shell writes there. An `approvals` key in `task.json` is not read: `task-assess` reports
+it as a gap, and `task-approve` drops it, so approve each stage again. A missing record file
+approves nothing; an invalid one approves nothing and is a gap. `task-init` removes the record file
+of its id, so a new draft never inherits approvals; `task-archive` copies the records into the
+archive entry and removes the file. `task-approve` refuses without an explicit `--approver-ref` and
+`--decision`, and refuses when an earlier stage is missing or stale. It never approves on its own:
+the coordinator passes the engineer's actual decision. The record is the caller's statement:
+`provenance` reads `caller-attested` until a host signal backs it. On Claude Code the engineer may
+answer through a selection; in other tools the answer is typed. Either way the coordinator passes
+the engineer's words in `--decision`. Editing an approved file, or re-approving an earlier stage,
+makes that stage and the later ones stale; the first gap in `task-assess` names the stage to reopen
+and approve again. Result fields: `schema --name task-approve`.
 
 ### Resume from intent
 
 On **Continue** or before the first implementation handoff, run `task-assess` and read the approval
-gaps. Reopen the first missing or stale stage and its dependents, retain the drafts, present that
-revision and run `task-approve` again when the engineer confirms it. If several tasks are pending,
-ask which to resume. Keep implementation adaptations in `deviations.md` so the approved plan remains
-available for comparison. The coordinator handles this checkpoint protocol; the CLI checks document
-integrity and approval linkage, and the coordinator records the actual human decision.
+gaps. `task-assess --json` returns `transition`, which names the phase and the next action for a
+resuming session. Reopen the first missing or stale stage and its dependents, retain the drafts,
+present that revision and run `task-approve` again when the engineer confirms it. If several tasks
+are pending, ask which to resume. Keep implementation adaptations in `deviations.md` so the approved
+plan remains available for comparison. The coordinator handles this checkpoint protocol; the CLI
+checks document integrity and approval linkage, and the coordinator records the actual human
+decision.
 
 ### Deviations and test-first changes
 
@@ -147,36 +303,116 @@ code. A missing new API can initially fail at compile time. Record that fact, th
 behavioral assertion is exercised once the API exists. An unrelated build error or setup problem
 does not establish the red case.
 
-The test designer returns, per test, the requirement ID, the CTest target name and the expected
-failure. The coordinator writes them into `## Red targets` of `plan.md` before plan approval, runs
-each target through the harness and records the actual results and case names in
-`.harness/tasks/TASK/red-baseline.md`. `red-baseline.md` is evidence for review, not an approval
-artifact, and editing it does not stale the plan. A target name that differs from the plan is a plan
-edit, not a deviation entry.
+The coordinator names each test in P5 from the spec's verification design before plan approval.
+After approval the test designer writes those tests. After approval and test registration, the
+coordinator runs each target through the harness and records the actual results and case names in
+`<drafts>/TASK/red-baseline.md`. `red-baseline.md` is evidence for review, not an approval artifact,
+and recording it before the execution freeze does not change plan approval. A target name that
+differs from the approved plan requires plan review and a deviation entry if an approach changed.
 
-Each row reads `requirement | CTest target | observed result | run | failing case`. The run is a
-verify run ID or an `iterate` report path under `.git/harness/iterations/`. `task-assess` reads that
-run's JUnit report and reports a gap when the run is missing, does not show the target failed, or
-the row names no failing case that appears in the run's logs.
+Record Red with `task-red --input TASK.json --run RUN --case TEST=TEXT` after a focused run.
+`task-red` needs the approved plan: it refuses a task.json that is not a draft's and a plan approval
+that is absent or no longer current. The CLI classifies each test of plan.md P5 as red, build-red,
+green, skipped or not-run. A build error counts as Red; its case is the missing symbol. The CLI
+checks that the named case appears in the run's logs and that the requirement's production paths
+were unchanged from the task baseline when the test ran; files of `setup` steps are exempt.
+`red-record.md` is a view of that record. Whether a failure is the right one stays a judgment for
+the implementer and the reviewer; the record gives them the failure line.
+
+A red run made outside the harness, for example in a container, is recorded as an external run: a
+folder inside the task folder with an `external-run.json` manifest (image, commands, target, exit
+codes, logs). The row names that folder. `task-assess` checks the manifest, the target, the failing
+case and the target failure in the logs. The manifest is written by the coordinator, so the harness
+cannot prove the commands ran; say so in the deviation record.
+
+When a test of plan.md P5 passes on unchanged code, check three things in order: that the test
+asserts the spec's outcome and that case ran; whether the existing code already meets the
+requirement; whether an existing test already covers it. If the test is wrong, fix the test. If the
+requirement is already met, the engineer re-approves the plan with `already-satisfied — evidence` on
+that row and decides whether the new test stays as a regression case. If Red cannot be obtained at
+all, the row says `cannot-fail-first — reason` and the plan names a review step. Never break code or
+a test to produce a failure.
+
+A guard is code that handles a condition: a null or range check, a retry, a lock, a fallback, a
+clean-up path, a sanitising step. Add one only for a condition that a test reaches. First write the
+test that drives the SDK into the condition through its public API, a provider stub, fault injection
+or fake time, and record it failing as Red; then add the guard. When no test can reach the
+condition, treat it as not possible: do not add the guard, and name the assumption in the report's
+remaining limitations. `cannot-fail-first` does not cover a guard: a condition that cannot be made
+to occur needs no handling. Prove a condition before guarding against it.
+
+`task-approve --stage plan` can record approval before a Red baseline exists. On initial approval,
+it validates any Red runs already recorded. `complete` requires verifiable Red evidence for tested
+requirements.
 
 Hand the test and its baseline evidence back before the implementer changes production code. Keep
 the agreed assertions fixed while repairing the implementation. The coordinator checks the test diff
 against the handoff before accepting the green result. The coordinator and reviewers check the
 test-first handoff.
 
-The spec describes testable requirements and proof obligations, including regression cases or
-negative behaviors people need to agree on, as outcome prose. Put test targets, implementation
-cases, fixtures and sequencing in `plan.md`, never in the spec. The test writer derives detailed
-assertions from the approved behavior and repo tests. Requirement-to-test traceability lives in
-`## Red targets`.
+The spec describes testable behavior in S2 and verification intent, fixtures and pass conditions in
+S12. The plan binds each P4 test ID to the exact registered name in P5 and sets run order in P6. The
+test writer derives detailed assertions from the approved behavior and repository tests.
 
-Treat the approved plan as direction for implementation. If a repair changes only file locations,
-helper structure, sequence or another implementation detail inside the agreed scope and constraints,
-record the change in `deviations.md` and continue. Record what failed, why the alternative fits,
-affected requirements and tests, and how the change was checked. The engineer can evaluate it with
-the finished diff. The approved plan remains the reference for that comparison.
+The architect owns one `deviations.md` per task. An entry is needed only when the change departs
+from a statement in an approved artifact or from the recorded proof. Each proposal is a block
+`## D-n rK` with class, requirements, the statement it changes, the reason, the replacement, test
+and path impact, evidence and status. A block holds exactly one `- **Status:**` line, and its value
+is `proposed`, `approved`, `applied`, `rejected` or `abandoned`; any other block is a gap in
+`task-assess` and `complete`, and `task-deviation` refuses it. The coordinator sends the block to
+the deviation reviewer and records the verdict with `task-deviation --entry D-n`.
 
-Stop the affected work when the evidence calls for a change. Classify it in order:
+- `APPROVE` lets the architect apply that exact revision. Set its status to `applied`. Changing only
+  the status value keeps the verdict; any other change of the block needs a new review.
+- `REVISE` returns it for changes or evidence. Write the next revision and review it again. A
+  request for evidence alone is not an unsuccessful approach.
+- `REJECT` stops the implementation attempt: report `BLOCKED` with the reason. Reopening an approved
+  artifact is a separate engineer decision.
+
+`complete` requires an APPROVE of the current text for every applied entry. Rejected and abandoned
+entries stay in the file as history.
+
+The final reviewers receive the same frozen deviation document.
+
+Iteration can change implementation details and internal test cases while preserving the approved
+behavior and proof. A change to the observable outcome, the verification selection or a plan-level
+Red exception needs the engineer. An added edit path or a changed test that is still within the
+intent's outcome can go through a class 3d deviation: the reviewer approves the exact revision,
+`task-deviation --apply` checks the limits, and the change is listed for the engineer before
+agreement. The reviewer does not grant scope; policy does, within those limits. Use it as a last
+resort.
+
+A class `3d` block adds three machine-read lines: `- **Adds paths:**` (paths separated by commas,
+backticks optional, a trailing `/` for a folder; `none` for no path), `- **Test changes:**` (renames
+only, `T-n from -> to`, separated by `;`; `none` for no rename) and `- **Requirements:**` (plan
+requirement ids separated by commas, `none` for none; read from rules version 4, below). Adding or
+removing a test is a plan change. `task-deviation --entry D-n --apply` refuses unless an APPROVE of
+the current revision is recorded, the reply has `within_intent: true` and names `R-n` ids of the A6
+table of the approved `intent.md`, the task is at stage ready, no added path is absolute, leaves the
+repository, is or contains a control path, or is `tools/public-surface.conf`, `CHANGELOG.md` or
+`.pubnub.yml`, no line names profiles, evidence labels or a Red marker, and each rename names the
+test's current name. For a task whose intent approval stores rules version 4 or later, an added
+production path (one a protected source can match that is not a test source the tests role may edit:
+shared support under `tests/support` or `tests/ci`, registration such as `tests/CMakeLists.txt` and
+other non-C or C++ files under `tests/` count) needs the block's `- **Requirements:**` line to name
+plan requirement ids (`R1, R2`): `--apply` refuses an entry that names none, one the plan does not
+have, or a reviewed-only one (it has no Red test to wait for), and the path then waits for the Red
+of those requirements like a path of their `coverage_paths`. A test source, documentation or control
+path needs no requirement. It writes `<runtime>/records/amendments/<task id>.json`; then the
+effective Edit paths are the plan's plus the added paths, and the effective P5 names have the
+renames applied (a Red record entry moves to the new name with `renamed_from`; without a Red record
+add the row for the new name to `red-baseline.md` and cite the entry). Below rules version 4 an
+added path counts under no `coverage_paths`. The frozen plan binds the amendment file: run
+`task-plan` and `task-open` again after `--apply` or `--revoke`.
+`task-deviation --entry D-n --revoke` removes the amendment, records `amendment_revoked` in the
+deviation record, and its paths are out of scope again. Revoke chained renames of one test newest
+first: the entry whose rename a later amendment builds on is refused until that one is revoked. A
+Red entry of a renamed test survives a plan approval whether the P5 row names the old or the new
+name. Added paths are judged and stored without `./`, `.` components and repeated `/`; control
+paths, `.git` and the release files are compared without regard to case. `task-brief` (`amendments`)
+and `task-outcome` list every active amendment.
+
+Classify proposed changes in this order at every repair step:
 
 1. Goal or scope: reopen intent, then spec, then plan.
 2. Can a caller, integrator or build user observe, rely on or have to act on it? That covers API,
@@ -188,8 +424,12 @@ Stop the affected work when the evidence calls for a change. Classify it in orde
    an approved plan constraint, a waiver added or removed, a Red target added, removed or moved to
    another CTest name, and an Edit path added. Revise `plan.md` and reopen plan review only; record
    an approach change in `deviations.md`.
-4. Otherwise (a case renamed inside an unchanged CTest target, helper structure, sequence): no
-   approval; record it in `deviations.md` and the case name in `red-baseline.md`.
+4. Otherwise (a case renamed inside an unchanged CTest target, helper structure, sequence): follow
+   the Sonnet deviation review above. Record any affected case name in the Red record (`task-red`);
+   without a Red record, in `red-baseline.md`.
+
+Class `3d` (added edit paths or renamed tests, still within the intent's outcome) is an exception to
+item 3: it is a deviation, handled in the paragraph above this list.
 
 Any `spec.md` or `plan.md` edit after approval stales that stage (`task-assess`: "stale human
 approval: STAGE"; `task-brief`: `matches=false`; `task-open` and `complete` refuse). After a
@@ -202,14 +442,16 @@ schedule), the coordinator records a `deviations.md` entry before changing cours
 
 1. Evidence: the profile, run ID, stage ID and the `explain RUN --stage ID --json` diagnostics, plus
    one profile where the same change passes.
-2. Class: `approach-invalid` (the design cannot work in that configuration), `implementation` (the
-   design works; the code is wrong), `test-defect` or `setup` (the stage failed before any test
-   ran). The coordinator chooses the class; the harness records evidence, not the cause.
+2. Failure kind: `approach-invalid` (the design cannot work in that configuration), `implementation`
+   (the design works; the code is wrong), `test-defect` or `setup` (the stage failed before any test
+   ran). The coordinator chooses the class; the harness records evidence, not the cause. This is not
+   the entry's class; the class is the number from the classification list above.
 3. Cause, for `approach-invalid`: `concurrency`, `feature-set`, `transport`, `platform`, `allocator`
    or `provider`.
 4. Scope: reopen the spec only when the fix changes what a caller can observe (rule above). A fix
    that keeps it, such as making a shared field atomic or lock-protected, is a plan-level deviation:
-   record it and continue, and reopen plan review only if it alters an approved plan constraint.
+   follow the Sonnet deviation review before applying it. If the fix alters an approved plan
+   constraint, the engineer can reopen the plan outside the deviation loop.
 5. Prevention: when a rule, skill, plan section or the `when` text of a profile already named the
    constraint and the plan missed it, file a retrospective finding (§ Retrospective and policy
    repair). When nothing named it, state the constraint the plan lacked.
@@ -235,21 +477,22 @@ into implementation when requested. Connector reads do not authorize issue, PR o
 
 ```sh
 # Scaffold task.json for a registered kind (also checkpoints the tree and lists protected files
-# with uncommitted work: pass that list to every worker), then replace placeholders.
+# with uncommitted work: pass that list to every worker). Fill task.json before plan
+# approval (§ Before editing); plan approval binds its verification selection.
 bash tools/harness.sh task-init --kind sdk --id TICKET
-bash tools/harness.sh task-assess --input .harness/tasks/TICKET/task.json
+bash tools/harness.sh task-assess --input <drafts>/TICKET/task.json
 # Record each stage the engineer approved (intent, spec, plan; § Approvals).
-bash tools/harness.sh task-approve --input .harness/tasks/TICKET/task.json --stage intent --approver-ref REF --decision "TEXT"
+bash tools/harness.sh task-approve --input <drafts>/TICKET/task.json --stage intent --approver-ref REF --decision "TEXT"
 # Refresh the dirty-file list just before each implementer handoff (read-only; writes no ref).
 bash tools/harness.sh checkpoint --dirty
 # While implementing, run the focused loop.
 bash tools/harness.sh iterate --profile P --target T --tests REGEX
 # After the final changes, bind verification to the checkout. Editing task.json, plan.md or an
 # approved file afterwards makes the plan stale: task-open refuses until task-plan is rerun.
-bash tools/harness.sh task-plan --input .harness/tasks/TICKET/task.json --output .harness/tasks/TICKET/plan.json
-bash tools/harness.sh task-open --input .harness/tasks/TICKET/task.json --plan .harness/tasks/TICKET/plan.json --reviews-dir .harness/tasks/TICKET
+bash tools/harness.sh task-plan --input <drafts>/TICKET/task.json --output <drafts>/TICKET/plan.json
+bash tools/harness.sh task-open --input <drafts>/TICKET/task.json --plan <drafts>/TICKET/plan.json --reviews-dir <drafts>/TICKET
 # Run EVERY profile in the contract with its declared baseline.
-bash tools/harness.sh task-verify --reuse-fresh --jobs 4 --detach
+bash tools/harness.sh task-verify --reuse-fresh --detach
 # Use the printed JOB_ID; run this one waiter through host background completion if needed.
 bash tools/harness.sh job wait JOB_ID --timeout 3600
 # Hand the brief and the patch (docs/development/agent-routing.md § Review handoff) to both
@@ -267,7 +510,7 @@ Review fields: `reviews[]` and `routing_audit` in `schema --name completion`, `r
   Run it before each implementer handoff, because files edited since `task-init` carry uncommitted
   work too. Snapshot names are create-only: `checkpoint --id TICKET` after `task-init` is refused,
   so the `task-init` snapshot stays the pre-task copy.
-- **Plan staleness.** `task-plan` records digests of `task.json`, `plan.md` and the approvals block
+- **Plan staleness.** `task-plan` records digests of `task.json`, `plan.md` and the approval records
   in `documents`. `task-open` refuses with "plan stale: FILE changed; rerun task-plan" when one
   differs.
 - **Edit-path scope.** `task-brief` lists `gaps` and `edit_paths`; `complete` reports "changed
@@ -281,16 +524,31 @@ Review fields: `reviews[]` and `routing_audit` in `schema --name completion`, `r
   services. Add it to a contract or run it only with explicit approval (owner: AGENTS.md § Ask
   first).
 
+### Pre-existing changes
+
+`task-init` stops when the working tree holds uncommitted files outside the runtime directory that
+the task does not own. It exits 2 with reason `dirty_tree` and lists the files. Choose one of:
+
+- `--preexisting adopt`: the files become task changes. They must be in P2 Edit paths and are
+  scope-checked.
+- `--preexisting carry`: the baseline becomes HEAD, and the files are recorded with their blob
+  hashes. Untouched carried files are excluded from scope. An edit to one of them is checked again.
+  Carry needs the baseline at HEAD, and it prints a yellow warning naming the carried files.
+
+Commit or stash unrelated work first when you can. The scope check runs again at plan approval, so a
+change outside P2 Edit paths stops approval before implementation starts.
+
 ### The final gate
 
 `complete` and the project's Stop hook use the same task evaluator.
 
 - **Success.** It requires a current plan with a ready assessment (current approvals included), no
   changed path outside the Edit paths, all selected profiles passing for the task baseline, each
-  requirement's coverage, each Red-target CTest name passing, and each required review scope
-  approved for that task/plan/run.
+  requirement's coverage, each registered test named in Red tests (P5) passing, and each required
+  review scope approved for that task/plan/run.
 - **Contract fields.** `task.json` holds `id`, `outcome` (from the spec), `evidence_required`,
-  `coverage_paths` and `coverage_mode`. Verification, tests and waiver reasons come from `plan.md`.
+  `coverage_paths` and `coverage_mode`. The CLI derives verification, test names and review-only
+  reasons from the spec and plan linkage.
 - **Report.** It maps requirements to run IDs, stage IDs, log paths and parsed report details.
 - **Coverage labels.** They are declared policy, not independent proof of test adequacy; reviewers
   must judge semantics.
@@ -298,13 +556,37 @@ Review fields: `reviews[]` and `routing_audit` in `schema --name completion`, `r
   agent identities.
 - **Exit codes.** Malformed inputs exit 2, incomplete evidence exits 1, complete evidence exits 0.
 
+### After acceptance
+
+Six states follow verification. Keep them apart.
+
+| State            | Evidence                                     | Who             |
+| ---------------- | -------------------------------------------- | --------------- |
+| Accepted         | `complete` exits 0                           | CLI             |
+| Agreed           | The engineer says so after the final report  | engineer        |
+| Entries selected | `draft-commit-message`                       | engineer        |
+| Permitted        | An explicit instruction to commit the change | engineer        |
+| Committed        | `git commit` exits 0                         | git             |
+| Archived         | A history entry exists                       | CLI, on request |
+
+Order: final report, agreement, entry selection, permission, commit, `task-outcome`, `task-archive`.
+Agreement is not permission to commit. With no instruction to commit, stop after the report.
+
+- Commit declined: the task stays accepted and uncommitted. Archive only if asked.
+- Commit hook fails: report it. If the fix changes a file, the evidence is superseded: freeze,
+  verify and review again.
+- Archive of an uncommitted change: say that it is uncommitted and ask before archiving.
+
 ### Invalidation and worktrees
 
 - **Invalidation.** Changing source, contract, included policy, baseline or runner invalidates
   evidence. Replan, verify and review the final state.
-- **Active task.** `task-open` replaces only this checkout's active task pointer. Independent
-  concurrent tasks need separate Git worktrees, and a copied plan or active pointer is rejected in
-  another checkout.
+- **Active task.** `task-open` records the execution plan's accepted hash for this checkout. A
+  replacement at the same path requires a new `task-open`. While another unarchived task is active
+  in this checkout and its `task.json` still exists, `task-open` refuses ("task X is active in this
+  checkout"); archive it, use a separate worktree, or pass `--replace`. The Claude write gate scopes
+  protected edits to the single approved unarchived draft's Edit paths. Use separate Git worktrees
+  for concurrent ready tasks. An old activation does not open the write gate.
 - **Locks.** Verification locks serialize builds per checkout, not across worktrees; do not
   configure worktrees to share external build/output directories.
 
@@ -329,9 +611,10 @@ Review fields: `reviews[]` and `routing_audit` in `schema --name completion`, `r
   separate worktrees.
 - **Degraded operation.** Missing turn/session baselines, missing/stale binaries, missing policy and
   adapter failures produce passive systemMessage warnings instead of Stop.additionalContext or a
-  blocking error (owner: docs/development/enforcement.md § Bootstrap and degraded operation). A
-  passive warning does not mean verification succeeded. Explicit verify/complete and CI gates remain
-  strict.
+  blocking error (owner: docs/development/enforcement.md § Bootstrap and degraded operation). The
+  pre-tool hook is the exception: with a missing binary or a missing policy it denies tool calls, as
+  described there. A passive warning does not mean verification succeeded. Explicit verify/complete
+  and CI gates remain strict.
 
 ### Requests that need no task
 
@@ -353,19 +636,27 @@ override or authentication of a user's approval in local JSON.
 
 ## Completion history
 
-After `complete` passes, write the human handoff to Markdown and archive it explicitly:
+After `complete` passes and the engineer asks, write the human handoff to Markdown and archive it:
 
 ```sh
-bash tools/harness.sh task-archive --id TASK --summary .harness/tasks/TASK/outcome.md
+bash tools/harness.sh task-archive --id TASK --summary <drafts>/TASK/outcome.md
 bash tools/harness.sh task-history --limit 10
 bash tools/harness.sh task-history --task TASK
 bash tools/harness.sh task-history --entry ENTRY
 ```
 
-The archive rechecks completion. It stores a plain-language handoff for any reader, plus a compact
-internal verdict and requirement count. Repeating the same task ID and verified plan preserves the
-original entry. Explain the result, why decisions changed, affected users, and any remaining limits
-in plain language. Omit local run IDs and raw log paths from the handoff.
+The archive rechecks completion. For a task whose `task.json` is in the drafts folder, `--id` must
+name the active task. It stores a plain-language handoff for any reader, plus a compact internal
+verdict and requirement count, and what was approved and recorded: the approvals, `intent.md`,
+`spec.md` and `plan.md` with their Git blob hashes (`documents`), `deviations.md` with the deviation
+verdicts, the amendment, Red and attempt records, the declared breaking changes, the review files,
+and `commit`: HEAD when no path under the Edit paths differs from it, else null. A value the task
+does not have is null; `reviews` is then `[]`, and `documents` is always an object whose member is
+null for a missing document. The approval record file then leaves the records folder. The other
+record files leave it only when the call wrote the entry and `task.json` is in the drafts folder, so
+a later draft of the same id starts with none. Repeating the same task ID and verified plan
+preserves the original entry. Explain the result, why decisions changed, affected users, and any
+remaining limits in plain language. Omit local run IDs and raw log paths from the handoff.
 
 The coordinator writes `outcome.md` with two fixed sections:
 
@@ -387,22 +678,51 @@ This operates on archive records only and does not remove reviewer receipts or r
 ## Locate harness files
 
 Run `bash tools/harness.sh paths --json` to locate the checkout's runtime files, editable drafts and
-shared history. Runtime state uses the checkout's private Git directory. Drafts remain in
-`.harness/tasks/` for normal editing. Shared receipts and completion history use the common Git
-directory. Worktree removal discards private runtime state and checkout-local drafts. Archive
-outcomes that should survive, and save any unfinished drafts you want to keep.
+shared history. Its field `output` is the one folder where a shell redirect of command output is
+allowed; write the redirect target as that literal path. `<drafts>` in this document means the
+`drafts` value from that output: the checkout's private Git directory plus `harness/tasks`, for
+example `.git/harness/tasks` in the main checkout and `.git/worktrees/NAME/harness/tasks` in a
+linked worktree. Runtime state and drafts both use the private Git directory. Shared receipts and
+completion history use the common Git directory. Worktree removal discards private runtime state and
+drafts. Archive outcomes that should survive, and save any unfinished drafts you want to keep.
 
 ## Feedback and repair loops
 
-During implementation, diagnose and repair ordinary failures independently. Isolate the smallest
-failure, state the hypothesis, make a focused correction and rerun `iterate`. Run `task-verify` and
-obtain fresh reviewer verdicts on the integrated result. Record each unresolved attempt and its
-evidence. Stop after three unresolved cycles, or earlier if failures repeat without new evidence or
-alternate between regressions. When a failure is still open after the second cycle, the coordinator
-dispatches a deep-tier diagnosis before the third (owner: docs/development/agent-routing.md §
-Deep-tier seats). The diagnosed cycle is the third and last; a diagnosis never adds a cycle. Return
-an approved contract change to human review. Report unresolved attempts and their evidence in the
-final summary. The Stop hook can request continuation once per user turn.
+After implementing each tested requirement, run its named focused cases. For a reviewed-only
+requirement, check the inspection criterion and record the result. Run full `task-verify` after the
+integration freeze.
+
+Record each repair approach with `bash tools/harness.sh task-attempt`. After two failed approaches
+on one problem the CLI requires a diagnosis from the `repair-diagnostician` seat before a third. If
+that attempt fails, or the diagnosis is inconclusive, the problem is blocked and only the engineer
+extends it. Expected Red, a stale freeze, a missing tool, an interrupted job, waiting, and reruns of
+an intermittent failure are not approaches. Record `--result passed` after the run that shows it:
+the CLI accepts it only when a verification run (a focused `--tests` run counts) passed for the
+present tree with at least one stage that ran (a run whose stages were all not applicable does not
+count) and started after the problem's last failed approach, and stores that run's id.
+
+The policy key `repair_extensions` in `tools/harness/harness.json` decides who grants an extension
+(`task-attempt --extend`):
+
+- `"ask"`, also when the key is absent: the CLI grants it, and the host's `ask` rule puts it to the
+  engineer.
+- `"never"`: the CLI refuses every extension.
+- A whole number N: the CLI grants at most N extensions per problem (loop and item) over the life of
+  the task and refuses the next one. `0` is the same as `"never"`.
+
+Use `"never"` or a number for a run with no one to ask. The count comes from the task's attempt
+record, so extensions granted earlier under another value count too. The value in the checkout at
+the time of the command decides. It is not stored with the task and does not depend on the rules
+version, so a tighter value applies to open tasks at once. This strands nothing: a refused extension
+means stop repairing that item and report BLOCKED with the records. `self-check` shows the value in
+force. Each granted extension stores the value and its number for the item; `attempts.md` and the
+task outcome show both.
+
+When final verification fails or a final task reviewer returns REVISE, retain its result as history
+and resume implementation. Treat the previous execution plan, activation, patch and review receipts
+as superseded for acceptance. After the repair stabilizes, generate a fresh `task-plan`, run
+`task-open`, verify the full contract and create a fresh patch and reviewer handoff. Approved
+intent, spec and plan remain valid while the repair stays inside their authority.
 
 ## Retrospective and policy repair
 
@@ -431,8 +751,12 @@ Validation).
 1. Write the finding: category, evidence, and the rule or gate it changes.
 2. Classify the change. A **weakening** change removes or narrows a deny rule, scope, coverage
    label, required approval, review or stage, or adds an exempt role; it waits for the engineer.
-   Every other change is applied by the coordinator and listed in `## Policy changes`. Items under
-   AGENTS.md § Ask first still need the engineer.
+   `tools/check-harness-ratchet.py` lists these at commit and in CI. Only the engineer acknowledges
+   them, in CI with the label `harness-weakening-approved` applied by a named approver, or with
+   `HARNESS_ALLOW_WEAKENING=1` for one commit in the engineer's terminal. Without an acknowledgement
+   the check fails and the task stops with the list. Every other change is applied by the
+   coordinator and listed in `## Policy changes`. Items under AGENTS.md § Ask first still need the
+   engineer.
 3. Run `checkpoint --id TASK-policy` before the edit; the name must not exist yet.
 4. Add a replay that fails before the change and passes after: a contract test in
    `tools/harness/tests/contracts.rs` for policy or hooks, a `task-assess` throwaway input for task

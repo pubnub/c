@@ -1230,7 +1230,8 @@ pub fn plan(root: &Path, r: &Request) -> Result<Vec<CommandSpec>, String> {
 /// CI package selection (`go list ./... | grep -Ev '/(examples|tests)(/|$)'`) and every `_test.go`,
 /// from the directory tree. Hidden, vendor and testdata directories are skipped as `go list` does.
 fn go_tree(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
-    let root = fs::canonicalize(root).map_err(|e| format!("repository unreadable: {e}"))?;
+    let root = harness_core::paths::canonicalize(root)
+        .map_err(|e| format!("repository unreadable: {e}"))?;
     let mut packages = BTreeSet::new();
     let mut tests = BTreeSet::new();
     let mut stack = vec![root.clone()];

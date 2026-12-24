@@ -75,7 +75,7 @@
     "reviewer_report_sha256": {
       "type": "string",
       "minLength": 1,
-      "description": "sha256 of the reviewer's final text stored by the harness under .harness/reviews/ from the host transcript; written when review provenance is required and matched to a hook-stop receipt."
+      "description": "sha256 of the reviewer's final text stored by the harness under the reviews folder of the runtime directory reported by `paths --json` from the host transcript; written when review provenance is required and matched to a hook-stop receipt."
     },
     "reviewer_agent_id": {
       "type": "string",

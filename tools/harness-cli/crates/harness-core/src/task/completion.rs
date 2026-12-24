@@ -4,7 +4,8 @@
 //! launch agents or authenticate approvals. The CLI and Stop adapter share this evaluator.
 
 use super::{
-    contract::read,
+    assessment,
+    contract::read_for,
     documents, patch,
     plan::build as plan,
     proof::{resolve, Resolved},
@@ -61,10 +62,11 @@ pub fn evaluate(
     plan_path: &str,
     reviews: &[String],
 ) -> Result<Value> {
-    let task = read(input)?;
+    let task = read_for(root, input, c)?;
     let current = plan(root, c, &task, input)?;
     let stored: Value = serde_json::from_slice(&fs::read(plan_path)?)?;
     let mut missing = vec![];
+    let comparison = super::plan::comparison(&stored, &current);
     if stored != current {
         missing.push("plan is stale or modified; regenerate after final changes".to_string());
     }
@@ -81,7 +83,12 @@ pub fn evaluate(
             None => missing.push(format!("missing fresh verification: {profile}")),
         }
     }
+    // A required recommendation rule that matches a changed path needs its profiles selected; the
+    // loop above then demands a fresh passing record for each of them.
+    let recorded: BTreeSet<&String> = records.iter().flat_map(|r| r.changed.iter()).collect();
+    missing.extend(assessment::required_profile_gaps(c, &task, &recorded));
     // Every path changed since the baseline must lie inside the plan's Edit paths, when it has any.
+    let mut preexisting_unchanged = vec![];
     if let Some(entries) = current["edit_paths"].as_array() {
         let entries: Vec<String> = entries
             .iter()
@@ -89,8 +96,17 @@ pub fn evaluate(
             .map(str::to_owned)
             .collect();
         let changed: BTreeSet<&String> = records.iter().flat_map(|r| r.changed.iter()).collect();
-        missing.extend(documents::outside_scope(&entries, changed));
+        let scope = documents::outside_scope(root, &entries, changed, &task.preexisting);
+        missing.extend(scope.gaps);
+        preexisting_unchanged = scope.preexisting_unchanged;
     }
+    // A red row whose recorded run does not show the planned test failing cannot pass.
+    let red: Vec<String> = assessment::red_run_gaps(root, c, &task, input)
+        .into_iter()
+        .map(|gap| format!("red baseline not verifiable: {gap}"))
+        .collect();
+    missing.extend(red);
+    missing.extend(assessment::deviation_gaps(root, &task, input));
     let evidence: BTreeSet<_> = records
         .iter()
         .flat_map(|r| r.stages.iter())
@@ -241,7 +257,7 @@ pub fn evaluate(
     }
     let complete = missing.is_empty();
     Ok(
-        json!({"schema_version":1,"complete":complete,"plan_hash":current["plan_hash"],"task_hash":current["task_hash"],"requirements":requirements,"reviews":review_report,"routing_audit":routing_audit(root,c,&records),"missing":missing,"note":"Local evidence is not an authenticated attestation; review independence and user approvals are coordinator responsibilities."}),
+        json!({"schema_version":1,"complete":complete,"plan_hash":current["plan_hash"],"plan_comparison":comparison,"task_hash":current["task_hash"],"requirements":requirements,"reviews":review_report,"routing_audit":routing_audit(root,c,&records),"missing":missing,"preexisting_unchanged":preexisting_unchanged,"note":"Local evidence is not an authenticated attestation; review independence and user approvals are coordinator responsibilities."}),
     )
 }
 
@@ -261,6 +277,7 @@ mod tests {
             tests: tests.iter().map(|s| s.to_string()).collect(),
             verification: verification.into(),
             exception_reason: None,
+            exceptions: Default::default(),
         }
     }
 

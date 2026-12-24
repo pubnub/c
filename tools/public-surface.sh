@@ -66,10 +66,8 @@ BASE=$ARG_BASE
 case $BASE in -*) die 2 "configuration error: baseline starts with '-': $BASE" ;; esac
 git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null || die 3 "unknown ref: $BASE"
 
-STATE="$ROOT/.harness"
-if [ -f "$ROOT/tools/harness/git-state" ] && GIT_DIR_PATH=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null); then
-    STATE="$GIT_DIR_PATH/harness"
-fi
+GIT_DIR_PATH=$(git -C "$ROOT" rev-parse --absolute-git-dir) || die 3 "gate could not run: no Git directory"
+STATE="$GIT_DIR_PATH/harness"
 mkdir -p "$STATE" && SCRATCH=$(mktemp -d "$STATE/public-surface.XXXXXX") ||
   die 3 "gate could not run: no scratch folder"
 LOG="$SCRATCH/tool.log"
@@ -115,19 +113,48 @@ extract_base() { # PATHSPEC: unpack the baseline's PATHSPEC into $SCRATCH/base, 
   mkdir -p "$SCRATCH/base" || die 3 "gate could not run: scratch"
   git archive "$BASE" -- "$1" >"$SCRATCH/base.tar" 2>"$LOG" ||
     die 3 "gate could not run: baseline $BASE has no $1"
-  tar -xf "$SCRATCH/base.tar" -C "$SCRATCH/base" || die 3 "gate could not run: unpack $1"
+  # The archive comes on stdin: GNU tar reads a `C:/...` file name as a remote host.
+  tar -xf - -C "$SCRATCH/base" <"$SCRATCH/base.tar" || die 3 "gate could not run: unpack $1"
 }
 
 # Reduces preprocessed text to one declaration per line. Keeps text whose file marker starts
 # with PREFIX, prints top-level #define/#undef, and joins a block (struct, enum) onto one
-# line with its members in order. Braces inside literals would miscount; headers do not use them.
+# line with its members in order. Braces inside struct/enum text would miscount; headers do not
+# use literals there. A top-level "static inline" function is reduced to its signature (text before
+# the opening brace): the body is skipped by a character scan that ignores braces inside string and
+# character literals (comments are already removed by the preprocessor). Only the declaration is
+# public surface; a body-only change is not a break.
 REDUCE='
+function scan_body(s,   i, n, ch) {
+  n = length(s)
+  for (i = 1; i <= n && body; i++) {
+    ch = substr(s, i, 1)
+    if (q != "") {
+      if (ch == "\\") i++
+      else if (ch == q) q = ""
+    } else if (ch == "\"" || ch == "\047") q = ch
+    else if (ch == "{") bdepth++
+    else if (ch == "}") { bdepth--; if (bdepth == 0) body = 0 }
+  }
+  q = ""
+}
 /^# [0-9]+ "/ { f = $0; sub(/^# [0-9]+ "/, "", f); sub(/".*$/, "", f)
                 keep = (index(f, PREFIX) == 1); next }
-/^#/ { if (keep && depth == 0 && $0 ~ /^#(define|undef) /) print $0; next }
+/^#/ { if (keep && !body && depth == 0 && $0 ~ /^#(define|undef) /) print $0; next }
 keep {
   l = $0; gsub(/[ \t]+/, " ", l); sub(/^ /, "", l); sub(/ $/, "", l)
   if (l == "") next
+  if (body) { scan_body(l); if (!body) { print sig; sig = "" } next }
+  p = index(l, "{")
+  if (depth == 0 && p > 0) {
+    pre = (buf == "" ? "" : buf " ") substr(l, 1, p - 1); sub(/ $/, "", pre)
+    if (pre ~ /^static inline / && pre ~ /[)]$/) {
+      sig = pre; buf = ""; body = 1; bdepth = 0
+      scan_body(substr(l, p))
+      if (!body) { print sig; sig = "" }
+      next
+    }
+  }
   t = l; o = gsub(/[{]/, "", t); t = l; c = gsub(/[}]/, "", t)
   buf = (buf == "" ? l : buf " " l)
   depth += o - c; if (depth < 0) depth = 0
@@ -293,7 +320,7 @@ kind_php_roave() { # roave/backward-compatibility-check 8.27.0 (needs PHP 8.4+).
   [ -x "$ROOT/vendor/bin/roave-backward-compatibility-check" ] ||
     die 3 "tool missing: roave/backward-compatibility-check 8.27.0"
   # The tool reads Git objects only: snapshot the working tree into a dangling commit.
-  GIT_INDEX_FILE="$SCRATCH/index" git add -A -- . ':(exclude).harness' ||
+  GIT_INDEX_FILE="$SCRATCH/index" git add -A -- . ||
     die 3 "gate could not run: git add"
   tree=$(GIT_INDEX_FILE="$SCRATCH/index" git write-tree) || die 3 "gate could not run: write-tree"
   parent=$(git rev-parse --verify --quiet HEAD)

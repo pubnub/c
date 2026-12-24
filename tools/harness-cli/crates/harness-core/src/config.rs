@@ -64,6 +64,11 @@ pub fn load(root: &Path) -> Result<Config> {
         }
     }
     select(&c, &c.completion_profile)?;
+    for policy in c.task_types.values() {
+        if let Some(profile) = &policy.completion_profile {
+            select(&c, profile)?;
+        }
+    }
     discovery::validate(&c)?;
     for profile in c.profiles.keys() {
         select(&c, profile)?;
@@ -185,8 +190,16 @@ pub fn policy_sources(root: &Path) -> Result<Vec<PathBuf>> {
     }
     Ok(paths)
 }
+/// Hash canonical serialized JSON, independent of input indentation and key ordering. On the
+/// expanded policy (`document`) this is the `policy_hash` that `task-plan` binds and that the
+/// `hook:session-start` receipt records.
+pub fn policy_digest(value: &Value) -> Result<String> {
+    Ok(lower_hex(Sha256::digest(serde_json::to_vec(value)?)))
+}
+
 /// Expand stage templates before strict policy validation. Whole `{{key}}` values preserve JSON types;
-/// embedded bindings require strings. Duplicate definitions and unresolved bindings fail closed.
+/// a list bound to an array item that is exactly `{{key}}` is spliced into that array; embedded
+/// bindings require strings. Duplicate definitions and unresolved bindings fail closed.
 pub fn document(root: &Path) -> Result<Value> {
     fn merge(target: &mut Value, fragment: Value) -> Result<()> {
         for (key, entries) in fragment.as_object().ok_or("fragment must be an object")? {
@@ -240,12 +253,22 @@ pub fn document(root: &Path) -> Result<Value> {
                 }
                 Ok(json!(text))
             }
-            Value::Array(items) => Ok(Value::Array(
-                items
-                    .iter()
-                    .map(|item| bind(item, b))
-                    .collect::<Result<_>>()?,
-            )),
+            // A list bound to an item that is exactly `{{key}}` is spliced into this list.
+            Value::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let whole = item
+                        .as_str()
+                        .and_then(|s| s.strip_prefix("{{"))
+                        .and_then(|s| s.strip_suffix("}}"))
+                        .is_some_and(|key| b.contains_key(key));
+                    match bind(item, b)? {
+                        Value::Array(list) if whole => out.extend(list),
+                        value => out.push(value),
+                    }
+                }
+                Ok(Value::Array(out))
+            }
             Value::Object(map) => Ok(Value::Object(
                 map.iter()
                     .map(|(key, value)| Ok((key.clone(), bind(value, b)?)))

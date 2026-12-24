@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   lanes:
+    name: Heavy
     uses: ./.github/workflows/heavy-lanes.yml
     with:
       head_sha: ${{ github.sha }}

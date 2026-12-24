@@ -19,9 +19,13 @@ pub const COMMANDS: &[&str] = &[
     "iterate",
     "task-init",
     "task-approve",
+    "task-red",
+    "task-deviation",
+    "task-attempt",
     "paths",
     "task-history",
     "task-archive",
+    "task-outcome",
     "task-assess",
     "task-plan",
     "task-open",
@@ -36,6 +40,7 @@ pub const COMMANDS: &[&str] = &[
     "progress",
     "job",
     "timings",
+    "prune",
     "usage-report",
     "activity",
     "checkpoint",
@@ -45,6 +50,8 @@ pub const COMMANDS: &[&str] = &[
     "compare",
     "cost-report",
 ];
+const PASSTHROUGH_SUMMARY: &str =
+    "Repository-owned operation forwarded to the repository executable";
 fn summary(command: &str) -> &'static str {
     match command {
         "help" => "Discover commands without running verification",
@@ -63,12 +70,16 @@ fn summary(command: &str) -> &'static str {
         "iterate" => "Run focused edit-loop checks; never final acceptance evidence",
         "task-init" => "Scaffold an incomplete task contract and checkpoint existing work",
         "task-approve" => "Record a human approval of the exact intent, spec or plan file",
-        "paths" => "Locate runtime, task drafts, and shared evidence",
+        "task-red" => "Record Red for the planned tests from one focused run, bound to the tree it ran on",
+        "task-deviation" => "Record the deviation reviewer's verdict on the exact text of one deviations.md entry",
+        "task-attempt" => "Record a repair approach, the diagnosis or an engineer extension; enforces two approaches, one diagnosis, one final attempt",
+        "paths" => "Locate runtime, the output folder, task drafts, and shared evidence",
         "task-history" => "List, read, or explicitly prune archived completions",
         "task-archive" => "Archive a successful current completion and its Markdown handoff",
+        "task-outcome" => "Print and store the Markdown outcome of the active task from its records",
         "task-assess" => "List explicit decision and configured-evidence gaps",
         "task-plan" => "Bind acceptance criteria to current policy, baseline and source state",
-        "task-open" => "Select a current ready task plan for this checkout",
+        "task-open" => "Select a current ready task plan for this checkout; refuses to replace another open task without --replace",
         "task-verify" => "Run the active task's profiles; does not approve reviews",
         "task-brief" => {
             "Build a reviewer handoff from requirements and current records; --patch also writes the review patch"
@@ -82,7 +93,10 @@ fn summary(command: &str) -> &'static str {
         "review-status" => "Check profile review freshness",
         "progress" => "Inspect or block on one named verification run",
         "job" => "List task-verification jobs; inspect, wait for or cancel a named one",
-        "timings" => "Summarize recorded stage and run timings",
+        "timings" => {
+            "Summarize recorded stage and run timings; --steps lists the largest gaps between timestamped stage log lines (a gap is the time between a line and the next one; a long gap usually means the process was working silently: download, compile, link; it does not mean the line was slow)"
+        }
+        "prune" => "Preview, or with --apply remove, expired runs, jobs, iterations, edit-call and command folders of this checkout's runtime directory; referenced and unreadable entries are kept",
         "usage-report" => "Deduplicate observed transcript usage; not authoritative billing",
         "activity" => "Inspect operation receipts of this checkout and the shared store; not authenticated identity",
         "checkpoint" => "Snapshot working-tree contents without staging the user's index",
@@ -101,7 +115,7 @@ pub fn json_flag_effect(command: &str) -> &'static str {
     match command {
         "task-verify" => "requires",
         "help" | "verify" | "explain" | "progress" | "version" | "check" | "iterate" | "run"
-        | "adapter" => "format",
+        | "adapter" | "prune" => "format",
         _ => "no_op",
     }
 }
@@ -117,10 +131,14 @@ fn output(command: &str) -> Value {
         "progress"=>("text",Some("--json"),"Exit 0 requires the named run to pass; timeout is not cancellation"),
         "explain"=>("text",Some("--json"),"Diagnostics were read; this does not change the run's verdict"),
         "task-history"=>("json",None,"Exit 0 means the history operation completed; archived outcomes are historical"),
-        "task-archive"=>("json",None,"Exit 0 means the currently verified plan has an archive entry"),
+        "task-archive"=>("json",None,"Exit 0 means the currently verified plan has an archive entry; for a task.json in the drafts folder --id must name the active task. The entry stores the approved documents, approvals, deviations, amendments, Red, attempts, breaking changes, reviews and the commit"),
+        "task-outcome"=>("text",None,"Exit 0 means the Markdown outcome was printed and stored in the task folder; it approves nothing. --json is accepted and changes nothing"),
         "task-assess"=>("json",None,"Exit 0 means assessment ran; inspect ready and gaps"),
         "task-plan"=>("json",None,"Exit 0 requires a ready plan; edits can make it stale"),
-        "task-approve"=>("json",None,"Exit 0 means the approval was written to task.json; it records the human's decision and approves nothing itself. Exit 2 means nothing was written"),
+        "task-approve"=>("json",None,"Exit 0 means the approval was written to the task's approval record file (schema --name approval-records), never to task.json; it records the human's decision and approves nothing itself. Exit 2 means nothing was written"),
+        "task-deviation"=>("text",Some("--json"),"Exit 0 means the stored reply of the deviation reviewer for the entry's current text was recorded (or was already); any verdict is recorded, and only an APPROVE of the current text lets an applied entry pass complete. Exit 2 means nothing was written"),
+        "task-attempt"=>("text",Some("--json"),"Exit 0 means the approach, diagnosis or extension was recorded in the task's attempt record and attempts.md was rewritten, or --list printed the problems. Exit 1 is a refusal (the sequence does not accept the input now, the diagnosis reply is not valid, or the policy value repair_extensions refuses the extension) with the message on standard error; a missing diagnosis receipt exits 1 and records blocked. Exit 2 is a usage error"),
+        "task-red"=>("json",None,"Exit 0 means every planned test has a valid Red entry in the task's Red record, or its P5 row is cannot-fail-first, or is already-satisfied with a valid green entry; 1 lists the tests without one in problems; 2 means nothing was written (unknown planned test, missing or unmatched --case, run missing or not bound to the tree now, task.json not in a direct child folder of the drafts root, plan approval absent or not current). It judges only the class and the named case, not whether the failure is the right one"),
         "complete"|"task-status"=>("json",None,"Exit 0 requires complete=true and missing=[]; no tests or reviews are executed"),
         "status"=>("json",None,"Exit 0 requires fresh=true for the requested profile and environment"),
         "doctor"=>("json",None,"Exit 0 for profile inspection means prerequisites are ready, not that tests passed; --tools/--fix are repository recipe output"),
@@ -132,6 +150,12 @@ fn output(command: &str) -> Value {
         "hook"=>("client_protocol",None,"Hook decisions live in the client-protocol JSON fields, not exit 0 alone; --json is accepted and changes nothing"),
         "adapter"=>("subcommand_specific",Some("--json"),"capabilities/schema/plan/run/init return JSON; adapter help --json returns the command catalog; query the typed operation schema"),
         "review-pack"|"review-record"=>("json",None,"Exit 0 means the file was written; stdout is {written, run_id}, not an approval"),
+        "review-status"=>("json",None,"Exit 0 means the stored profile review is APPROVED for the current fresh run (current_approval=true), 1 that it is not; it is not verification evidence and approves no task"),
+        "compare"=>("json",None,"Exit 0 means every supplied case met its exit code and required strings (all_checks_passed=true), 1 that one did not; byte counts are not tokens and this is not verification evidence"),
+        "cost-report"=>("json",None,"Exit 0 means the supplied cost rows were summarized per strategy; the verified flags are taken as given and this is not verification evidence"),
+        "usage-report"=>("json",None,"Exit 0 means the supplied transcripts were read and their usage counters summed; it is not billing and not verification evidence"),
+        "prune"=>("text",Some("--json"),"Exit 0 means the runtime folders were read and the listed entries would be removed (removed with --apply); kept_because_referenced names what stays; it is not verification evidence"),
+        "timings"=>("json",None,"Exit 0 means the recorded run timings were read (text with --steps unless --json); use wall_seconds for elapsed time; it is not verification evidence"),
         _=>("json",None,"Inspect both process status and semantic result fields"),
     };
     let mut out = json!({"default_format":format,"json_flag":flag,"json_flag_effect":json_flag_effect(command),"stdout":"declared result format","stderr":"diagnostics and notices; never parse as the result","success_meaning":meaning,"error_exit":2,"error_shape":error_shape(),"json_requires":if command=="task-verify"{json!(["--detach"])}else{json!([])},"variants":if matches!(command,"verify"|"task-verify"){json!([{"when":["--detach","--json"],"format":"json_launch_ack","success":"launch acknowledged only","next":"follow next_argv and inspect the final payload"}])}else if command=="job"{json!([{"when":["list"],"format":"json","schema":"job-list","schema_argv":["schema","--name","job-list"],"success":"inspection only; exit 0"}])}else{json!([])}});
@@ -144,7 +168,7 @@ fn output(command: &str) -> Value {
     out
 }
 /// Every name `schema --name` resolves; the contract test checks the runtime bundle against it.
-pub const SCHEMA_NAMES: [&str; 25] = [
+pub const SCHEMA_NAMES: [&str; 30] = [
     "repository",
     "request",
     "assessment",
@@ -165,11 +189,16 @@ pub const SCHEMA_NAMES: [&str; 25] = [
     "doctor",
     "task-brief",
     "task-approve",
+    "task-red",
     "profiles",
     "task-policy",
     "error",
     "job-list",
     "bootstrap",
+    "approval-records",
+    "task-deviation",
+    "task-attempt",
+    "prune",
 ];
 /// Name of the `schema --name` document that describes a command's JSON result, when one exists.
 /// `inspect` is described for its tasks section; other sections are not covered by a schema.
@@ -183,6 +212,7 @@ pub fn schema_name(command: &str) -> Option<&'static str> {
         "doctor" => "doctor",
         "self-check" => "self-check",
         "timings" => "timings",
+        "prune" => "prune",
         "activity" => "activity",
         "job" => "job",
         "task-assess" => "assessment",
@@ -190,6 +220,9 @@ pub fn schema_name(command: &str) -> Option<&'static str> {
         "task-status" | "complete" => "completion",
         "task-brief" => "task-brief",
         "task-approve" => "task-approve",
+        "task-red" => "task-red",
+        "task-deviation" => "task-deviation",
+        "task-attempt" => "task-attempt",
         _ => return None,
     })
 }
@@ -241,13 +274,15 @@ fn fields(command: &str) -> Option<Value> {
             ("resolved", "object", "Details of resolved tools and selected operations"),
         ],
         "self-check" => &[
-            ("ready", "boolean", "Installation, Git baseline and required hooks look usable"),
+            ("ready", "boolean", "Installation, Git baseline, required hooks and project permission rules look usable, and local settings hold no broad allow rule"),
             ("hooks", "object", "Per host event: configured and observed"),
+            ("repair_extensions", "string|integer", "Policy value in force for task-attempt --extend: ask, never, or the most extensions per item"),
             ("profiles", "array<string>", "Configured profile names"),
         ],
         "timings" => &[
             ("runs", "array<object>", "Newest first: run_id, profile, status, wall_seconds, stage_seconds_sum, stages"),
             ("runs[].wall_seconds", "number|null", "Elapsed time; stage_seconds_sum is not elapsed time"),
+            ("steps", "object", "With --steps --json: run_id, top, stages[] of stage, timestamps, first, last, span_seconds, gaps[] of gap_seconds, stage, stream, after"),
         ],
         "activity" => &[
             ("events", "array<object>", "Receipts oldest first: store, time_unix_ms, pid, operation, status"),
@@ -257,46 +292,65 @@ fn fields(command: &str) -> Option<Value> {
         ],
         "task-assess" => &[
             ("ready", "boolean", "No decision, coverage or scope gaps"),
-            ("gaps", "array<string>", "Unmet requirements: missing approvals, placeholders not replaced, plan.md (required whenever a task is assessed) Edit paths, Red targets and Reviewed-only exceptions rows per requirement ID, spec.md IDs and outcomes, red baseline rows, coverage (gaps name the supplying profiles). Fix each named item, then rerun. A task.json requirement that carries the removed keys tests, verification or exception_reason exits 2 with the moves to plan.md"),
+            ("stage", "string", "First approval stage missing or stale, in order intent, spec, plan; ready when all three are current (the ready boolean still reports remaining gaps)"),
+            ("next_artifact", "string|null", "intent.md, spec.md or plan.md for that stage; task.json when stage is ready and gaps remain; else null. Write one artifact, ask the user questions, stop for approval"),
+            ("next", "string", "One-line instruction for the next step"),
+            ("gaps", "array<string>", "Unmet requirements: missing approvals, placeholders not replaced, plan.md (required whenever a task is assessed) Edit paths, P4/P5 test mappings and P4/P6 review steps per requirement ID, spec.md IDs and outcomes, red baseline rows, coverage (gaps name the supplying profiles). Fix each named item, then rerun. A task.json requirement that carries the removed keys tests, verification or exception_reason exits 2 with the moves to plan.md"),
             ("available_coverage", "array<string>", "Labels the task's profiles supply"),
-            ("unverified_static", "array<object>", "Planned CTest names (plan.md Red targets, matched by exact equality with junit testcase names) that are not a literal in tests/ CMake files (requirement, test, note). Not a gap: generated or configure-dependent names are authoritatively checked by the junit match in complete; correct a name only if it is a typo, in plan.md"),
+            ("unverified_static", "array<object>", "Planned CTest names (plan.md P5 Red tests, matched by exact equality with junit testcase names) that are not a literal in tests/ CMake files (requirement, test, note). Not a gap: generated or configure-dependent names are authoritatively checked by the junit match in complete; correct a name only if it is a typo, in plan.md"),
+            ("transition", "object", "Resume state, derived: phase (archived, blocked, intent, spec, plan, red, implementation, frozen, verified, reviewed, accepted), next_action, freeze (none, stale, current), requirements (id, red, production_edits_allowed), deviations (entry, status, verdict, current), amendments, repair (loop, item, state), missing (the gaps)"),
         ],
         "task-status" | "complete" => &[
             ("complete", "boolean", "Evidence and reviews satisfy the plan; exit 0 only then"),
             ("missing", "array<string>", "Unmet conditions, including review patch mismatches and 'changed outside plan edit paths: PATH' (move the change into the plan's Edit paths with a re-approved plan, or revert it)"),
-            ("requirements", "array<object>", "Per requirement: verified, planned tests (plan.md Red targets, exact CTest name) and its artifacts"),
+            ("requirements", "array<object>", "Per requirement: verified, planned tests (plan.md P5 Red tests, exact CTest name) and its artifacts"),
             ("reviews", "array<object>", "Per review scope: status, run_id, provenance"),
         ],
         "task-brief" => &[
             ("requirements", "array<object>", "Task requirements with verification, tests and exception_reason derived from plan.md, not read from task.json"),
             ("runs", "array<object>", "Per task profile: run_id, status, evidence, or missing"),
+            ("amendments", "array<object>", "Per active amendment (task-deviation --apply): entry, revision, added_paths, test_changes and the verdict of the applied revision"),
+            ("deviations", "array<object>", "Per deviations.md entry: class, status, newest revision and its hash, verdict, and whether the verdict covers the current text; rejected and abandoned entries are history; unclassified for a file without D-n blocks"),
+            ("unfiltered_runs_before_freeze", "object", "Per profile: runs on the task baseline without a tests filter that finished before task-open (start of the run id plus wall_seconds of timing.json; the start alone without that file); failed runs count. Information only, never a gap"),
             ("changed", "array<string>", "Paths changed since the baseline"),
+            ("abi_comparison", "object|null", "The ABI record's comparison: status COMPARED, or NOT-COMPARED with the reason; null without a record"),
             ("review_scopes", "array<object>", "Required scopes with the task-review command for each"),
             ("patch", "object", "Only with --patch: written files, sha256, bytes, source_fingerprint"),
             ("approved_artifacts", "array<object>", "Per recorded approval stage (intent, spec, plan) plus plan.md and deviations.md when they exist: path, recorded_digest, current_digest, matches. Give reviewers the paths to read; nothing is inlined. matches=false means the file changed after approval: stop and get it approved again"),
             ("gaps", "array<string>", "Everything a reviewer must treat as unresolved: changed approved files, assessment gaps, changed paths outside the plan's Edit paths. Resolve each before review; empty means none known"),
             ("edit_paths", "array<string>|null", "Paths and DIR/ prefixes the plan allows changing; null when no plan.md applies. A changed path outside them is a gap"),
+            ("tests_changed_since_red", "array<string>", "Test files named in the task's Red record whose Git blob now differs from the one recorded with Red; empty without a record"),
+            ("coverage", "array<object>", "Per requirement a fresh coverage report names: id, result (covered by test, reason not covered, unavailable), uncovered file:line list, reason for unavailable; empty without a coverage run"),
+        ],
+        "task-red" => &[
+            ("entries", "array<object>", "One per planned test: requirement, test, class (red, build-red, green, skipped, not-run), failing_case, failure, run, production, valid, invalid_reason. not-run entries are not stored"),
+            ("problems", "array<string>", "One line per planned test without a valid stored entry; empty means exit 0"),
+            ("notes", "array<string>", "One line per planned test whose P5 row is cannot-fail-first: no Red entry is written for it; always present, empty without such a row"),
         ],
         "task-approve" => &[
             ("stage", "string", "The stage that was recorded: intent, spec or plan"),
-            ("path", "string", "Checkout-relative document that was hashed; edit it after approval and the approval goes stale"),
+            ("path", "string", "Document that was hashed, relative to the drafts root (ID/STAGE.md); edit it after approval and the approval goes stale"),
             ("digest", "string", "Git blob digest recorded for the document; assessment re-computes it on every plan"),
             ("prerequisites", "array<string>", "Digests of the earlier approved stages, in order; re-approving an earlier stage stales this record"),
+            ("authority", "string", "Who decided: engineer"),
+            ("provenance", "string", "How the approval is known: caller-attested or host-approved"),
+            ("selection_digest", "string", "Plan stage only: SHA-256 of the canonical verification selection, stored in the plan approval; a later change to it makes the plan approval stale"),
+            ("selection", "object", "Plan stage only: the canonical verification selection that plan approval binds (profiles, evidence labels, coverage paths and mode, declared breaking changes)"),
             ("decision_recorded", "boolean", "Always true on exit 0: the decision text and approver_ref are stored in task.json. On exit 2 nothing was stored; fix the named input and rerun"),
         ],
         "task-plan" => &[
             ("plan_hash", "string", "Hash of this plan; reviews and task jobs bind to it. Schema plan is the task plan document, not the plan command (schema profiles)"),
             ("assessment.ready", "boolean", "Exit 0 only when true; the top-level object has no ready key (task-assess has one)"),
             ("assessment.gaps", "array<string>", "Unmet decisions and coverage requirements"),
-            ("requirements", "array<object>", "Task requirements with verification (tested or reviewed_only), tests (CTest names in row order) and exception_reason derived from plan.md ## Red targets and ## Reviewed-only exceptions; bound by plan_hash"),
+            ("requirements", "array<object>", "Task requirements with verification (tested or reviewed_only), tests (CTest names in row order) and exception_reason derived from plan.md P4/P5 test mappings and P4/P6 review steps; bound by plan_hash"),
             ("assessment.unverified_static", "array<object>", "Planned tests not found as literals in tests/ CMake files; informational, completion junit match decides"),
-            ("documents", "object", "Digests of task.json, plan.md and the approvals block when the plan was written; task-open refuses with 'plan stale: FILE changed' when one differs. Rerun task-plan after editing any of them"),
+            ("documents", "object", "Digests of task.json, plan.md and the approval records when the plan was written; task-open refuses with 'plan stale: FILE changed' when one differs. Rerun task-plan after editing any of them"),
             ("edit_paths", "array<string>|null", "Edit paths parsed from plan.md; task-brief and complete flag changed paths outside them. Null when no plan.md applies"),
             ("profiles", "array<string>", "Profiles the task runs"),
             ("review_scopes", "array<string>", "Review scopes the task requires"),
         ],
         "task-open" => &[
-            ("active", "boolean", "True when the task is now the active task of this checkout"),
+            ("active", "boolean", "True when the task is now the active task of this checkout. Another task that is still active here is replaced only with --replace"),
             ("task", "string", "Absolute path of the task contract"),
             ("reviews", "array<string>", "Review file path per required scope"),
         ],
@@ -319,6 +373,9 @@ fn fields(command: &str) -> Option<Value> {
         ],
         "task-init" => &[
             ("created", "string", "Path of the new task.json"),
+            ("task_dir", "string", "Absolute task folder; write intent.md, spec.md and plan.md beside task.json"),
+            ("drafts_dir", "string", "Absolute drafts root that holds every task folder"),
+            ("preexisting", "object", "Path to blob hash of files kept out of scope by --preexisting carry; empty otherwise"),
             ("assessment", "object", "Assessment of the scaffold; placeholders are gaps"),
             ("checkpoint", "object", "Working-tree snapshot with dirty_protected_files to hand to every worker"),
             ("next", "array<string>", "Ordered follow-up steps"),
@@ -374,6 +431,7 @@ fn fields(command: &str) -> Option<Value> {
         ],
         "paths" => &[
             ("runtime", "string", "Checkout-private runtime directory"),
+            ("output", "string", "Output folder in the runtime directory, created if missing; the only place there a shell command may write, such as a redirect of harness output"),
             ("drafts", "string", "Checkout-local editable task directory"),
             ("shared", "string", "Worktree-shared evidence directory"),
         ],
@@ -445,7 +503,9 @@ fn side_effects(command: &str) -> Vec<&'static str> {
             vec!["executes_tools", "writes_logs_or_evidence"]
         }
         "task-init" | "checkpoint" => vec!["writes_local_state", "writes_checkpoint_ref"],
-        "task-approve" => vec!["writes_local_state"],
+        "task-approve" | "task-red" | "task-deviation" | "task-attempt" => {
+            vec!["writes_local_state"]
+        }
         "task-plan" | "task-open" | "task-review" | "review-pack" | "review-record" => {
             vec!["writes_local_state"]
         }
@@ -460,17 +520,26 @@ fn side_effects(command: &str) -> Vec<&'static str> {
         "adapter" => vec!["depends_on_subcommand; plan is dry; run executes; init writes_policy"],
         "hook" => vec!["host_event_dependent"],
         "compare" => vec!["executes_supplied_commands"],
+        "prune" => vec!["removes_runtime_entries_with_apply"],
         _ => vec!["reads_metadata_or_records"],
     }
 }
 fn value_type(name: &str, command: &str) -> Value {
     match name {
-        "--jobs" => json!({"type":"integer","minimum":1,"maximum":64,"default":2}),
+        "--jobs" => {
+            json!({"type":"integer","minimum":1,"maximum":64,"note":"Default: machine cores, at most 8."})
+        }
         "--tail" => {
             json!({"type":"integer","minimum":1,"maximum":500,"note":"Last N lines of each selected stage log; mutually exclusive with --offset."})
         }
         "--timeout" | "--offset" | "--limit" => {
             json!({"type":"integer","note":"Bounds/defaults are operation-specific; inspect runtime errors."})
+        }
+        "--top" => {
+            json!({"type":"integer","minimum":1,"maximum":200,"default":10,"note":"Largest gaps per stage; requires --steps."})
+        }
+        "--run" if command == "timings" => {
+            json!({"type":"string","note":"Run ID for --steps; default is the latest finished run."})
         }
         "--tests" => json!({"type":"regex","note":"Focused feedback is not final evidence."}),
         "--profile" => json!({"type":"string","choices_argv":["plan","--all","--summary"]}),
@@ -478,8 +547,56 @@ fn value_type(name: &str, command: &str) -> Value {
             json!({"type":"string","choices_argv":["inspect","--section","tasks","--json"]})
         }
         "--scope" => json!({"type":"string","choices_argv":["task-brief"]}),
+        "--preexisting" => {
+            json!({"type":"string","enum":["adopt","carry"],"note":"Only when the tree already holds uncommitted changes. adopt makes them task changes; carry keeps them out of scope while their bytes stay as recorded and requires the HEAD baseline."})
+        }
         "--stage" if command == "task-approve" => {
             json!({"type":"string","enum":["intent","spec","plan"],"note":"Earlier stages must already be recorded and current."})
+        }
+        "--case" if command == "task-red" => {
+            json!({"type":"string","note":"TEST=TEXT: for one planned test, a string the run's logs contain (the failing case, or the missing symbol of a build failure). Repeat per test; required for a red or build-red test."})
+        }
+        "--entry" if command == "task-deviation" => {
+            json!({"type":"string","note":"Entry id D-n of the active task's deviations.md; the newest ## D-n rK block is judged."})
+        }
+        "--apply" if command == "task-deviation" => {
+            json!({"type":"flag","note":"Apply the class 3d entry as an amendment: adds its edit paths and P5 renames after the CLI checks the limits. Run task-plan and task-open again after it."})
+        }
+        "--replace" if command == "task-open" => {
+            json!({"type":"flag","note":"Replace another unarchived task that is active in this checkout; without it task-open refuses."})
+        }
+        "--revoke" if command == "task-deviation" => {
+            json!({"type":"flag","note":"Remove the entry's amendment; its paths are out of scope again."})
+        }
+        "--reviewer-report" if command == "task-deviation" => {
+            json!({"type":"string","note":"Agent id of one harness-deviation-reviewer receipt; without it the newest receipt whose reply names the entry and its current hash is used."})
+        }
+        "--loop" if command == "task-attempt" => {
+            json!({"type":"string","enum":["requirement","verification","review"]})
+        }
+        "--item" if command == "task-attempt" => {
+            json!({"type":"string","note":"Requirement id, profile/stage of a verification problem, or the finding id of a review problem."})
+        }
+        "--result" if command == "task-attempt" => {
+            json!({"type":"string","enum":["failed","passed"],"note":"failed needs --hypothesis and --change; passed needs a passed verification run of the present tree that started after the last failure. Expected Red, a stale freeze, a missing tool or a blocked stage, an interrupted job, waiting, an evidence request and reruns of an intermittent failure are not approaches."})
+        }
+        "--diagnosis" if command == "task-attempt" => {
+            json!({"type":"flag","note":"Record the stored reply of repair-diagnostician (one fenced json block) after two failed approaches."})
+        }
+        "--extend" if command == "task-attempt" => {
+            json!({"type":"flag","note":"Engineer decision only: returns a blocked problem to its final attempt. Needs --decision. Subject to the policy value repair_extensions: never or 0 refuses it, a number N refuses it after N extensions of the item; a refusal exits 1 and means stop repairing the item and report BLOCKED."})
+        }
+        "--list" if command == "task-attempt" => {
+            json!({"type":"flag","note":"Print every stored problem of the task."})
+        }
+        "--reviewer-report" if command == "task-attempt" => {
+            json!({"type":"string","note":"Agent id of one repair-diagnostician receipt; without it the newest receipt since the second failed approach is used."})
+        }
+        "--run" if command == "task-red" => {
+            json!({"type":"string","note":"A focused verify run ID or an iterate report path; the run must carry tree_before and tree_after equal to the tree now."})
+        }
+        "--expected-digest" if command == "task-approve" => {
+            json!({"type":"string","note":"Git blob digest of the reviewed preview. Rejects a different document before changing approval or downstream records."})
         }
         "--split" => {
             json!({"type":"string","enum":["top-level"],"note":"Requires --patch; adds one patch per top-level directory."})
@@ -535,6 +652,11 @@ pub fn command(command: &str) -> Result<Value> {
             .ok_or_else(|| "unknown adapter subcommand".into());
     }
 
+    if extensions::passthrough(command) {
+        return Ok(
+            json!({"schema_version":1,"kind":"command","id":command,"argv":[command],"scope":"repository","summary":PASSTHROUGH_SUMMARY,"options":[],"delegated_options":true,"output":{"default_format":"text","schema":null,"success_meaning":"Exit 0 is the repository operation's own verdict; arguments and output belong to the repository executable."},"side_effects":["executes_repository_operation"],"note":"Arguments are forwarded verbatim; read the repository documentation for this operation."}),
+        );
+    }
     if !COMMANDS.contains(&command) {
         return Err(format!("unknown discovery command {command}").into());
     }
@@ -542,7 +664,11 @@ pub fn command(command: &str) -> Result<Value> {
     let required: &[&str] = match command {
         "task-init" => &["--kind"],
         "task-approve" => &["--input", "--stage", "--approver-ref", "--decision"],
+        "task-red" => &["--input", "--run"],
+        "task-deviation" => &["--entry"],
+        "task-attempt" => &["--input"],
         "task-archive" => &["--id", "--summary"],
+        "task-outcome" => &["--id"],
         "task-assess" => &["--input"],
         "task-plan" => &["--input", "--output"],
         "task-open" => &["--input", "--plan", "--reviews-dir"],
@@ -553,7 +679,13 @@ pub fn command(command: &str) -> Result<Value> {
         _ => &[],
     };
     let options:Vec<Value>=values.iter().map(|name|json!({"name":name,"takes_value":true,"value":value_type(name,command),"required":required.contains(name),"repeatable":matches!(*name,"--review"|"--intent"|"--input")&&matches!(command,"task-status"|"recommend"|"usage-report")}))
-        .chain(flags.iter().map(|name|json!({"name":name,"takes_value":false,"required":false,"repeatable":false,"available":*name!="--detach"||cfg!(unix)}))).collect();
+        .chain(flags.iter().map(|name|{
+            let mut flag=json!({"name":name,"takes_value":false,"required":false,"repeatable":false,"available":*name!="--detach"||cfg!(unix)});
+            // A flag whose entry in `value_type` is a `flag` carries its note.
+            let declared=value_type(name,command);
+            if declared["type"]=="flag" { if let Some(note)=declared.get("note") { flag["note"]=note.clone(); } }
+            flag
+        })).collect();
     let positionals = match command {
         "explain" => json!([{"name":"run_id","required":true}]),
         "progress" => json!([{"name":"run_id","required":false}]),
@@ -568,7 +700,7 @@ pub fn command(command: &str) -> Result<Value> {
         _ => json!([]),
     };
     let examples = match command {
-        "verify" => json!([["verify", "--profile", "PROFILE", "--jobs", "4"]]),
+        "verify" => json!([["verify", "--profile", "PROFILE"]]),
         "task-assess" => json!([["task-assess", "--input", "TASK.json"]]),
         "schema" => json!([["schema", "--name", "task"]]),
         "check" => json!([
@@ -591,7 +723,24 @@ pub fn help(selected: Option<&str>) -> Result<Value> {
     if let Some(command) = selected {
         return self::command(command);
     }
+    let mut commands = COMMANDS
+        .iter()
+        .map(|id|json!({"id":id,"summary":summary(id),"default_format":output(id)["default_format"],"json_flag_effect":json_flag_effect(id),"schema":schema_name(id)}))
+        .collect::<Vec<_>>();
+    // Repository-declared passthrough operations are runnable commands, so the catalog lists them.
+    if let Some(repo) = extensions::repository() {
+        for name in repo.capabilities()["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if extensions::passthrough(name) {
+                commands.push(json!({"id":name,"summary":PASSTHROUGH_SUMMARY,"default_format":"text","json_flag_effect":"no_op","schema":null}));
+            }
+        }
+    }
     Ok(
-        json!({"schema_version":1,"kind":"command_catalog","runner_version":env!("CARGO_PKG_VERSION"),"platform":{"os":env::consts::OS,"architecture":env::consts::ARCH},"commands":COMMANDS.iter().map(|id|json!({"id":id,"summary":summary(id),"default_format":output(id)["default_format"],"json_flag_effect":json_flag_effect(id),"schema":schema_name(id)})).collect::<Vec<_>>(),"detail_argv_template":["help","--json","--command","COMMAND_ID"],"shared_checks":checks::SHARED_CHECKS,"global_options":[{"name":"--root","takes_value":true},{"name":"--config","takes_value":true}],"repository_discovery_argv":["plan","--all","--summary"],"language_discovery_argv":["capabilities","--adapter","LANGUAGE"],"repository_checks_argv":["capabilities","--repository"],"consumption":"Choose a command ID, substitute its ID in detail_argv_template, then discover repository names or typed operations. argv arrays exclude the executable/launcher prefix. Do not treat metadata or exit 0 as verification evidence."}),
+        json!({"schema_version":1,"kind":"command_catalog","runner_version":env!("CARGO_PKG_VERSION"),"platform":{"os":env::consts::OS,"architecture":env::consts::ARCH},"commands":commands,"detail_argv_template":["help","--json","--command","COMMAND_ID"],"shared_checks":checks::SHARED_CHECKS,"global_options":[{"name":"--root","takes_value":true},{"name":"--config","takes_value":true}],"repository_discovery_argv":["plan","--all","--summary"],"language_discovery_argv":["capabilities","--adapter","LANGUAGE"],"repository_checks_argv":["capabilities","--repository"],"consumption":"Choose a command ID, substitute its ID in detail_argv_template, then discover repository names or typed operations. argv arrays exclude the executable/launcher prefix. Do not treat metadata or exit 0 as verification evidence."}),
     )
 }

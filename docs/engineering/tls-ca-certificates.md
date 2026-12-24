@@ -68,4 +68,6 @@ count matches. It needs the `openssl` command line tool and is skipped with a me
    `https://www.amazontrust.com/repository/AmazonRootCA1.pem` and Amazon Root CA 3 from
    `https://www.amazontrust.com/repository/AmazonRootCA3.pem`.
 2. Check each fingerprint with `openssl x509 -in cert.pem -noout -fingerprint -sha256`.
-3. Replace the block in `pubnub_roots.pem`, then run the `ca_bundle_pubnub_roots` test.
+3. Replace the block in `pubnub_roots.pem` in your own editor, because the host permission rules and
+   `.claude/hooks/protect-files.sh` refuse an agent's edit of that file, then run the
+   `ca_bundle_pubnub_roots` test.

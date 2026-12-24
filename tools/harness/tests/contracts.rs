@@ -20,13 +20,261 @@ const BIN: &str = match option_env!("HARNESS_CONTRACT_BINARY") {
     Some(binary) => binary,
     None => DEFAULT_BIN,
 };
+/// `bash` as the product starts it: the bare name elsewhere, Git Bash on Windows (never the
+/// `System32` launcher of the Windows Subsystem for Linux).
+fn bash_command() -> Command {
+    harness_core::process::command("bash", [] as [&str; 0]).expect("bash")
+}
 // Repository-owned contracts execute the shared runner and independently built check utility.
 fn sdk_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+    harness_core::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+}
+fn sdk_harness_policy() -> Value {
+    serde_json::from_slice(&fs::read(sdk_root().join("tools/harness/harness.json")).unwrap())
         .unwrap()
 }
+
+#[test]
+fn harness_task_kind_requires_document_approvals_without_sdk_reviews() {
+    let policy = sdk_harness_policy();
+    let task = &policy["task_types"]["harness"];
+    assert_eq!(task["completion_profile"], "harness");
+    assert_eq!(
+        task["required_approvals"],
+        json!(["intent", "spec", "plan"])
+    );
+    assert_eq!(task["required_reviews"], json!([]));
+}
+
+#[test]
+fn policy_denies_adapter_execution_to_agents() {
+    let policy = sdk_harness_policy();
+    let denied = policy["hooks"]["denied_cli_commands"]
+        .as_array()
+        .expect("hooks.denied_cli_commands is a list");
+    for entry in ["adapter run", "adapter init"] {
+        assert!(denied.contains(&json!(entry)), "{entry}: {denied:?}");
+    }
+}
+
+#[test]
+fn policy_protects_build_templates_kconfig_presets_module_yml() {
+    let policy = sdk_harness_policy();
+    let mut r = Repo::new();
+    r.config["hooks"]["protected_prefixes"] = json!(["src/"]);
+    r.config["hooks"]["protected_suffixes"] = policy["hooks"]["protected_suffixes"].clone();
+    r.config["hooks"]["protected_names"] = policy["hooks"]["protected_names"].clone();
+    r.save();
+    for rel in [
+        "src/pubnub_config.h.in",
+        "boards/Kconfig",
+        "boards/Kconfig.projbuild",
+        "CMakePresets.json",
+        "zephyr/module.yml",
+    ] {
+        for (role, blocked) in [
+            ("mechanical-editor", true),
+            ("main-codegen-architect", false),
+        ] {
+            let output = r.hook(
+                "pre-tool",
+                &json!({
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": r.root().join(rel)},
+                    "agent_type": role
+                }),
+            );
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if blocked {
+                let decision: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(
+                    decision["hookSpecificOutput"]["permissionDecision"], "deny",
+                    "{rel}, {role}: {decision}"
+                );
+            } else {
+                assert!(output.stdout.is_empty(), "{rel}, {role}: {output:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn repository_harness_test_stages_collect_nextest_junit() {
+    let root = sdk_root();
+    let policy: Value =
+        serde_json::from_slice(&fs::read(root.join("tools/harness/policy/harness.json")).unwrap())
+            .unwrap();
+    let nextest = fs::read_to_string(root.join("tools/harness/nextest.toml")).unwrap();
+    assert!(nextest.contains("[profile.ci.junit]\npath = \"junit.xml\""));
+    for id in ["harness-repo-tests", "harness-repo-focused-tests"] {
+        let stage = &policy["stages"][id];
+        let argv = stage["argv"].as_array().unwrap();
+        assert_eq!(&argv[..3], ["cargo", "nextest", "run"], "{id}");
+        assert!(
+            argv.windows(2).any(|pair| pair == ["--profile", "ci"]),
+            "{id}"
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--manifest-path", "tools/harness/Cargo.toml"]),
+            "{id}"
+        );
+        assert_eq!(
+            stage["collect"],
+            json!(["{root}/tools/harness/target/nextest/ci/junit.xml"]),
+            "{id}"
+        );
+    }
+}
+
+/// `plan --profile NAME --details --json` from the installed binary against this repository.
+fn installed_plan(profile: &str) -> Value {
+    let output = Command::new(BIN)
+        .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
+        .env_remove("HARNESS_CONFIG")
+        .arg("--root")
+        .arg(sdk_root())
+        .args(["plan", "--profile", profile, "--details", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "plan --profile {profile}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn harness_stage_policy() -> Value {
+    serde_json::from_slice(&fs::read(sdk_root().join("tools/harness/policy/harness.json")).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn harness_shared_profile_runs_the_shared_suite_and_collects_its_junit() {
+    let plan = installed_plan("harness-shared");
+    let profile = &plan["profiles"]["harness-shared"];
+    let stages = profile["stages"].as_array().unwrap();
+    for id in [
+        "harness-shared-format",
+        "harness-shared-clippy",
+        "harness-shared-tests",
+    ] {
+        assert!(stages.contains(&json!(id)), "{id} missing: {profile}");
+    }
+    assert!(
+        profile["coverage"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("rust-shared-contracts")),
+        "{profile}"
+    );
+    assert_eq!(
+        harness_stage_policy()["stages"]["harness-shared-tests"]["collect"],
+        json!(["{root}/tools/harness-cli/target/nextest/ci/junit.xml"])
+    );
+}
+
+#[test]
+fn harness_profile_does_not_run_the_shared_suite() {
+    let plan = installed_plan("harness");
+    let stages = plan["profiles"]["harness"]["stages"].as_array().unwrap();
+    assert!(!stages.is_empty());
+    for stage in stages {
+        assert!(
+            !stage.as_str().unwrap().starts_with("harness-shared-"),
+            "{stage}"
+        );
+    }
+}
+
+#[test]
+fn shared_focused_stage_ends_with_an_empty_filterset() {
+    let policy = harness_stage_policy();
+    let argv = policy["stages"]["harness-shared-focused-tests"]["argv"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no harness-shared-focused-tests stage"));
+    assert!(
+        argv.ends_with(&[json!("--filterset"), json!("none()")]),
+        "{argv:?}"
+    );
+}
+
+#[test]
+fn shared_stages_build_outside_the_installed_binary_directory() {
+    let policy = harness_stage_policy();
+    // The format stage compiles nothing and is exempt.
+    for id in [
+        "harness-shared-clippy",
+        "harness-shared-tests",
+        "harness-shared-focused-tests",
+    ] {
+        let dir = policy["stages"][id]["env"]["CARGO_TARGET_DIR"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id} sets no CARGO_TARGET_DIR"));
+        assert!(dir.ends_with("/target/contracts"), "{id}: {dir}");
+    }
+}
+
+#[test]
+fn recommend_requires_harness_shared_for_a_shared_cli_path() {
+    let config = harness_core::config::load(&sdk_root()).unwrap();
+    let profiles = |path: &str| {
+        let value =
+            harness_core::discovery::recommend(&config, &[path.to_owned()], &[], "HEAD", false)
+                .unwrap();
+        // `phase` is the completion profile and is always present; it is not under test.
+        value["recommendations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["profile"] != "phase")
+            .cloned()
+            .collect::<Vec<Value>>()
+    };
+    let required = |r: &Value| {
+        r["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason["required"] == true)
+    };
+    for path in [
+        "tools/harness-cli/crates/harness-core/src/cli.rs",
+        "tools/harness-cli/templates/command-mapping/python.json",
+        // The shared suite reads its fixtures from here.
+        "tools/harness-cli/fixtures/portable/README.md",
+    ] {
+        let found = profiles(path);
+        let names: Vec<_> = found.iter().map(|r| r["profile"].clone()).collect();
+        assert_eq!(
+            names,
+            vec![json!("harness"), json!("harness-shared")],
+            "{path}"
+        );
+        for r in &found {
+            assert_eq!(required(r), r["profile"] == "harness-shared", "{path}: {r}");
+        }
+    }
+    for path in [
+        "tools/harness/checks/lib.rs",
+        "tools/harness-cli/docs/maintenance.md",
+    ] {
+        let found = profiles(path);
+        let names: Vec<_> = found.iter().map(|r| r["profile"].clone()).collect();
+        assert_eq!(names, vec![json!("harness")], "{path}");
+        assert!(!found.iter().any(required), "{path}");
+    }
+}
+
+/// Marker, relative to the repository root, that releases a stage running the `gate` fixture.
+const GATE: &str = ".git/harness/gate";
 fn fixture_args(action: &str) -> Value {
     json!({"argv":[std::env::current_exe().unwrap(),"--ignored","--exact","subprocess_fixture","--nocapture"],"env":{"HARNESS_FIXTURE_ACTION":action}})
 }
@@ -47,7 +295,7 @@ impl Repo {
         test["coverage"] = json!(["unit"]);
         build["timeout_seconds"] = json!(10);
         let config = json!({"repository_adapter":"pubnub","repository_tool":{"argv":[env!("CARGO_BIN_EXE_pubnub-checks")],"options":{"tidy_major":22}},"version":1,"completion_profile":"phase","profiles":{"phase":["test"],"edit":["lint"]},"stages":{"build":build,"test":test,"lint":fixture_args("pass")},"hooks":{"protected_prefixes":["src/"],"protected_suffixes":[".c",".h"],"editing_roles":["main-codegen-architect","noncode-editor"],"snapshot_role":"noncode-editor"}});
-        let root = fs::canonicalize(dir.path()).unwrap();
+        let root = harness_core::paths::canonicalize(dir.path()).unwrap();
         let r = Self {
             _dir: dir,
             root,
@@ -70,6 +318,11 @@ impl Repo {
     fn root(&self) -> &Path {
         &self.root
     }
+    /// Runtime directory of this checkout as `paths --json` reports it; a linked worktree keeps
+    /// its own inside the main repository's Git directory.
+    fn runtime(&self) -> PathBuf {
+        harness_core::state::directory(&self.root)
+    }
     fn save(&self) {
         fs::create_dir_all(self.root().join("tools/harness")).unwrap();
         fs::write(
@@ -77,7 +330,7 @@ impl Repo {
             serde_json::to_vec_pretty(&self.config).unwrap(),
         )
         .unwrap();
-        fs::write(self.root().join(".gitignore"), ".harness/\nbuild/\n").unwrap();
+        fs::write(self.root().join(".gitignore"), "build/\n").unwrap();
     }
     fn git(&self, args: &[&str]) -> String {
         let o = Command::new("git")
@@ -89,9 +342,24 @@ impl Repo {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap()
     }
+    /// Commit every current file so the working tree is clean again.
+    fn commit_all(&self) {
+        self.git(&["add", "-A"]);
+        self.git(&[
+            "-c",
+            "user.name=Harness Test",
+            "-c",
+            "user.email=harness@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+            "--allow-empty",
+        ]);
+    }
     fn call(&self, args: &[&str]) -> Output {
         let output = Command::new(BIN)
             .env_remove("HARNESS_LAUNCHER")
+            .env_remove("HARNESS_TASK_JOB_ID")
             .env_remove("HARNESS_CONFIG")
             .arg("--root")
             .arg(self.root())
@@ -112,6 +380,7 @@ impl Repo {
         use std::io::Write;
         let mut p = Command::new(BIN)
             .env_remove("HARNESS_LAUNCHER")
+            .env_remove("HARNESS_TASK_JOB_ID")
             .env_remove("HARNESS_CONFIG")
             .arg("--root")
             .arg(self.root())
@@ -156,40 +425,33 @@ fn subprocess_fixture() {
             eprintln!("error: deliberate fixture failure");
             std::process::exit(7);
         }
-        "no_git_env" => {
-            let leaked = ["GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_PREFIX"]
-                .iter()
-                .any(|k| std::env::var_os(k).is_some());
-            if leaked {
-                eprintln!("error: repository-local Git variable leaked into stage");
-                std::process::exit(9);
-            }
-        }
-        "mutate" => {
-            fs::write("new.c", "int x;").unwrap();
-        }
         "toggle" => {
-            let p = Path::new(".harness/toggle");
+            let p = Path::new(".git/harness/toggle");
             let exists = p.exists();
             fs::write(p, "1").unwrap();
             if exists {
                 std::process::exit(7);
             }
         }
-        "large" => {
-            use std::io::Write;
-            std::io::stdout().write_all(&vec![b'x'; 2_000_000]).unwrap();
-            std::io::stderr().write_all(&vec![b'y'; 2_000_000]).unwrap();
+        "env_report" => {
+            for key in ["PUBNUB_FETCHCONTENT_CACHE", "PUBNUB_CCACHE"] {
+                match std::env::var(key) {
+                    Ok(value) => println!("{key}={value}"),
+                    Err(_) => println!("{key}=<unset>"),
+                }
+            }
         }
-        "wait" => thread::sleep(Duration::from_secs(60)),
         "nap" => thread::sleep(Duration::from_secs(2)),
-        "child" => {
-            let mut p = Command::new(std::env::current_exe().unwrap());
-            p.args(["--ignored", "--exact", "subprocess_fixture", "--nocapture"])
-                .env("HARNESS_FIXTURE_ACTION", "wait");
-            let mut child = p.spawn().unwrap();
-            fs::write(".harness/child.pid", child.id().to_string()).unwrap();
-            let _ = child.wait();
+        // Hold the stage until the test opens the gate. The bound only ends a stray process.
+        "gate" => {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            while !Path::new(GATE).exists() {
+                if Instant::now() >= deadline {
+                    eprintln!("error: the gate was never opened");
+                    std::process::exit(8);
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
         }
         _ => panic!("fixture action required"),
     }
@@ -200,7 +462,7 @@ fn public_surface_gate_accepts_appended_struct_members_and_rejects_other_changes
         .prefix("surface ")
         .tempdir()
         .unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
+    let root = harness_core::paths::canonicalize(dir.path()).unwrap();
     fs::create_dir_all(root.join("tools")).unwrap();
     fs::create_dir_all(root.join("include/pubnub")).unwrap();
     fs::copy(
@@ -237,7 +499,7 @@ fn public_surface_gate_accepts_appended_struct_members_and_rejects_other_changes
     git(&["add", "."]);
     git(&["commit", "-qm", "baseline"]);
     let gate = || {
-        std::process::Command::new("bash")
+        bash_command()
             .arg(root.join("tools/public-surface.sh"))
             .arg("c-header-snapshot")
             .current_dir(&root)
@@ -264,120 +526,80 @@ fn public_surface_gate_accepts_appended_struct_members_and_rejects_other_changes
 }
 
 #[test]
-fn success_and_untracked_freshness() {
-    let r = Repo::new();
-    let (o, v) = r.verify();
-    assert!(o.status.success());
-    assert_eq!(v["status"], "passed");
-    assert!(r.call(&["status"]).status.success());
-    fs::write(r.root().join("new header.h"), "int x;").unwrap();
-    assert!(!r.call(&["status"]).status.success());
-}
-#[test]
-fn dependency_failure_preserves_real_status() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("fail");
-    r.config["profiles"]["phase"] = json!(["test", "lint"]);
-    r.save();
-    let (o, v) = r.verify();
-    assert!(!o.status.success());
-    assert_eq!(stages(&v, "build")["exit_code"], 7);
-    assert_eq!(stages(&v, "test")["status"], "blocked");
-    assert_eq!(stages(&v, "lint")["status"], "passed");
-}
-#[test]
-fn source_mutation_is_stale() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("mutate");
-    r.save();
-    assert_eq!(r.verify().1["status"], "stale");
-}
-#[test]
-fn timeout_has_bounded_lifetime() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("child");
-    r.config["stages"]["build"]["timeout_seconds"] = json!(1);
-    r.save();
-    let start = Instant::now();
-    let (_, v) = r.verify();
-    assert!(start.elapsed() < Duration::from_secs(8));
-    assert_eq!(stages(&v, "build")["status"], "timed_out");
-}
-#[test]
-fn missing_tool_is_blocked() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = json!({"argv":["harness-intentionally-missing"]});
-    r.save();
-    assert_eq!(stages(&r.verify().1, "build")["status"], "blocked");
-}
-#[test]
-fn missing_report_blocks_success_but_not_failure_identity() {
-    let mut r = Repo::new();
-    r.config["stages"]["test"]["report"] = json!("{run}/missing.json");
-    r.save();
-    assert_eq!(stages(&r.verify().1, "test")["status"], "blocked");
-    r.config["stages"]["test"]["env"]["HARNESS_FIXTURE_ACTION"] = json!("fail");
-    r.save();
-    let s = stages(&r.verify().1, "test");
-    assert_eq!(s["status"], "failed");
-    assert_eq!(s["exit_code"], 7);
-}
-#[test]
-fn stages_do_not_inherit_repository_local_git_variables() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("no_git_env");
-    r.save();
-    let o = Command::new(BIN)
-        .env_remove("HARNESS_LAUNCHER")
-        .env_remove("HARNESS_CONFIG")
-        .arg("--root")
-        .arg(r.root())
-        .args(["verify", "--json"])
-        .env("GIT_INDEX_FILE", r.root().join(".git").join("index"))
-        .env("GIT_PREFIX", "")
-        .output()
+fn public_surface_gate_ignores_inline_bodies_but_not_declarations() {
+    let dir = tempfile::Builder::new()
+        .prefix("surface inline ")
+        .tempdir()
         .unwrap();
-    let v: Value = serde_json::from_slice(&o.stdout)
-        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&o.stderr)));
-    assert_eq!(stages(&v, "build")["status"], "passed", "{v}");
+    let root = harness_core::paths::canonicalize(dir.path()).unwrap();
+    fs::create_dir_all(root.join("tools")).unwrap();
+    fs::create_dir_all(root.join("include/pubnub")).unwrap();
+    fs::copy(
+        sdk_root().join("tools/public-surface.sh"),
+        root.join("tools/public-surface.sh"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("tools/public-surface.conf"),
+        "baseline=HEAD\npublic_headers=include\nexcluded_headers=\n",
+    )
+    .unwrap();
+    let header = root.join("include/pubnub/inl.h");
+    let write = |ext: &str, one: &str, body: &str| {
+        fs::write(
+            &header,
+            format!(
+                "extern int api_call({ext});\n\
+                 static inline int one({one}) {{ return 1; }}\n\
+                 static inline const char* two(int x,\n                              int y)\n\
+                 {{\n    const char* s = \"{body}\";\n    char c = '}}';\n    if (x) {{ return s; }}\n    return s + c;\n}}\n"
+            ),
+        )
+        .unwrap();
+    };
+    write("int a", "int x", "}{ \\\" }");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=Harness Test",
+                "-c",
+                "user.email=harness@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "baseline"]);
+    let gate = || {
+        bash_command()
+            .arg(root.join("tools/public-surface.sh"))
+            .arg("c-header-snapshot")
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    write("int a", "int x", "{{{ \\\" ");
+    let body_only = gate();
+    assert_eq!(body_only.status.code(), Some(0), "{body_only:?}");
+    write("int a", "long x", "}{ \\\" }");
+    let signature = gate();
+    assert_eq!(signature.status.code(), Some(1), "{signature:?}");
+    write("long a", "int x", "}{ \\\" }");
+    let declaration = gate();
+    assert_eq!(declaration.status.code(), Some(1), "{declaration:?}");
 }
-#[test]
-fn large_both_streams_do_not_deadlock() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("large");
-    r.save();
-    let (o, v) = r.verify();
-    assert!(o.status.success());
-    let s = stages(&v, "build");
-    assert!(fs::metadata(s["stdout"].as_str().unwrap()).unwrap().len() >= 2_000_000);
-    assert!(fs::metadata(s["stderr"].as_str().unwrap()).unwrap().len() >= 2_000_000);
-}
+
 #[test]
 fn dependency_cycles_rejected() {
     let mut r = Repo::new();
     r.config["stages"]["build"]["needs"] = json!(["test"]);
     r.save();
     assert_eq!(r.call(&["plan"]).status.code(), Some(2));
-}
-#[test]
-fn missing_secret_does_not_run_stage() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"]["require_env"] =
-        json!(["SDK_HARNESS_INTENTIONALLY_MISSING_SECRET"]);
-    r.save();
-    assert_eq!(stages(&r.verify().1, "build")["status"], "blocked");
-}
-#[test]
-fn stop_readonly_and_one_continuation() {
-    let r = Repo::new();
-    let data = json!({"session_id":"test","stop_hook_active":false});
-    assert!(r.hook("session-start", &data).status.success());
-    assert!(r.hook("stop", &data).stdout.is_empty());
-    fs::write(r.root().join("new.c"), "int x;").unwrap();
-    let o = r.hook("stop", &data);
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["decision"], "block");
-    assert!(r.hook("stop", &data).stdout.is_empty());
 }
 #[test]
 fn narrower_run_preserves_full_evidence() {
@@ -395,159 +617,18 @@ fn newer_failure_supersedes_old_pass() {
     assert!(!r.verify().0.status.success());
     assert!(!r.call(&["status"]).status.success());
 }
-#[test]
-fn provenance_records_scope_and_rejects_unknown_flags() {
-    let r = Repo::new();
-    let (_, v) = r.verify();
-    assert_eq!(v["base_commit"], r.git(&["rev-parse", "HEAD"]).trim());
-    assert_eq!(v["staged"], false);
-    assert_eq!(r.call(&["status", "--sinc", "HEAD"]).status.code(), Some(2));
-}
-#[test]
-fn analysis_scope_cannot_be_narrower() {
-    let r = Repo::new();
-    let old = r.git(&["rev-parse", "HEAD"]);
-    fs::write(r.root().join("new.c"), "int x;").unwrap();
-    r.git(&["add", "new.c"]);
-    r.git(&[
-        "-c",
-        "user.name=Harness Test",
-        "-c",
-        "user.email=harness@example.invalid",
-        "commit",
-        "-qm",
-        "new source",
-    ]);
-    r.verify();
-    assert!(!r.call(&["status", "--since", old.trim()]).status.success());
-    assert!(r.call(&["verify", "--since", old.trim()]).status.success());
-    assert!(r.call(&["status"]).status.success());
-}
-fn review(r: &Repo, v: &Value, findings: Value) -> PathBuf {
-    let path = r.root().join(".harness/review-input.json");
-    fs::write(&path,json!({"run_id":v["run_id"],"source_fingerprint":v["fingerprint"],"scope":"embedded-compatibility","status":"APPROVED","findings":findings}).to_string()).unwrap();
-    path
-}
-#[test]
-fn review_is_bound_and_blockers_cannot_be_approved() {
-    let r = Repo::new();
-    let (_, v) = r.verify();
-    let p = review(
-        &r,
-        &v,
-        json!([{"id":"F1","blocking":true,"evidence":"a.c:1","acceptance_check":"run test"}]),
-    );
-    assert_eq!(
-        r.call(&["review-record", "--input", p.to_str().unwrap()])
-            .status
-            .code(),
-        Some(2)
-    );
-    let p = review(&r, &v, json!([]));
-    assert!(r
-        .call(&["review-record", "--input", p.to_str().unwrap()])
-        .status
-        .success());
-    assert!(r.call(&["review-status"]).status.success());
-    fs::write(r.root().join("new.c"), "int x;").unwrap();
-    assert!(!r.call(&["review-status"]).status.success());
-}
-#[test]
-fn clean_only_owned_untracked_output() {
-    let mut r = Repo::new();
-    let dir = r.root().join("build/owned");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("stale"), "old").unwrap();
-    r.config["owned_build_dirs"] = json!(["build/owned"]);
-    r.config["stages"]["build"]["argv"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("build/owned"));
-    r.save();
-    assert!(r.call(&["verify", "--clean"]).status.success());
-    assert!(!dir.exists());
-}
+/// Poll `ready` until it holds. A fixed delay before acting on a child process loses on a loaded
+/// machine, where the child may need longer than the delay to reach the expected point.
 #[cfg(unix)]
-#[test]
-fn symlink_targets_and_clean_safety() {
-    use std::os::unix::fs::symlink;
-    let mut r = Repo::new();
-    let outside = tempfile::tempdir().unwrap();
-    let source = outside.path().join("shared.c");
-    fs::write(&source, "int x;").unwrap();
-    symlink(&source, r.root().join("shared.c")).unwrap();
-    r.verify();
-    fs::write(source, "int y;").unwrap();
-    assert!(!r.call(&["status"]).status.success());
-    fs::create_dir_all(r.root().join("build")).unwrap();
-    symlink(outside.path(), r.root().join("build/owned")).unwrap();
-    r.config["owned_build_dirs"] = json!(["build/owned"]);
-    r.config["stages"]["build"]["argv"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("build/owned"));
-    r.save();
-    assert_eq!(r.call(&["verify", "--clean"]).status.code(), Some(2));
-}
-#[cfg(unix)]
-#[test]
-fn interruption_is_not_failure_or_success() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("wait");
-    r.save();
-    let p = Command::new(BIN)
-        .env_remove("HARNESS_LAUNCHER")
-        .env_remove("HARNESS_CONFIG")
-        .arg("--root")
-        .arg(r.root())
-        .args(["verify", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    thread::sleep(Duration::from_millis(300));
-    unsafe {
-        libc::kill(p.id() as i32, libc::SIGINT);
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        thread::sleep(Duration::from_millis(20));
     }
-    let o = p.wait_with_output().unwrap();
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["status"], "cancelled");
-}
-#[test]
-fn generic_compaction_keeps_status_and_unknown_tail() {
-    let r = Repo::new();
-    let f = fixture_args("fail");
-    let args = f["argv"].as_array().unwrap();
-    let mut cmd = Command::new(BIN);
-    cmd.arg("--root").arg(r.root()).args(["run", "--"]);
-    for arg in args {
-        cmd.arg(arg.as_str().unwrap());
-    }
-    cmd.env_remove("HARNESS_CONFIG");
-    cmd.env("HARNESS_FIXTURE_ACTION", "fail");
-    let o = cmd.output().unwrap();
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert!(!o.status.success());
-    assert_eq!(v["exit_code"], 7);
-    assert!(!v["diagnostic_summary"]["blocks"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-}
-#[test]
-fn hook_role_and_comment_snapshot() {
-    let r = Repo::new();
-    fs::create_dir(r.root().join("src")).unwrap();
-    let file = r.root().join("src/a.c");
-    fs::write(&file, "int x;").unwrap();
-    let mut v =
-        json!({"session_id":"t","agent_id":"a","tool_name":"Edit","tool_input":{"file_path":file}});
-    let o = r.hook("pre-tool", &v);
-    let denied: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
-    v["agent_type"] = json!("noncode-editor");
-    let allowed = r.hook("pre-tool", &v);
-    assert!(String::from_utf8_lossy(&allowed.stdout).contains("baseline directory"));
 }
 #[test]
 fn cxx_template_compiler_output_when_available() {
@@ -580,7 +661,7 @@ fn cxx_template_compiler_output_when_available() {
 #[test]
 fn rust_junit_command_preserves_failures() {
     let r = Repo::new();
-    let p = r.root().join(".harness");
+    let p = r.root().join(".git/harness");
     fs::create_dir_all(&p).unwrap();
     let report = p.join("fail.xml");
     fs::write(
@@ -600,28 +681,113 @@ fn missing_explicit_file_cannot_silently_pass() {
     let o = r.call(&["check", "format", "--file", "missing.hpp"]);
     assert_eq!(o.status.code(), Some(2));
 }
-#[test]
-fn generic_child_root_argument_does_not_change_harness_root() {
+/// Write `text` (ending with a newline) to `rel`, run `check lint --file rel` and return the exit
+/// code and stdout. With `--file` every line of the file counts, so no commit is needed.
+fn lint_run(r: &Repo, rel: &str, text: &str) -> (Option<i32>, String) {
+    let path = r.root().join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = if text.ends_with('\n') {
+        text.to_string()
+    } else {
+        format!("{text}\n")
+    };
+    fs::write(&path, text).unwrap();
+    let o = r.call(&["check", "lint", "--file", rel]);
+    (
+        o.status.code(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+    )
+}
+/// A violating file exits 1 and names `rule` at `rel:line`; a compliant file exits 0 without it.
+fn lint_case(
+    rule: &str,
+    (bad_rel, bad, line): (&str, &str, usize),
+    (good_rel, good): (&str, &str),
+) {
     let r = Repo::new();
-    let o = Command::new(BIN)
-        .env_remove("HARNESS_LAUNCHER")
-        .env_remove("HARNESS_CONFIG")
-        .current_dir(r.root())
-        .args([
-            "run",
-            "--",
-            "harness-intentionally-missing",
-            "--root",
-            "/not/a/harness-root",
-        ])
-        .output()
-        .unwrap();
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["status"], "blocked");
-    assert!(v["stdout"]
-        .as_str()
-        .unwrap()
-        .starts_with(r.root().to_str().unwrap()));
+    let (code, out) = lint_run(&r, bad_rel, bad);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains(&format!("{bad_rel}:{line}: {rule}")), "{out}");
+    let (code, out) = lint_run(&r, good_rel, good);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!out.contains(rule), "{out}");
+}
+#[test]
+fn lint_reports_pn_path_001() {
+    lint_case(
+        "PN-PATH-001",
+        ("src/core/foo_stub.c", "int foo(void) { return 0; }", 1),
+        ("src/core/foo.c", "int foo(void) { return 0; }"),
+    );
+}
+#[test]
+fn lint_reports_pn_toggle_001() {
+    lint_case(
+        "PN-TOGGLE-001",
+        ("src/core/a.c", "#ifdef PUBNUB_ENABLE_PROXY\n#endif\n", 1),
+        ("src/core/a.c", "#if PUBNUB_ENABLE_PROXY\n#endif\n"),
+    );
+}
+#[test]
+fn lint_reports_pn_fmt_001() {
+    lint_case(
+        "PN-FMT-001",
+        (
+            "src/core/a.c",
+            "void f(char *buf, int n, int x)\n{\n    snprintf(buf, n, \"%d\", x);\n}\n",
+            3,
+        ),
+        (
+            "src/core/a.c",
+            "void f(char *buf, int n, int x)\n{\n    pn_snprintf(buf, n, \"%d\", x);\n}\n",
+        ),
+    );
+}
+#[test]
+fn lint_reports_pn_compat_001() {
+    lint_case(
+        "PN-COMPAT-001",
+        (
+            "src/core/a.c",
+            "_Static_assert(sizeof(int) == 4, \"int\");\n",
+            1,
+        ),
+        (
+            "src/core/a.c",
+            "PUBNUB_STATIC_ASSERT(sizeof(int) == 4, \"int\");\n",
+        ),
+    );
+}
+#[test]
+fn lint_reports_pn_doc_001() {
+    lint_case(
+        "PN-DOC-001",
+        (
+            "src/core/a.c",
+            "/* see CLEN-123 for details */\nint a;\n",
+            1,
+        ),
+        (
+            "src/core/a.c",
+            "/* TODO(CLEN-123): remove after migration */\nint a;\n",
+        ),
+    );
+}
+#[test]
+fn lint_reports_pn_doc_002() {
+    lint_case(
+        "PN-DOC-002",
+        ("src/core/a.c", "/* ============ */\nint a;\n", 1),
+        ("src/core/a.c", "/* Section */\nint a;\n"),
+    );
+}
+#[test]
+fn lint_reports_pn_doc_003() {
+    lint_case(
+        "PN-DOC-003",
+        ("include/a.h", "int count; /**< number of items */\n", 1),
+        ("include/a.h", "/** number of items */\nint count;\n"),
+    );
 }
 #[test]
 fn c99_never_forces_cpp_into_c() {
@@ -741,6 +907,66 @@ impl TidyRepo {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         Self { repo, bin }
     }
+    /// Fixture for the C `tidy` action: the C `units` under `src/` with plain `cc -c` entries and
+    /// the same stub `clang-tidy-22`, which runs `body` for every unit.
+    fn new_c(body: &str, units: &[&str]) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = Repo::new();
+        for d in ["src", "build", "stub"] {
+            fs::create_dir_all(repo.root().join(d)).unwrap();
+        }
+        let mut entries = Vec::new();
+        for unit in units {
+            let file = repo.root().join(unit);
+            fs::write(&file, "int x;").unwrap();
+            entries.push(json!({"directory":repo.root(),"file":file,"arguments":["cc","-c",file]}));
+        }
+        fs::write(
+            repo.root().join("build/compile_commands.json"),
+            Value::Array(entries).to_string(),
+        )
+        .unwrap();
+        let bin = repo.root().join("stub");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'LLVM version 22.1.0'; exit 0; fi\n\
+             ROOT='{}'\nfor unit; do :; done\necho \"$unit\" >> \"$ROOT/stub/units.log\"\n{body}\n",
+            repo.root().display()
+        );
+        let path = bin.join("clang-tidy-22");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        Self { repo, bin }
+    }
+    /// The command `check tidy --build build --all` with `extra`, with the stub first on PATH.
+    fn command_c(&self, extra: &[&str]) -> Command {
+        let mut path = std::ffi::OsString::from(&self.bin);
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap_or_default());
+        let mut command = Command::new(BIN);
+        command
+            .env_remove("HARNESS_LAUNCHER")
+            .env_remove("HARNESS_TASK_JOB_ID")
+            .env_remove("HARNESS_CONFIG")
+            .arg("--root")
+            .arg(self.repo.root())
+            .args(["check", "tidy", "--build", "build", "--all"])
+            .args(extra)
+            .env("PATH", path);
+        command
+    }
+    /// Run `check tidy --build build --all` with `extra`; return exit code, stdout, stderr and the
+    /// wall time in seconds.
+    fn run_c(&self, extra: &[&str]) -> (i32, String, String, f64) {
+        let started = std::time::Instant::now();
+        let o = self.command_c(extra).output().unwrap();
+        let seconds = started.elapsed().as_secs_f64();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+            seconds,
+        )
+    }
     fn run(&self, extra: &[&str]) -> (i32, String) {
         self.run_env(extra, &[])
     }
@@ -751,6 +977,7 @@ impl TidyRepo {
         path.push(std::env::var_os("PATH").unwrap_or_default());
         let o = Command::new(BIN)
             .env_remove("HARNESS_LAUNCHER")
+            .env_remove("HARNESS_TASK_JOB_ID")
             .env_remove("HARNESS_CONFIG")
             .arg("--root")
             .arg(self.repo.root())
@@ -775,6 +1002,271 @@ impl TidyRepo {
             .collect();
         v.sort();
         v
+    }
+}
+
+/// The four C units of the `tidy` tests, and the stub body that sleeps one second per unit (only
+/// the one-worker test uses it, for a lower bound on the time).
+#[cfg(unix)]
+const C_TIDY_UNITS: [&str; 4] = ["src/u1.c", "src/u2.c", "src/u3.c", "src/u4.c"];
+#[cfg(unix)]
+const C_TIDY_SLEEP: &str = "sleep 1; echo \"$unit\"";
+
+/// The units' own output lines, in the order the stage log shows them.
+#[cfg(unix)]
+fn c_tidy_lines(t: &TidyRepo, stdout: &str) -> Vec<String> {
+    let root = t.repo.root().to_string_lossy().into_owned();
+    stdout
+        .lines()
+        .map(|l| l.strip_prefix(&root).unwrap_or(l).to_string())
+        .collect()
+}
+
+/// Stub body for the parallel `tidy` test: units that wait for each other, in waves of `jobs`.
+///
+/// A unit counts the units that are done, writes its start marker, and stays in flight until
+/// `jobs` more units have started than were done when it started. It then records both counts in
+/// `stub/seen-<unit>`, writes its done marker, waits until its whole wave is done, and leaves
+/// after the unit that follows it in the wave (the last unit of a wave leaves first), adding its
+/// name to `stub/finish.log`. So fewer than `jobs` units at once never get past the first wait,
+/// and more than `jobs` at once change a recorded count. The limit of 600 rounds only bounds a
+/// hang: the first unit to reach it writes `stub/gave-up`, and every unit that sees it fails.
+#[cfg(unix)]
+fn c_tidy_wave_body(jobs: usize) -> String {
+    format!(
+        r#"name=${{unit##*/}}
+count() {{ ls "$ROOT/stub/$1" | wc -l | tr -d ' '; }}
+hold() {{
+  n=0
+  until "$@"; do
+    [ -e "$ROOT/stub/gave-up" ] && exit 9
+    n=$((n+1))
+    if [ $n -gt 600 ]; then
+      : > "$ROOT/stub/gave-up"; echo "$name: gave up waiting for $*" >&2; exit 9
+    fi
+    sleep 0.1
+  done
+}}
+finished=$(count done)
+: > "$ROOT/stub/started/$name"
+target=$((finished + {jobs}))
+wave_started() {{ started=$(count started); [ "$started" -ge "$target" ]; }}
+hold wave_started
+echo "$finished $started" > "$ROOT/stub/seen-$name"
+: > "$ROOT/stub/done/$name"
+wave_done() {{ [ "$(count done)" -ge "$target" ]; }}
+hold wave_done
+k=${{name#u}}; k=${{k%.c}}
+left() {{ grep -qx "u$((k+1)).c" "$ROOT/stub/finish.log" 2>/dev/null; }}
+[ $((k % {jobs})) -eq 0 ] || hold left
+echo "$unit"
+echo "$name" >> "$ROOT/stub/finish.log""#
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn c_tidy_runs_units_in_parallel_and_prints_them_in_order() {
+    // Eight units, four workers: two waves of four. No clock: the units wait for each other.
+    let units = [
+        "src/u1.c", "src/u2.c", "src/u3.c", "src/u4.c", "src/u5.c", "src/u6.c", "src/u7.c",
+        "src/u8.c",
+    ];
+    let t = TidyRepo::new_c(&c_tidy_wave_body(4), &units);
+    for d in ["stub/started", "stub/done"] {
+        fs::create_dir_all(t.repo.root().join(d)).unwrap();
+    }
+    let (code, stdout, stderr, _) = t.run_c(&["--jobs", "4"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    // Exactly four at once: a unit of the first wave started when none was done and saw four
+    // started before it went on; a unit of the second wave started when four were done (a worker
+    // was free only then) and saw eight started.
+    let seen: Vec<String> = (1..=8)
+        .map(|k| {
+            fs::read_to_string(t.repo.root().join(format!("stub/seen-u{k}.c")))
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        ["0 4", "0 4", "0 4", "0 4", "4 8", "4 8", "4 8", "4 8"],
+        "units done when each unit started, and units started when it went on\n{stdout}{stderr}"
+    );
+    // The units left in an order that is not the sorted one.
+    let left = fs::read_to_string(t.repo.root().join("stub/finish.log")).unwrap();
+    assert_eq!(
+        left.lines().collect::<Vec<_>>(),
+        ["u4.c", "u3.c", "u2.c", "u1.c", "u8.c", "u7.c", "u6.c", "u5.c"]
+    );
+    // The output is still one unit after another in sorted order.
+    assert_eq!(
+        c_tidy_lines(&t, &stdout),
+        [
+            "/src/u1.c",
+            "/src/u2.c",
+            "/src/u3.c",
+            "/src/u4.c",
+            "/src/u5.c",
+            "/src/u6.c",
+            "/src/u7.c",
+            "/src/u8.c"
+        ],
+        "{stdout}"
+    );
+    // One failing unit fails the stage; every unit is still analysed and printed.
+    let t = TidyRepo::new_c(
+        "echo \"$unit\"\ncase \"$unit\" in *u3.c) exit 1;; esac",
+        &C_TIDY_UNITS,
+    );
+    let (code, stdout, stderr, _) = t.run_c(&["--jobs", "4"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(c_tidy_lines(&t, &stdout).len(), 4, "{stdout}");
+    assert_eq!(t.units_run(), ["u1.c", "u2.c", "u3.c", "u4.c"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn c_tidy_with_one_job_behaves_as_before() {
+    let t = TidyRepo::new_c(C_TIDY_SLEEP, &C_TIDY_UNITS);
+    let (code, stdout, stderr, seconds) = t.run_c(&["--jobs", "1"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        seconds >= 4.0,
+        "one worker runs the four one-second units one after another: {seconds:.2} s"
+    );
+    assert_eq!(
+        c_tidy_lines(&t, &stdout),
+        ["/src/u1.c", "/src/u2.c", "/src/u3.c", "/src/u4.c"],
+        "{stdout}"
+    );
+    // The stub logs each unit as it starts: one worker takes them in sorted order.
+    let log = fs::read_to_string(t.repo.root().join("stub/units.log")).unwrap();
+    let started: Vec<_> = log
+        .lines()
+        .map(|l| l.rsplit('/').next().unwrap_or(""))
+        .collect();
+    assert_eq!(started, ["u1.c", "u2.c", "u3.c", "u4.c"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn c_tidy_prints_finished_units_when_cancelled() {
+    // u1 fails at once with a diagnostic. Every other unit stays in flight until the test
+    // releases it by name (the 60-second limit only bounds a hang). The stub records its parent,
+    // the check process, which is the one that must be interrupted.
+    let body = "echo $PPID > \"$ROOT/stub/check.pid\"\n\
+        case \"$unit\" in *u1.c) echo \"$unit: warning: finding\"; exit 1;; esac\n\
+        n=0\n\
+        while [ ! -e \"$ROOT/stub/release-${unit##*/}\" ]; do\n\
+        n=$((n+1)); [ $n -gt 600 ] && exit 9; sleep 0.1\n\
+        done\n\
+        echo \"$unit\"";
+    let units = [
+        "src/u1.c", "src/u2.c", "src/u3.c", "src/u4.c", "src/u5.c", "src/u6.c",
+    ];
+    let t = TidyRepo::new_c(body, &units);
+    let mut p = t
+        .command_c(&["--jobs", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // With one worker, u2 starts only after u1 finished: interrupt then.
+    wait_until("the second unit to start", || {
+        t.units_run().contains(&"u2.c".to_string())
+    });
+    // Every unit rewrites the pid file, and a rewrite truncates it first: read until it parses.
+    let mut pid: i32 = 0;
+    wait_until("the stub to record the check process", || {
+        let recorded = fs::read_to_string(t.repo.root().join("stub/check.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        pid = recorded.unwrap_or(0);
+        recorded.is_some()
+    });
+    unsafe {
+        libc::kill(pid, libc::SIGINT);
+    }
+    // Release every unit that started, until the check exits. A unit that started before the
+    // check saw the interrupt still finishes; no unit starts after it.
+    let mut released = std::collections::BTreeSet::new();
+    wait_until("the cancelled check to exit", || {
+        for unit in t.units_run() {
+            if unit != "u1.c" && released.insert(unit.clone()) {
+                fs::write(t.repo.root().join(format!("stub/release-{unit}")), "").unwrap();
+            }
+        }
+        p.try_wait().unwrap().is_some()
+    });
+    let o = p.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(130), "{stdout}{stderr}");
+    let finished = t.units_run();
+    assert!(finished.len() < units.len(), "no unit was left: {stdout}");
+    let mut expected = vec!["/src/u1.c: warning: finding".to_string()];
+    expected.extend(finished[1..].iter().map(|u| format!("/src/{u}")));
+    expected.push(format!(
+        "tidy: cancelled after {} of {} units",
+        finished.len(),
+        units.len()
+    ));
+    assert_eq!(c_tidy_lines(&t, &stdout), expected, "{stdout}{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn c_tidy_fails_when_a_unit_cannot_start() {
+    // The stub answers the version probe and analyses u1, removing its own file while it does:
+    // the configured clang-tidy path no longer exists for the units after it.
+    let t = TidyRepo::new_c("echo \"$unit\"\nrm -f \"$0\"", &C_TIDY_UNITS);
+    let o = t
+        .command_c(&["--jobs", "1"])
+        .env("HARNESS_CLANG_TIDY", t.bin.join("clang-tidy-22"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{stdout}{stderr}");
+    assert_eq!(
+        c_tidy_lines(&t, &stdout),
+        [
+            "/src/u1.c",
+            "/src/u2.c: clang-tidy could not start",
+            "/src/u3.c: clang-tidy could not start",
+            "/src/u4.c: clang-tidy could not start"
+        ],
+        "{stdout}{stderr}"
+    );
+}
+
+#[test]
+fn phase_tidy_stages_pass_the_job_count() {
+    let native: Value = serde_json::from_slice(
+        &fs::read(sdk_root().join("tools/harness/policy/native.json")).unwrap(),
+    )
+    .unwrap();
+    for (id, build) in [
+        ("curl-tidy", "build/harness-curl"),
+        ("socket-tidy", "build/harness-socket"),
+    ] {
+        let argv: Vec<&str> = native["stages"][id]["argv"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{id} has an argv"))
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let at = argv
+            .windows(2)
+            .position(|w| w == ["--build", build])
+            .unwrap_or_else(|| panic!("{id}: {argv:?}"));
+        assert_eq!(
+            argv.get(at + 2..at + 5),
+            Some(&["--jobs", "{jobs}", "--report"][..]),
+            "{id}: --jobs {{jobs}} sits between the build directory and --report: {argv:?}"
+        );
     }
 }
 
@@ -1132,10 +1624,10 @@ fn cpp_nested_tidy_configs_share_checks_and_options() {
 fn rust_comment_verifier_handles_preexisting_work() {
     let r = Repo::new();
     fs::create_dir(r.root().join("src")).unwrap();
-    fs::create_dir_all(r.root().join(".harness/before/src")).unwrap();
+    fs::create_dir_all(r.root().join(".git/harness/before/src")).unwrap();
     fs::write(r.root().join("src/a.c"), "int changed=2; /* new comment */").unwrap();
     fs::write(
-        r.root().join(".harness/before/src/a.c"),
+        r.root().join(".git/harness/before/src/a.c"),
         "int changed=2; /* old comment */",
     )
     .unwrap();
@@ -1144,7 +1636,7 @@ fn rust_comment_verifier_handles_preexisting_work() {
             "check",
             "comment-only",
             "--before-dir",
-            r.root().join(".harness/before").to_str().unwrap(),
+            r.root().join(".git/harness/before").to_str().unwrap(),
             "src/a.c"
         ])
         .status
@@ -1155,14 +1647,14 @@ fn comment_only_pair(rel: &str, before: &str, after: &str) -> bool {
     let r = Repo::new();
     let dir = std::path::Path::new(rel).parent().unwrap();
     fs::create_dir_all(r.root().join(dir)).unwrap();
-    fs::create_dir_all(r.root().join(".harness/before").join(dir)).unwrap();
+    fs::create_dir_all(r.root().join(".git/harness/before").join(dir)).unwrap();
     fs::write(r.root().join(rel), after).unwrap();
-    fs::write(r.root().join(".harness/before").join(rel), before).unwrap();
+    fs::write(r.root().join(".git/harness/before").join(rel), before).unwrap();
     r.call(&[
         "check",
         "comment-only",
         "--before-dir",
-        r.root().join(".harness/before").to_str().unwrap(),
+        r.root().join(".git/harness/before").to_str().unwrap(),
         rel,
     ])
     .status
@@ -1384,10 +1876,10 @@ fn coverage_without_scope_keeps_whole_diff_and_no_outside_key() {
     assert_eq!(doc["requirements"][1]["result"], "reason not covered");
     assert!(doc["outside_requirements"].as_array().unwrap().is_empty());
 }
-/// Point `.harness/active-task.json` at a task whose requirements `r1` and `r2` carry the given
+/// Point `active-task.json` in the runtime directory at a task whose requirements `r1` and `r2` carry the given
 /// `coverage_paths` (`None` leaves the key out).
 fn activate_scoped_task(r: &Repo, r1: Option<Value>, r2: Option<Value>) {
-    fs::create_dir_all(r.root().join(".harness/task")).unwrap();
+    fs::create_dir_all(r.root().join(".git/harness/task")).unwrap();
     let mut reqs = vec![];
     for (id, paths) in [("r1", r1), ("r2", r2)] {
         let mut req = json!({"id":id,"outcome":"o","evidence_required":["e"]});
@@ -1397,13 +1889,13 @@ fn activate_scoped_task(r: &Repo, r1: Option<Value>, r2: Option<Value>) {
         reqs.push(req);
     }
     fs::write(
-        r.root().join(".harness/task/task.json"),
+        r.root().join(".git/harness/task/task.json"),
         json!({"schema_version":1,"requirements":reqs}).to_string(),
     )
     .unwrap();
     fs::write(
-        r.root().join(".harness/active-task.json"),
-        json!({"checkout":r.root(),"input":".harness/task/task.json"}).to_string(),
+        r.root().join(".git/harness/active-task.json"),
+        json!({"checkout":r.root(),"input":".git/harness/task/task.json"}).to_string(),
     )
     .unwrap();
 }
@@ -1438,9 +1930,9 @@ fn coverage_manual_path_overrides_contract_for_the_same_id() {
 #[test]
 fn coverage_without_active_task_keeps_whole_diff() {
     let r = coverage_repo();
-    fs::create_dir_all(r.root().join(".harness/task")).unwrap();
+    fs::create_dir_all(r.root().join(".git/harness/task")).unwrap();
     fs::write(
-        r.root().join(".harness/task/task.json"),
+        r.root().join(".git/harness/task/task.json"),
         json!({"requirements":[{"id":"r1","coverage_paths":["src/a.c"]}]}).to_string(),
     )
     .unwrap();
@@ -1449,6 +1941,121 @@ fn coverage_without_active_task_keeps_whole_diff() {
     assert!(ok);
     assert!(doc.get("outside_requirements").is_none());
     assert_eq!(doc["requirements"][0]["result"], "reason not covered");
+}
+/// Point the active task of `r` at a saved plan JSON whose `requirements` are `reqs`.
+fn activate_task_plan(r: &Repo, reqs: Value) -> PathBuf {
+    let pointer = r.root().join(".git/harness/active-task.json");
+    let mut active: Value = serde_json::from_slice(&fs::read(&pointer).unwrap()).unwrap();
+    let plan = r.root().join(".git/harness/task/plan.json");
+    fs::write(&plan, json!({"requirements":reqs}).to_string()).unwrap();
+    active["plan"] = json!(plan);
+    fs::write(&pointer, active.to_string()).unwrap();
+    plan
+}
+/// Run `check coverage --from-task` in `r`; return the output and the report, if written.
+fn coverage_from_task(r: &Repo) -> (std::process::Output, Option<Value>) {
+    let report = r.root().join("coverage.json");
+    let _ = fs::remove_file(&report);
+    let output = r.call(&[
+        "check",
+        "coverage",
+        "--from-task",
+        "--base",
+        "HEAD",
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    let doc = fs::read(&report)
+        .ok()
+        .map(|b| serde_json::from_slice(&b).unwrap());
+    (output, doc)
+}
+#[test]
+fn coverage_from_task_uses_each_requirements_planned_tests_and_paths() {
+    let r = coverage_repo();
+    activate_scoped_task(&r, Some(json!(["src/a.c"])), Some(json!(["src/p/"])));
+    activate_task_plan(
+        &r,
+        json!([
+            {"id":"r1","verification":"tested","tests":["test_a","test.b"]},
+            {"id":"r2","verification":"tested","tests":["test_c"]},
+            {"id":"r3","verification":"reviewed_only","tests":[]},
+            {"id":"r4","verification":"tested","tests":[]}
+        ]),
+    );
+    let (out, doc) = coverage_from_task(&r);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc = doc.expect("report written");
+    let entries = doc["requirements"].as_array().unwrap();
+    let ids: Vec<&str> = entries.iter().filter_map(|e| e["id"].as_str()).collect();
+    assert_eq!(ids, ["r1", "r2"], "{doc}");
+    assert_eq!(entries[0]["tests"], r"^(test_a|test\.b)$");
+    assert_eq!(entries[1]["tests"], "^(test_c)$");
+    // Both requirements are scoped by their coverage_paths, so the scope report is present.
+    assert!(doc["outside_requirements"].is_array(), "{doc}");
+    // An unreadable plan file is an error, not an empty claim.
+    fs::write(r.root().join(".git/harness/task/plan.json"), "{").unwrap();
+    let (out, _) = coverage_from_task(&r);
+    assert_eq!(out.status.code(), Some(2));
+}
+/// `--from-task` claims nothing when the pointer belongs to another checkout, though its plan
+/// names a tested requirement, and when the pointer has no `plan` key.
+#[test]
+fn coverage_from_task_claims_nothing_for_another_checkout_or_without_a_plan_key() {
+    let r = coverage_repo();
+    activate_scoped_task(&r, Some(json!(["src/a.c"])), None);
+    activate_task_plan(
+        &r,
+        json!([{"id":"r1","verification":"tested","tests":["test_a"]}]),
+    );
+    let pointer = r.root().join(".git/harness/active-task.json");
+    let mut active: Value = serde_json::from_slice(&fs::read(&pointer).unwrap()).unwrap();
+    active["checkout"] = json!("/elsewhere");
+    fs::write(&pointer, active.to_string()).unwrap();
+    let (out, doc) = coverage_from_task(&r);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("no task: nothing claimed"), "{stdout}");
+    assert_eq!(doc.expect("report written")["requirements"], json!([]));
+    // Same checkout, but the pointer names no plan.
+    active["checkout"] = json!(r.root());
+    active.as_object_mut().unwrap().remove("plan");
+    fs::write(&pointer, active.to_string()).unwrap();
+    let (out, doc) = coverage_from_task(&r);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(stdout.contains("no task: nothing claimed"), "{stdout}");
+    assert_eq!(doc.expect("report written")["requirements"], json!([]));
+}
+#[test]
+fn coverage_without_a_task_claims_nothing() {
+    let r = coverage_repo();
+    let (out, doc) = coverage_from_task(&r);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no task: nothing claimed"));
+    let doc = doc.expect("report written");
+    assert_eq!(doc["requirements"], json!([]));
+    assert_eq!(doc["kind"], "advisory-changed-line-coverage");
+    assert_eq!(doc["advisory"], true);
+    assert_eq!(doc["base"], "HEAD");
+    // An active task whose plan has no tested requirement claims nothing either.
+    activate_scoped_task(&r, Some(json!(["src/a.c"])), None);
+    activate_task_plan(
+        &r,
+        json!([{"id":"r1","verification":"reviewed_only","tests":[]}]),
+    );
+    let (out, doc) = coverage_from_task(&r);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no tested requirement: nothing claimed"));
+    assert_eq!(doc.expect("report written")["requirements"], json!([]));
 }
 #[test]
 fn coverage_requirement_without_coverage_paths_stays_unscoped() {
@@ -1460,235 +2067,6 @@ fn coverage_requirement_without_coverage_paths_stays_unscoped() {
     // r2 is unscoped, so it claims the whole diff and nothing is judged outside.
     assert_eq!(doc["requirements"][1]["result"], "reason not covered");
     assert!(doc["outside_requirements"].as_array().unwrap().is_empty());
-}
-#[test]
-fn task_contract_refuses_empty_coverage_paths_and_accepts_nonempty() {
-    let r = Repo::new();
-    let path = task_input(&r);
-    let mut t: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    t["requirements"][0]["coverage_paths"] = json!([]);
-    fs::write(&path, t.to_string()).unwrap();
-    let out = r.call(&["task-assess", "--input", path.to_str().unwrap()]);
-    assert!(!out.status.success());
-    t["requirements"][0]["coverage_paths"] = json!(["src/features/presence/"]);
-    fs::write(&path, t.to_string()).unwrap();
-    let out = r.call(&["task-assess", "--input", path.to_str().unwrap()]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-const VERIFIED_TOOLCHAIN: &str = "c-apple-clang-llvm";
-/// One coverage report entry for requirement `R1` with the given toolchain and executed line 2.
-fn gate_entry(toolchain: &str, result: &str) -> Value {
-    let line = if result == "covered by test" {
-        json!({"file":"src/a.c","line":2,"result":result})
-    } else {
-        json!({"file":"src/a.c","line":2,"result":result,"reason":"executable line not executed by the cited test"})
-    };
-    json!({"id":"R1","result":result,"toolchain":toolchain,"reported_files":["src/a.c"],"lines":[line]})
-}
-/// Repository whose phase stage writes a coverage report (`entry`, or none) and passes test `t_cov`.
-/// Returns the repository after `verify`, with a task whose requirement R1 has the given mode.
-#[cfg(unix)]
-fn gate_repo(mode: Option<&str>, entry: Option<Value>, verified: &[&str]) -> (Repo, PathBuf) {
-    let mut r = coverage_repo();
-    r.config["coverage_gate_toolchains"] = json!(verified);
-    let mut report = json!({"tests":[{"name":"t_cov","status":"passed"}]});
-    if let Some(entry) = entry {
-        report["kind"] = json!("advisory-changed-line-coverage");
-        report["requirements"] = json!([entry]);
-    }
-    r.config["stages"]["test"] = json!({"argv":["sh","-c",format!("echo '{report}' > \"$0\""),"{run}/cov.json"],"needs":["build"],"coverage":["unit"],"report":"{run}/cov.json"});
-    r.save();
-    let task = task_input(&r);
-    let mut doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
-    doc["requirements"][0] = json!({"id":"R1","outcome":"o","evidence_required":["unit"],
-        "coverage_paths":["src/a.c"]});
-    if let Some(mode) = mode {
-        doc["requirements"][0]["coverage_mode"] = json!(mode);
-    }
-    fs::write(&task, doc.to_string()).unwrap();
-    write_task_plan(&task, &[("R1", "t_cov")], &[]);
-    assert!(r.verify().0.status.success());
-    (r, task)
-}
-/// `task-status` after `task-plan` for the task; returns the completion document.
-#[cfg(unix)]
-fn gate_status(r: &Repo, task: &Path) -> Value {
-    let plan = r.root().join(".harness/task/plan.json");
-    r.call(&[
-        "task-plan",
-        "--input",
-        task.to_str().unwrap(),
-        "--output",
-        plan.to_str().unwrap(),
-    ]);
-    json_out(&r.call(&[
-        "task-status",
-        "--input",
-        task.to_str().unwrap(),
-        "--plan",
-        plan.to_str().unwrap(),
-    ]))
-}
-#[cfg(unix)]
-fn missing_text(status: &Value) -> String {
-    status["missing"].to_string()
-}
-#[cfg(unix)]
-#[test]
-fn coverage_advisory_requirement_is_not_blocked_by_an_uncovered_line() {
-    let entry = gate_entry(VERIFIED_TOOLCHAIN, "reason not covered");
-    for mode in [None, Some("advisory")] {
-        let (r, task) = gate_repo(mode, Some(entry.clone()), &[VERIFIED_TOOLCHAIN]);
-        let status = gate_status(&r, &task);
-        let req = &status["requirements"][0];
-        assert_eq!(req["verified"], true, "{status}");
-        assert_eq!(req["coverage_mode"], "advisory");
-        assert_eq!(req["coverage"], Value::Null);
-        assert!(!missing_text(&status).contains("src/a.c"), "{status}");
-    }
-}
-#[cfg(unix)]
-#[test]
-fn coverage_gate_passes_when_every_changed_executable_line_is_covered() {
-    let (r, task) = gate_repo(
-        Some("gate"),
-        Some(gate_entry(VERIFIED_TOOLCHAIN, "covered by test")),
-        &[VERIFIED_TOOLCHAIN],
-    );
-    let status = gate_status(&r, &task);
-    let req = &status["requirements"][0];
-    assert_eq!(req["verified"], true, "{status}");
-    assert_eq!(req["coverage_mode"], "gate");
-    assert_eq!(req["coverage"]["result"], "covered by test");
-    assert_eq!(req["coverage"]["covered_lines"], 1);
-    assert!(!missing_text(&status).contains("R1:"), "{status}");
-}
-#[cfg(unix)]
-#[test]
-fn coverage_gate_blocks_on_an_uncovered_line_and_names_file_and_line() {
-    let (r, task) = gate_repo(
-        Some("gate"),
-        Some(gate_entry(VERIFIED_TOOLCHAIN, "reason not covered")),
-        &[VERIFIED_TOOLCHAIN],
-    );
-    let status = gate_status(&r, &task);
-    assert_eq!(status["requirements"][0]["verified"], false, "{status}");
-    assert_eq!(
-        status["requirements"][0]["coverage"]["result"],
-        "reason not covered"
-    );
-    let missing = missing_text(&status);
-    assert!(
-        missing.contains("R1: src/a.c:2: reason not covered"),
-        "{missing}"
-    );
-}
-#[cfg(unix)]
-#[test]
-fn coverage_gate_treats_a_changed_file_absent_from_the_report_as_missing() {
-    let mut entry = gate_entry(VERIFIED_TOOLCHAIN, "covered by test");
-    entry["reported_files"] = json!([]);
-    entry["lines"] = json!([]);
-    let (r, task) = gate_repo(Some("gate"), Some(entry), &[VERIFIED_TOOLCHAIN]);
-    let status = gate_status(&r, &task);
-    assert_eq!(status["requirements"][0]["verified"], false, "{status}");
-    assert!(missing_text(&status).contains("R1: src/a.c: changed file is missing"));
-}
-#[cfg(unix)]
-#[test]
-fn coverage_gate_with_an_unverified_toolchain_is_refused_at_assess_and_missing_at_complete() {
-    for toolchain in ["c-gcc-gcov", "unknown"] {
-        let (r, task) = gate_repo(
-            Some("gate"),
-            Some(gate_entry(toolchain, "covered by test")),
-            &[VERIFIED_TOOLCHAIN],
-        );
-        let out = r.call(&["task-assess", "--input", task.to_str().unwrap()]);
-        let assessed = json_out(&out);
-        assert_eq!(assessed["ready"], false, "{assessed}");
-        let gaps = assessed["gaps"].to_string();
-        assert!(gaps.contains("R1: coverage_mode gate refused"), "{gaps}");
-        assert!(gaps.contains(toolchain), "{gaps}");
-        let status = gate_status(&r, &task);
-        assert_eq!(status["requirements"][0]["verified"], false, "{status}");
-        assert!(
-            missing_text(&status).contains("is not verified for a gate"),
-            "{status}"
-        );
-    }
-}
-#[cfg(unix)]
-#[test]
-fn coverage_gate_without_a_fresh_coverage_report_is_missing() {
-    let (r, task) = gate_repo(Some("gate"), None, &[VERIFIED_TOOLCHAIN]);
-    let status = gate_status(&r, &task);
-    assert_eq!(status["requirements"][0]["verified"], false, "{status}");
-    assert!(
-        missing_text(&status).contains("R1: gate has no fresh coverage report"),
-        "{status}"
-    );
-}
-#[cfg(unix)]
-#[test]
-fn coverage_gate_is_refused_when_policy_verifies_no_toolchain() {
-    let (r, task) = gate_repo(
-        Some("gate"),
-        Some(gate_entry(VERIFIED_TOOLCHAIN, "covered by test")),
-        &[],
-    );
-    let assessed = json_out(&r.call(&["task-assess", "--input", task.to_str().unwrap()]));
-    assert_eq!(assessed["ready"], false);
-    assert!(assessed["gaps"]
-        .to_string()
-        .contains("verifies no coverage toolchain"));
-    assert_eq!(gate_status(&r, &task)["requirements"][0]["verified"], false);
-}
-#[test]
-fn gate_needs_paths_and_a_planned_test_as_gaps_and_unknown_modes_are_refused() {
-    let r = Repo::new();
-    let path = task_input(&r);
-    let base = json!({"id":"R1","outcome":"o","evidence_required":["unit"],
-        "coverage_paths":["src/"],"coverage_mode":"gate"});
-    let gaps_of = |req: &Value| {
-        let mut t: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        t["requirements"][0] = req.clone();
-        fs::write(&path, t.to_string()).unwrap();
-        let out = r.call(&["task-assess", "--input", path.to_str().unwrap()]);
-        (out.status.code(), json_out(&out)["gaps"].to_string())
-    };
-    write_task_plan(&path, &[("R1", "t")], &[]);
-    let (code, gaps) = gaps_of(&base);
-    assert_eq!(code, Some(0));
-    assert!(!gaps.contains("coverage_mode gate needs"), "{gaps}");
-    let mut no_paths = base.clone();
-    no_paths.as_object_mut().unwrap().remove("coverage_paths");
-    let (code, gaps) = gaps_of(&no_paths);
-    assert_eq!(code, Some(0));
-    assert!(
-        gaps.contains("R1: coverage_mode gate needs coverage_paths"),
-        "{gaps}"
-    );
-    write_task_plan(&path, &[], &[("R1", WAIVER_REASON)]);
-    let (_, gaps) = gaps_of(&base);
-    assert!(
-        gaps.contains("R1: coverage_mode gate needs a plan.md Red targets test"),
-        "{gaps}"
-    );
-    let mut unknown = base.clone();
-    unknown["coverage_mode"] = json!("strict");
-    let mut t: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    t["requirements"][0] = unknown;
-    fs::write(&path, t.to_string()).unwrap();
-    assert_eq!(
-        r.call(&["task-assess", "--input", path.to_str().unwrap()])
-            .status
-            .code(),
-        Some(2)
-    );
 }
 #[test]
 fn coverage_report_names_a_toolchain_for_every_entry() {
@@ -1713,6 +2091,7 @@ fn coverage_missing_tool_is_unavailable_and_exits_zero() {
     let report = r.root().join("coverage.json");
     let output = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .env("PATH", bin_dir.path())
         .arg("--root")
@@ -1929,6 +2308,7 @@ fn coverage_python_and_go_without_tools_are_unavailable_and_exit_zero() {
     let report = r.root().join("coverage.json");
     let output = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .env("PATH", bin_dir.path())
         .arg("--root")
@@ -2164,6 +2544,7 @@ fn coverage_language_tools_absent_are_unavailable_and_exit_zero() {
     ]);
     let output = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .env("PATH", bin_dir.path())
         .arg("--root")
@@ -2274,6 +2655,7 @@ fn coverage_in_fixture(r: &Repo, bin: &std::path::Path) -> (bool, Value) {
     let report = r.root().join("coverage.json");
     let output = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .env("PATH", bin)
         .arg("--root")
@@ -2404,175 +2786,52 @@ fn coverage_never_mixes_gcc_builds_with_llvm_tools() {
     assert!(ok);
     assert_eq!(doc["requirements"][0]["result"], "unavailable");
 }
-#[test]
-fn session_end_usage_deduplicates_without_transcript_text() {
-    let r = Repo::new();
-    let path = r.root().join(".harness");
-    fs::create_dir_all(&path).unwrap();
-    let transcript = path.join("input.jsonl");
-    let lines = [
-        json!({"message":{"id":"m","usage":{"input_tokens":10,"output_tokens":1},"content":"private-text"}}),
-        json!({"message":{"id":"m","usage":{"output_tokens":5}}}),
-    ];
-    fs::write(
-        &transcript,
-        lines.iter().fold(String::new(), |mut output, value| {
-            use std::fmt::Write as _;
-            writeln!(output, "{value}").unwrap();
-            output
-        }),
-    )
-    .unwrap();
-    assert!(r
-        .hook(
-            "session-end",
-            &json!({"session_id":"s","transcript_path":transcript})
-        )
-        .status
-        .success());
-    let text = fs::read_to_string(path.join("telemetry.jsonl")).unwrap();
-    let v: Value = serde_json::from_str(text.trim()).unwrap();
-    assert_eq!(v["usage"]["input_tokens"], 10);
-    assert_eq!(v["usage"]["output_tokens"], 5);
-    assert!(!text.contains("private-text"));
-}
-
-#[test]
-fn baseline_defaults_to_detached_head_and_rejects_invalid_explicit_ref() {
-    let r = Repo::new();
-    r.git(&["checkout", "--detach", "-q"]);
-    let (output, record) = r.verify();
-    assert!(output.status.success());
-    assert_eq!(record["base_commit"], r.git(&["rev-parse", "HEAD"]).trim());
-    let bad = r.call(&["verify", "--since", "no-such-baseline"]);
-    assert_eq!(bad.status.code(), Some(2));
-    let message = String::from_utf8_lossy(&bad.stderr);
-    assert!(message.contains("supplied --since"));
-    assert!(message.contains("no-such-baseline"));
-}
-
-#[test]
-fn unborn_baseline_has_actionable_error() {
-    let mut r = Repo::new();
-    r.config["owned_build_dirs"] = json!(["build/owned"]);
-    r.config["stages"]["build"]["argv"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("build/owned"));
-    r.save();
-    fs::create_dir_all(r.root().join("build/owned")).unwrap();
-    fs::write(r.root().join("build/owned/keep"), "existing output").unwrap();
-    r.git(&["checkout", "--orphan", "empty-branch", "-q"]);
-    let output = r.call(&["verify", "--clean"]);
-    assert!(r.root().join("build/owned/keep").exists());
-    assert_eq!(output.status.code(), Some(2));
-    let message = String::from_utf8_lossy(&output.stderr);
-    assert!(message.contains("HEAD normally selects"));
-    assert!(message.contains("initial commit"));
-    assert!(message.contains(r.root().to_str().unwrap()));
-}
-
-#[test]
-fn discovery_describes_dependencies_without_running_stages_or_exposing_env_values() {
-    let mut r = Repo::new();
-    r.config["profile_info"] = json!({"phase":{"description":"Build and test","when":"Completion","limitations":["No live tests"]}});
-    r.config["stages"]["build"]["env"] = json!({"PRIVATE_SETTING":"never-print-this"});
-    r.config["stages"]["build"]["require_env"] = json!(["SERVICE_KEY"]);
-    r.save();
-    let o = r.call(&["plan", "--all", "--details"]);
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let text = String::from_utf8(o.stdout).unwrap();
-    let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        v["profiles"]["phase"]["info"]["description"],
-        "Build and test"
-    );
-    assert_eq!(
-        v["profiles"]["phase"]["require_env"],
-        json!(["SERVICE_KEY"])
-    );
-    assert_eq!(
-        v["profiles"]["phase"]["stage_details"][1]["needs"],
-        json!(["build"])
-    );
-    assert!(text.contains("PRIVATE_SETTING"));
-    assert!(!text.contains("never-print-this"));
-    assert!(!r.root().join(".harness/runs").exists());
-    assert!(!r.call(&["plan", "--profile", "unknown"]).status.success());
-    let help = r.call(&["help"]);
-    assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("recommend"));
-}
-
-#[test]
-fn recommendations_explain_paths_intents_and_preserve_scope_without_execution() {
-    let mut r = Repo::new();
-    r.config["recommendation_rules"] = json!([
-        {"profiles":["edit"],"reason":"Header compatibility","suffixes":[".h"]},
-        {"profiles":["edit"],"reason":"Concurrency risk","intents":["concurrency"]}
-    ]);
-    r.save();
-    fs::write(r.root().join("header.h"), "int f(void);\n").unwrap();
-    let o = r.call(&["recommend", "--intent", "concurrency"]);
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["base_commit"], r.git(&["rev-parse", "HEAD"]).trim());
-    assert_eq!(v["advisory"], true);
-    let rec = v["recommendations"].as_array().unwrap();
-    assert_eq!(rec.len(), 2);
-    let edit = rec.iter().find(|r| r["profile"] == "edit").unwrap();
-    assert_eq!(edit["reasons"].as_array().unwrap().len(), 2);
-    assert_eq!(edit["reasons"][0]["matched_paths"], json!(["header.h"]));
-    assert!(!r.root().join(".harness/runs").exists());
-    assert_eq!(
-        r.call(&["recommend", "--intent", "typo"]).status.code(),
-        Some(2)
-    );
-    r.git(&["add", "header.h"]);
-    let o = r.call(&["recommend", "--staged", "--since", "HEAD"]);
-    assert!(o.status.success());
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["staged"], true);
-    assert_eq!(
-        v["recommendations"][0]["argv"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap(),
-        "--staged"
-    );
-}
-
-#[test]
-fn recommendations_require_valid_policy_and_base() {
-    let mut r = Repo::new();
-    assert!(r.call(&["recommend"]).status.success());
-    assert_eq!(
-        r.call(&["recommend", "--since", "nonexistent"])
-            .status
-            .code(),
-        Some(2)
-    );
-    r.config["recommendation_rules"] =
-        json!([{"profiles":["missing"],"reason":"bad","suffixes":[".h"]}]);
-    r.save();
-    assert_eq!(r.call(&["plan"]).status.code(), Some(2));
-    r.config["recommendation_rules"] = json!([{"profiles":["phase"],"reason":"bad"}]);
-    r.save();
-    assert_eq!(r.call(&["recommend"]).status.code(), Some(2));
-}
-
 /// Edit scope shared by the plan.md fixtures of this file.
-const TASK_PLAN_HEAD: &str = "# Plan\n\n## Edit paths\n\n- src/\n- tools/\n- tests/\n- lib/\n\n";
+const TASK_PLAN_PATHS: &[&str] = &["src/", "tools/", "tests/", "lib/"];
 const WAIVER_REASON: &str = "fixture exercises the workflow, not test coverage";
+
+/// plan.md in the authoring template shape: `paths` in the P2 Edit paths fenced block; one P5 red
+/// test `T-n` per `(ID, test name, expected failure)` of `red`, mapped to its requirement in P4;
+/// and per `(ID, reason)` of `waived` a reviewed-only P4 row verified by a P6 review step whose
+/// done condition is the reason.
+fn plan_md(paths: &[&str], red: &[(&str, &str, &str)], waived: &[(&str, &str)]) -> String {
+    let mut traced: Vec<(&str, Vec<String>)> = vec![];
+    let mut red_rows = String::new();
+    for (n, (id, test, expected)) in red.iter().enumerate() {
+        let tid = format!("T-{}", n + 1);
+        red_rows += &format!("| {tid} | {id} | {test} | {expected} |\n");
+        match traced.iter_mut().find(|(known, _)| known == id) {
+            Some((_, tids)) => tids.push(tid),
+            None => traced.push((id, vec![tid])),
+        }
+    }
+    let mut trace_rows: String = traced
+        .iter()
+        .map(|(id, tids)| format!("| {id} | {} | — | — |\n", tids.join(", ")))
+        .collect();
+    let mut steps = String::new();
+    for (n, (id, reason)) in waived.iter().enumerate() {
+        let step = format!("ST-{}", n + 1);
+        trace_rows += &format!("| {id} | — | — | {step} |\n");
+        steps +=
+            &format!("### {step} — Review\n\n- **Type:** review\n- **Done when:** {reason}\n\n");
+    }
+    format!(
+        "# Plan\n\n## P2. Execution rules\n\n**Edit paths:**\n\n```\n{}```\n\n\
+         ## P4. Traceability\n\n| SR | T ids | Implemented in | Verified in |\n|---|---|---|---|\n{trace_rows}\n\
+         ## P5. Red tests\n\n| T | SR | Test target / command | Expected failure |\n|---|---|---|---|\n{red_rows}\n\
+         ## P6. Steps\n\n{steps}",
+        paths.iter().map(|p| format!("{p}\n")).collect::<String>()
+    )
+}
 
 /// Write the iterate report `iteration-fixture` that red-baseline rows cite: a JUnit file in which
 /// every test of `tests` failed, and a log naming the failing case `case_that_failed`.
 fn write_red_iteration(task: &Path, tests: &[&str]) {
     let state = task
         .ancestors()
-        .find(|p| p.file_name().is_some_and(|n| n == ".harness"))
-        .expect("task lives under .harness");
+        .find(|p| p.file_name().is_some_and(|n| n == "harness"))
+        .expect("task lives under the runtime directory");
     let dir = state.join("iterations/iteration-fixture");
     fs::create_dir_all(&dir).unwrap();
     let cases: String = tests
@@ -2591,43 +2850,32 @@ fn write_red_iteration(task: &Path, tests: &[&str]) {
     .unwrap();
 }
 
-/// Write plan.md and red-baseline.md beside `task`: one Red target row per `(ID, CTest name)` of
-/// `red` and one Reviewed-only exceptions row per `(ID, reason)` of `waived`.
+/// Write plan.md and red-baseline.md beside `task`: one red test per `(ID, CTest name)` of
+/// `red` and one reviewed-only requirement per `(ID, reason)` of `waived` (see `plan_md`).
 fn write_task_plan(task: &Path, red: &[(&str, &str)], waived: &[(&str, &str)]) {
     let dir = task.parent().unwrap();
-    let mut plan = format!("{TASK_PLAN_HEAD}## Red targets\n\n| Requirement | CTest test | Expected failure |\n|---|---|---|\n");
     let mut baseline = String::from(
         "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n",
     );
     let tests: Vec<&str> = red.iter().map(|(_, test)| *test).collect();
     write_red_iteration(task, &tests);
+    let mut planned = vec![];
     for (id, test) in red {
-        plan += &format!("| {id} | {test} | fails before the change |\n");
+        planned.push((*id, *test, "fails before the change"));
         baseline += &format!(
             "| {id} | {test} | failed as expected | iteration-fixture | case_that_failed |\n"
         );
     }
-    plan += "\n## Reviewed-only exceptions\n\n| Requirement | Reason |\n|---|---|\n";
-    for (id, reason) in waived {
-        plan += &format!("| {id} | {reason} |\n");
-    }
+    let plan = plan_md(TASK_PLAN_PATHS, &planned, waived);
     fs::write(dir.join("plan.md"), plan).unwrap();
     fs::write(dir.join("red-baseline.md"), baseline).unwrap();
 }
 
 fn task_input(r: &Repo) -> PathBuf {
-    fs::create_dir_all(r.root().join(".harness/task")).unwrap();
-    let path = r.root().join(".harness/task/task.json");
+    fs::create_dir_all(r.runtime().join("task")).unwrap();
+    let path = r.runtime().join("task/task.json");
     fs::write(&path,json!({"schema_version":1,"kind":"sdk","baseline":"HEAD","profiles":["phase"],"requirements":[{"id":"R1","outcome":"Unit suite passes","evidence_required":["unit"]}],"decisions":{},"unresolved":[],"review_scopes":["sdk-contract","embedded-compatibility"]}).to_string()).unwrap();
     write_task_plan(&path, &[], &[("R1", WAIVER_REASON)]);
-    path
-}
-/// Same task as `task_input`, but plan.md plans CTest target `unit_case_never_reported` for the
-/// requirement, which no stage reports, so its verdict depends on labels and on that planned
-/// name, not on a waiver.
-fn task_input_cited(r: &Repo) -> PathBuf {
-    let path = task_input(r);
-    write_task_plan(&path, &[("R1", "unit_case_never_reported")], &[]);
     path
 }
 /// Write the reviewer patch that a task with review scopes needs, for tests that hand-write their
@@ -2637,7 +2885,7 @@ fn handmade_patch(r: &Repo, planned: &Value, fingerprint: &Value) -> Value {
     let hash = planned["task_hash"].as_str().unwrap();
     let dir = r
         .root()
-        .join(".harness/tasks")
+        .join(".git/harness/tasks")
         .join(format!("adhoc-{}", &hash[..12]));
     fs::create_dir_all(&dir).unwrap();
     let diff = b"diff --git a/x b/x\n";
@@ -2655,7 +2903,7 @@ fn handmade_patch(r: &Repo, planned: &Value, fingerprint: &Value) -> Value {
 fn task_completion_requires_two_reviews_and_binds_contract() {
     let r = Repo::new();
     let task = task_input(&r);
-    let plan = r.root().join(".harness/task/plan.json");
+    let plan = r.root().join(".git/harness/task/plan.json");
     assert!(r
         .call(&[
             "task-plan",
@@ -2679,7 +2927,7 @@ fn task_completion_requires_two_reviews_and_binds_contract() {
     let patch_sha = handmade_patch(&r, &p, &record["fingerprint"]);
     let mut paths = vec![];
     for scope in ["sdk-contract", "embedded-compatibility"] {
-        let path = r.root().join(format!(".harness/task/{scope}.json"));
+        let path = r.root().join(format!(".git/harness/task/{scope}.json"));
         fs::write(&path,json!({"run_id":record["run_id"],"source_fingerprint":record["fingerprint"],"scope":scope,"status":"APPROVED","findings":[],"plan_hash":p["plan_hash"],"task_hash":p["task_hash"],"patch_sha256":patch_sha}).to_string()).unwrap();
         paths.push(path);
     }
@@ -2694,243 +2942,10 @@ fn task_completion_requires_two_reviews_and_binds_contract() {
     assert_eq!(r.call(&complete).status.code(), Some(1));
 }
 #[test]
-fn cpp_assessment_cannot_accept_c_only_evidence() {
-    let mut r = Repo::new();
-    r.config["task_types"] = json!({"cpp-wrapper":{"required_decisions":["ownership"],"fixed_decisions":{"minimum_cpp_standard":"c++11"},"required_coverage":["cpp-installed-consumer"],"required_reviews":["sdk-contract","embedded-compatibility"]}});
-    r.save();
-    let path = task_input(&r);
-    let mut t: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    t["kind"] = json!("cpp-wrapper");
-    t["decisions"] = json!({"minimum_cpp_standard":"c++11"});
-    fs::write(&path, t.to_string()).unwrap();
-    let out = r.call(&["task-assess", "--input", path.to_str().unwrap()]);
-    assert!(out.status.success());
-    let assessment: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(assessment["ready"], false);
-    assert!(assessment["gaps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|s| s.as_str().unwrap().contains("cpp-installed-consumer")));
-}
-#[test]
-fn explicit_config_path_is_used_and_fingerprinted() {
-    let r = Repo::new();
-    let custom = r.root().join(".harness-policy.json");
-    fs::rename(r.root().join("tools/harness/harness.json"), &custom).unwrap();
-    let out = r.call(&["--config", custom.to_str().unwrap(), "verify", "--json"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(r
-        .call(&["--config", custom.to_str().unwrap(), "status"])
-        .status
-        .success());
-    let mut c = r.config.clone();
-    c["completion_profile"] = json!("edit");
-    fs::write(&custom, c.to_string()).unwrap();
-    assert_eq!(
-        r.call(&["--config", custom.to_str().unwrap(), "status"])
-            .status
-            .code(),
-        Some(1)
-    );
-    assert_eq!(
-        r.call(&["--config", "missing.json", "plan"]).status.code(),
-        Some(2)
-    );
-}
-
-#[test]
-fn active_task_complete_and_stop_share_evaluation() {
-    let mut r = Repo::new();
-    r.config["hooks"]["require_task"] = json!(true);
-    r.save();
-    assert_eq!(r.call(&["complete"]).status.code(), Some(1));
-    assert!(r
-        .hook("prompt-start", &json!({"session_id":"no-start"}))
-        .status
-        .success());
-    let task = task_input(&r);
-    let plan = r.root().join(".harness/task/plan.json");
-    assert!(r
-        .call(&[
-            "task-plan",
-            "--input",
-            task.to_str().unwrap(),
-            "--output",
-            plan.to_str().unwrap()
-        ])
-        .status
-        .success());
-    assert!(r
-        .call(&[
-            "task-open",
-            "--input",
-            task.to_str().unwrap(),
-            "--plan",
-            plan.to_str().unwrap(),
-            "--reviews-dir",
-            plan.parent().unwrap().to_str().unwrap()
-        ])
-        .status
-        .success());
-    assert!(r
-        .hook("prompt-start", &json!({"session_id":"no-start"}))
-        .status
-        .success());
-    assert!(r
-        .hook("stop", &json!({"session_id":"no-start"}))
-        .stdout
-        .is_empty());
-    assert!(r
-        .call(&[
-            "task-open",
-            "--input",
-            task.to_str().unwrap(),
-            "--plan",
-            plan.to_str().unwrap(),
-            "--reviews-dir",
-            plan.parent().unwrap().to_str().unwrap()
-        ])
-        .status
-        .success());
-    let (_, record) = r.verify();
-    assert_eq!(r.call(&["complete"]).status.code(), Some(1));
-    let out = r.hook("stop", &json!({"session_id":"no-start"}));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["decision"],
-        "block"
-    );
-    let p: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
-    let patch_sha = handmade_patch(&r, &p, &record["fingerprint"]);
-    for scope in ["sdk-contract", "embedded-compatibility"] {
-        fs::write(plan.parent().unwrap().join(format!("{scope}.json")),json!({"run_id":record["run_id"],"source_fingerprint":record["fingerprint"],"scope":scope,"status":"APPROVED","findings":[],"plan_hash":p["plan_hash"],"task_hash":p["task_hash"],"patch_sha256":patch_sha}).to_string()).unwrap();
-    }
-    let out = r.call(&["complete"]);
-    assert!(out.status.success());
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(!report["requirements"][0]["artifacts"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-    fs::write(r.root().join("changed.c"), "int x;\n").unwrap();
-    assert_eq!(r.call(&["complete"]).status.code(), Some(1));
-}
-#[test]
-fn missing_start_dirty_tree_is_not_implementation_evidence() {
-    let r = Repo::new();
-    fs::write(r.root().join("changed.c"), "int x;").unwrap();
-    let out = r.hook("stop", &json!({"session_id":"no-start"}));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["decision"],
-        Value::Null
-    );
-    assert!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["systemMessage"].is_string());
-    assert!(r
-        .hook(
-            "stop",
-            &json!({"session_id":"no-start","stop_hook_active":true})
-        )
-        .stdout
-        .is_empty());
-}
-#[test]
-fn policy_templates_includes_and_unresolved_binding() {
-    let mut r = Repo::new();
-    r.config["includes"] = json!(["stages.json"]);
-    r.config["stage_templates"] = json!({"fixture":fixture_args("{{action}}")});
-    r.config["stage_instances"] =
-        json!({"extra":{"template":"fixture","bindings":{"action":"pass"}}});
-    let path = r.root().join("tools/harness/stages.json");
-    fs::write(
-        &path,
-        json!({"stages":{"included":fixture_args("pass")}}).to_string(),
-    )
-    .unwrap();
-    r.save();
-    assert!(r.call(&["plan", "--details"]).status.success());
-    assert!(r.verify().0.status.success());
-    fs::write(
-        path,
-        json!({"stages":{"included":fixture_args("fail")}}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(r.call(&["status"]).status.code(), Some(1));
-    r.config["stage_instances"]["extra"]["bindings"] = json!({});
-    r.save();
-    assert_eq!(r.call(&["plan"]).status.code(), Some(2));
-}
-#[test]
-fn cost_progress_activity_and_installation_receipts() {
-    let r = Repo::new();
-    assert!(r.verify().0.status.success());
-    let out = r.call(&["progress", "--json"]);
-    let p: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(p["status"], "passed");
-    assert_eq!(p["finished_stages"], p["total_stages"]);
-    let out = r.call(&["activity", "--limit", "10"]);
-    let a: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(a["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["operation"] == "verify" && e["status"] == "passed"));
-    let out = r.call(&["self-check"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["hooks"]["Stop"]["configured"],
-        false
-    );
-    let input = r.root().join(".harness/cost.json");
-    fs::write(&input,json!({"attempts":[{"task":"T","strategy":"plain","cost_usd":2.0,"verified":false},{"task":"T","strategy":"plain","cost_usd":3.0,"verified":true}]}).to_string()).unwrap();
-    let out = r.call(&["cost-report", "--input", input.to_str().unwrap()]);
-    assert!(out.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["strategies"][0]
-            ["cost_per_verified_task_usd"],
-        5.0
-    );
-}
-
-#[test]
-fn comparison_records_information_loss_and_wrong_exit() {
-    let r = Repo::new();
-    let input = r.root().join(".harness/pairs.json");
-    fs::create_dir_all(input.parent().unwrap()).unwrap();
-    let plain = json!([BIN, "version"]);
-    let filtered = json!([BIN, "help"]);
-    fs::write(&input,json!({"cases":[{"id":"loss","plain":plain,"filtered":filtered,"exit_code":0,"required_strings":[format!("harness {}",env!("CARGO_PKG_VERSION"))]}]}).to_string()).unwrap();
-    let out = r.call(&["compare", "--input", input.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        report["cases"][0]["measurements"]["plain"]["information_checks_passed"],
-        true
-    );
-    assert_eq!(
-        report["cases"][0]["measurements"]["filtered"]["information_checks_passed"],
-        false
-    );
-    fs::write(input,json!({"cases":[{"id":"wrong-exit","plain":[BIN,"version"],"filtered":[BIN,"version"],"exit_code":7}]}).to_string()).unwrap();
-    assert_eq!(
-        r.call(&[
-            "compare",
-            "--input",
-            r.root().join(".harness/pairs.json").to_str().unwrap()
-        ])
-        .status
-        .code(),
-        Some(1)
-    );
-}
-#[test]
 fn active_task_and_plan_cannot_be_copied_to_other_worktree() {
     let r = Repo::new();
     let task = task_input(&r);
-    let plan = r.root().join(".harness/task/plan.json");
+    let plan = r.root().join(".git/harness/task/plan.json");
     assert!(r
         .call(&[
             "task-plan",
@@ -2962,14 +2977,16 @@ fn active_task_and_plan_cannot_be_copied_to_other_worktree() {
         tree.path().to_str().unwrap(),
         "HEAD",
     ]);
-    fs::create_dir_all(tree.path().join(".harness")).unwrap();
+    let tree_runtime = harness_core::state::directory(tree.path());
+    fs::create_dir_all(&tree_runtime).unwrap();
     fs::copy(
-        r.root().join(".harness/active-task.json"),
-        tree.path().join(".harness/active-task.json"),
+        r.root().join(".git/harness/active-task.json"),
+        tree_runtime.join("active-task.json"),
     )
     .unwrap();
     let out = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .arg("--root")
         .arg(tree.path())
@@ -2980,6 +2997,7 @@ fn active_task_and_plan_cannot_be_copied_to_other_worktree() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("another checkout"));
     let out = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .arg("--root")
         .arg(tree.path())
@@ -3000,19 +3018,6 @@ fn active_task_and_plan_cannot_be_copied_to_other_worktree() {
         tree.path().to_str().unwrap(),
     ]);
 }
-#[test]
-fn duplicate_included_stage_is_rejected() {
-    let mut r = Repo::new();
-    r.config["includes"] = json!(["duplicate.json"]);
-    r.save();
-    fs::write(
-        r.root().join("tools/harness/duplicate.json"),
-        json!({"stages":{"build":fixture_args("pass")}}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(r.call(&["plan"]).status.code(), Some(2));
-}
-
 #[cfg(unix)]
 #[test]
 fn launcher_detects_nested_rust_source_edits() {
@@ -3053,7 +3058,7 @@ fn launcher_detects_nested_rust_source_edits() {
     }
     stamp(&binary, built);
     let call = |args: &[&str]| {
-        Command::new("bash")
+        bash_command()
             .arg(&launcher)
             .args(args)
             .env_remove("HARNESS_BIN")
@@ -3086,6 +3091,11 @@ fn fast_workers_cannot_bypass_functional_source_routes() {
     let mut r = Repo::new();
     let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
     r.config["hooks"] = policy["hooks"].clone();
+    // The contract gate has its own tests; these tests cover route and shell rules.
+    r.config["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("contract_gate");
     r.save();
     for role in ["mechanical-editor", "repo-investigator"] {
         for path in [
@@ -3114,12 +3124,178 @@ fn fast_workers_cannot_bypass_functional_source_routes() {
     assert!(architect.stdout.is_empty());
 }
 
+/// With the real policy a C source in a folder outside the protected prefixes is protected too,
+/// for a fast worker and for the main session without a ready task. A source file in a folder the
+/// policy lists as not holding SDK sources, and a Markdown file in a new folder, stay open.
+#[test]
+fn c_sources_outside_the_protected_folders_are_protected() {
+    let mut r = Repo::new();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    assert!(r.config["hooks"]["contract_gate"].is_object());
+    r.save();
+    let decision = |path: &str, role: &str| {
+        let output = r.hook("pre-tool", &json!({"tool_name":"Edit","tool_input":{"file_path":r.root().join(path),"old_string":"a","new_string":"b"},"agent_type":role}));
+        assert!(output.status.success(), "{output:?}");
+        if output.stdout.is_empty() {
+            return "allow".to_string();
+        }
+        let feedback: Value = serde_json::from_slice(&output.stdout).unwrap();
+        feedback["hookSpecificOutput"]["permissionDecision"]
+            .as_str()
+            .unwrap_or("allow")
+            .to_string()
+    };
+    for role in ["mechanical-editor", ""] {
+        for path in ["newdir/x.c", "zephyr/port.h", "newdir/deep/rules.cmake"] {
+            assert_eq!(decision(path, role), "deny", "{role:?}: {path}");
+        }
+        for path in ["tools/context_size/main.c", "newdir/notes.md"] {
+            assert_eq!(decision(path, role), "allow", "{role:?}: {path}");
+        }
+    }
+}
+
+/// Scratch and generated copies are not SDK sources: with the real policy a file with a protected
+/// suffix may be sent to the output folder and copied or removed in a build folder, while the
+/// Git directories keep their own rules and a source in another new folder stays protected.
+#[test]
+fn protected_suffix_copies_in_the_output_and_build_folders_are_not_sources() {
+    let mut r = Repo::new();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    r.save();
+    let reason = |tool: &str, role: &str, input: Value| -> String {
+        let output = r.hook(
+            "pre-tool",
+            &json!({"tool_name":tool,"tool_input":input,"agent_type":role}),
+        );
+        assert!(output.status.success(), "{output:?}");
+        if output.stdout.is_empty() {
+            return String::new();
+        }
+        let feedback: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let out = &feedback["hookSpecificOutput"];
+        if out["permissionDecision"] != "deny" {
+            return String::new();
+        }
+        out["permissionDecisionReason"].as_str().unwrap().to_owned()
+    };
+    let bash = |role: &str, command: &str| reason("Bash", role, json!({"command": command}));
+    let edit = |role: &str, path: &str| {
+        reason(
+            "Edit",
+            role,
+            json!({"file_path": r.root().join(path), "old_string": "a", "new_string": "b"}),
+        )
+    };
+    for role in ["", "main-codegen-architect"] {
+        for command in [
+            "git show HEAD:src/core/clear_value.c > .git/harness/out/old.c",
+            "cp include/pubnub/client.h build/harness-x/client.h",
+            "rm build/harness-x/gen.h",
+        ] {
+            assert_eq!(bash(role, command), "", "{role:?}: {command}");
+        }
+        assert_eq!(
+            bash(role, "echo x > .git/config"),
+            "Direct Git metadata writes are not allowed",
+            "{role:?}"
+        );
+        assert!(
+            bash(role, "echo x > .git/harness/runs/run-1/x.c")
+                .starts_with("Harness records are written by the harness."),
+            "{role:?}"
+        );
+        assert!(
+            bash(role, "echo x > newdir/x.c").contains("denied for every role"),
+            "{role:?}"
+        );
+        assert!(edit(role, ".git/x.c").contains("Git metadata"), "{role:?}");
+    }
+    for role in ["", "mechanical-editor"] {
+        assert!(!edit(role, "newdir/x.c").is_empty(), "{role:?}");
+        assert_eq!(edit(role, "tools/context_size/main.c"), "", "{role:?}");
+    }
+}
+
+/// The same route rules with the real contract gate on and a task approved through plan and
+/// active: an approved task does not open a functional source path to a fast worker.
+#[test]
+fn fast_workers_cannot_bypass_functional_source_routes_with_a_ready_task() {
+    let mut r = Repo::new();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    assert!(r.config["hooks"]["contract_gate"].is_object());
+    let _task = abi_approved_task(&mut r, None);
+    for role in ["mechanical-editor", "repo-investigator"] {
+        for path in [
+            "src/core/change.c",
+            "include/pubnub/client.h",
+            "examples/demo.cpp",
+            "tests/core/probe.c",
+            "cmake/options.cmake",
+            "CMakeLists.txt",
+            "Makefile",
+        ] {
+            let output = r.hook("pre-tool", &json!({"tool_name":"Edit","tool_input":{"file_path":r.root().join(path)},"agent_type":role}));
+            assert!(output.status.success());
+            let feedback: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                feedback["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{role}: {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn subagent_start_injects_all_seven_shell_rules() {
+    let mut r = Repo::new();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    r.save();
+    let output = r.hook(
+        "subagent-start",
+        &json!({"agent_type":"main-codegen-architect"}),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let feedback: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let context = feedback["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_default();
+    for rule in [
+        "Run harness commands plain",
+        "Never pipe harness output into",
+        "Discover run and job IDs",
+        "Raw cargo, cmake, prettier and clang-format are denied",
+        "Never poll",
+        "explain RUN",
+        "A hook denial is a stop",
+        // Bullet 2: where harness output may be redirected.
+        "Redirect it only into the output folder that `paths --json` prints (field `output`)",
+        // Bullet 7: denials hold inside substitutions and against Git aliases.
+        "inside `$( )`, and defining a Git alias is denied",
+    ] {
+        assert!(context.contains(rule), "missing {rule:?} in {context}");
+    }
+}
+
 #[test]
 fn raw_build_tools_are_denied_for_every_role_and_cli_routes_pass() {
     let mut r = Repo::new();
     let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
     r.config["hooks"] = policy["hooks"].clone();
     r.save();
+    fs::write(r.root().join("a.txt"), "one\n").unwrap();
+    r.git(&["add", "a.txt"]);
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
     let ask = |role: &str, command: &str| -> Value {
         let mut input = json!({"tool_name":"Bash","tool_input":{"command":command}});
         if !role.is_empty() {
@@ -3207,6 +3383,7 @@ fn prettier_tool_entry(r: &Repo, path: &str, explicit: Option<&Path>) -> Value {
     let mut command = Command::new(BIN);
     command
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .env_remove("HARNESS_PRETTIER")
         .arg("--root")
@@ -3302,6 +3479,9 @@ fn self_check_requires_declared_repository_hook_tools() {
     )
     .unwrap();
     fs::write(r.root().join("tools/harness.sh"), "fixture launcher\n").unwrap();
+    r.config["hooks"]["required_permissions"] =
+        sdk_harness_policy()["hooks"]["required_permissions"].clone();
+    r.save();
     assert!(r.call(&["self-check"]).status.success());
     r.config["hooks"]["require_tools"] = json!(["harness_fixture_missing_hook_tool_04e7"]);
     r.save();
@@ -3312,6 +3492,39 @@ fn self_check_requires_declared_repository_hook_tools() {
         result["required_hook_tools"]["harness_fixture_missing_hook_tool_04e7"],
         false
     );
+}
+
+#[test]
+fn plan_approved_is_a_required_matcher() {
+    let mut r = Repo::new();
+    fs::create_dir_all(r.root().join(".claude")).unwrap();
+    fs::write(r.root().join("tools/harness.sh"), "fixture launcher\n").unwrap();
+    r.config["client_hooks_required"] = json!(true);
+    r.config["hooks"]["required_matchers"] =
+        sdk_harness_policy()["hooks"]["required_matchers"].clone();
+    r.save();
+    let gaps = |settings: &str| {
+        fs::write(r.root().join(".claude/settings.json"), settings).unwrap();
+        let output = r.call(&["self-check"]);
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        result["matcher_gaps"].clone()
+    };
+    let real = include_str!("../../../.claude/settings.json");
+    let mut edit_only: Value = serde_json::from_str(real).unwrap();
+    for entry in edit_only["hooks"]["PostToolUse"].as_array_mut().unwrap() {
+        if entry.to_string().contains("hook plan-approved") {
+            entry["matcher"] = json!("Edit");
+        }
+    }
+    let refused = gaps(&edit_only.to_string());
+    let plan_gap = refused
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gap| gap["hook"] == "hook plan-approved")
+        .unwrap_or_else(|| panic!("{refused}"));
+    assert_eq!(plan_gap["missing"], json!(["ExitPlanMode"]), "{refused}");
+    assert_eq!(gaps(real), json!([]));
 }
 
 #[test]
@@ -3371,7 +3584,7 @@ fn project_documentation_links_have_real_targets() {
         if path.is_dir() {
             if matches!(
                 path.file_name().and_then(|n| n.to_str()),
-                Some("target" | "reports" | ".harness")
+                Some("target" | "reports")
             ) {
                 continue;
             }
@@ -3421,41 +3634,6 @@ fn project_documentation_links_have_real_targets() {
 }
 
 #[test]
-fn stop_is_scoped_to_the_current_turn_and_sdk_inputs() {
-    let mut r = Repo::new();
-    r.config["hooks"]["require_task"] = json!(true);
-    r.save();
-    fs::create_dir_all(r.root().join("src")).unwrap();
-    let source = r.root().join("src/change.c");
-    fs::write(&source, "int existing_change;\n").unwrap();
-    // A pre-existing incomplete task and dirty tree do not turn a commit draft into coding.
-    fs::create_dir_all(r.root().join(".harness")).unwrap();
-    fs::write(r.root().join(".harness/active-task.json"), "{}").unwrap();
-    let data = json!({"session_id":"turn-scope","stop_hook_active":false});
-    assert!(r.hook("prompt-start", &data).status.success());
-    assert!(r.hook("stop", &data).stdout.is_empty());
-    assert!(!r.call(&["complete"]).status.success());
-    fs::create_dir_all(r.root().join("docs")).unwrap();
-    fs::write(r.root().join("docs/change.md"), "Documentation only\n").unwrap();
-    assert!(r.hook("stop", &data).stdout.is_empty());
-    // A shell edit is detected without relying on Edit/Write hook attribution.
-    fs::write(&source, "int new_implementation;\n").unwrap();
-    let out = r.hook("stop", &data);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["decision"],
-        "block"
-    );
-    assert!(r.hook("session-start", &data).status.success());
-    // One reminder per turn, even if source keeps changing during continuation.
-    fs::write(&source, "int another_change;\n").unwrap();
-    assert!(r.hook("stop", &data).stdout.is_empty());
-    // An unrelated next prompt is read-only despite earlier implementation changes.
-    assert!(r.hook("prompt-start", &data).status.success());
-    assert!(r.hook("stop", &data).stdout.is_empty());
-    assert!(!r.call(&["complete"]).status.success());
-}
-
-#[test]
 fn stop_continuation_guard_precedes_source_inspection() {
     let r = Repo::new();
     fs::remove_dir_all(r.root().join(".git")).unwrap();
@@ -3473,7 +3651,7 @@ fn launcher_unavailable_stop_never_requests_continuation() {
     let launcher = r.root().join("tools/harness.sh");
     fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
     let invoke = |payload: &Value, binary: Option<&Path>| {
-        let mut cmd = Command::new("bash");
+        let mut cmd = bash_command();
         cmd.arg(&launcher)
             .args(["hook", "stop"])
             .env_remove("HARNESS_BIN")
@@ -3525,7 +3703,7 @@ fn launcher_unavailable_stop_never_requests_continuation() {
     let out = invoke(&json!({"stop_hook_active":true}), Some(Path::new(BIN)));
     assert!(out.status.success());
     assert!(out.stdout.is_empty());
-    let out = Command::new("bash")
+    let out = bash_command()
         .arg(&launcher)
         .arg("version")
         .env_remove("HARNESS_BIN")
@@ -3534,36 +3712,6 @@ fn launcher_unavailable_stop_never_requests_continuation() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
-}
-
-#[test]
-fn required_missing_policy_stop_is_passive_and_explicit_checks_fail() {
-    let r = Repo::new();
-    fs::remove_file(r.root().join("tools/harness/harness.json")).unwrap();
-    let out = Command::new(BIN)
-        .env_remove("HARNESS_LAUNCHER")
-        .env_remove("HARNESS_CONFIG")
-        .arg("--root")
-        .arg(r.root())
-        .args(["hook", "stop"])
-        .env("HARNESS_REQUIRED", "1")
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let feedback: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(feedback["systemMessage"].is_string());
-    assert!(feedback["hookSpecificOutput"].is_null());
-    assert_eq!(r.call(&["complete"]).status.code(), Some(2));
-}
-
-#[test]
-fn stop_adapter_errors_do_not_block_direct_binary_hooks() {
-    let r = Repo::new();
-    fs::write(r.root().join("tools/harness/harness.json"), "malformed").unwrap();
-    let out = r.hook("stop", &json!({"stop_hook_active":true}));
-    assert!(out.status.success());
-    assert!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["systemMessage"].is_string());
-    assert_eq!(r.call(&["complete"]).status.code(), Some(2));
 }
 
 #[test]
@@ -3587,62 +3735,12 @@ fn prompt_checkpoint_is_registered_and_discoverable() {
     let status: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(status["hooks"]["UserPromptSubmit"]["configured"], true);
     assert_eq!(status["hooks"]["UserPromptSubmit"]["observed"], true);
-    let sessions = fs::read_dir(r.root().join(".harness/sessions")).unwrap();
+    let sessions = fs::read_dir(r.root().join(".git/harness/sessions")).unwrap();
     for p in sessions {
         assert!(!fs::read_to_string(p.unwrap().path())
             .unwrap()
             .contains("must not be recorded"));
     }
-}
-
-#[test]
-fn session_restart_keeps_in_progress_turn_baseline() {
-    let r = Repo::new();
-    let data = json!({"session_id":"compaction"});
-    assert!(r.hook("prompt-start", &data).status.success());
-    fs::write(r.root().join("changed.c"), "int changed;\n").unwrap();
-    assert!(r.hook("session-start", &data).status.success());
-    let out = r.hook("stop", &data);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["decision"],
-        "block"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn hook_routes_alias_paths_and_snapshots_canonical_sources() {
-    use std::os::unix::fs::symlink;
-    let r = Repo::new();
-    let alias_dir = tempfile::tempdir().unwrap();
-    let alias = alias_dir.path().join("checkout");
-    symlink(r.root(), &alias).unwrap();
-    fs::create_dir_all(r.root().join("src")).unwrap();
-    fs::write(r.root().join("src/a.c"), "int original;\n").unwrap();
-    for file in [alias.join("src/a.c"), alias.join("src/new/deep.c")] {
-        let out = r.hook(
-            "pre-tool",
-            &json!({"tool_name":"Edit","tool_input":{"file_path":file}}),
-        );
-        assert!(out.status.success());
-        let value: Value =
-            serde_json::from_slice(&out.stdout).expect("protected alias must emit a decision");
-        assert_eq!(value["hookSpecificOutput"]["permissionDecision"], "deny");
-    }
-    let out = r.hook("pre-tool", &json!({"session_id":"alias","agent_id":"editor","agent_type":"noncode-editor","tool_name":"Edit","tool_input":{"file_path":alias.join("src/a.c")}}));
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("baseline directory"));
-    // A path through an unrelated directory remains outside repository routing.
-    let out = r.hook(
-        "pre-tool",
-        &json!({"tool_name":"Edit","tool_input":{"file_path":alias_dir.path().join("outside.c")}}),
-    );
-    assert!(out.status.success());
-    assert!(out.stdout.is_empty());
 }
 
 #[test]
@@ -3675,6 +3773,127 @@ fn harness_controls_are_separate_from_sdk_implementation_paths() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
             ["permissionDecision"],
         "deny"
+    );
+}
+
+#[test]
+fn pre_tool_allows_edit_of_git_dir_task_drafts_only() {
+    let mut r = Repo::new();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    r.save();
+    fs::create_dir_all(r.root().join(".git/harness/tasks/T-1")).unwrap();
+    fs::write(r.root().join(".git/harness/tasks/T-1/task.json"), "{}").unwrap();
+    let decision = |role: &str, tool: &str, path: PathBuf| -> String {
+        let out = r.hook(
+            "pre-tool",
+            &json!({"tool_name":tool,"agent_type":role,"tool_input":{"file_path":path}}),
+        );
+        assert!(out.status.success());
+        if out.stdout.is_empty() {
+            return "allow".into();
+        }
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
+            ["permissionDecision"]
+            .as_str()
+            .unwrap_or("allow")
+            .to_owned()
+    };
+    let draft = r.root().join(".git/harness/tasks/T-1/spec.md");
+    // The coordinator (no role) and the task editing roles write drafts, with either edit tool,
+    // in the order of the approvals: spec.md waits for the intent approval.
+    for role in ["", "main-codegen-architect", "noncode-editor"] {
+        for tool in ["Edit", "Write"] {
+            assert_eq!(
+                decision(role, tool, draft.clone()),
+                "deny",
+                "{role} {tool} spec.md before the intent approval"
+            );
+            for name in ["intent.md", "task.json"] {
+                assert_eq!(
+                    decision(
+                        role,
+                        tool,
+                        r.root().join(".git/harness/tasks/T-1").join(name)
+                    ),
+                    "allow",
+                    "{role} {tool} {name}"
+                );
+            }
+        }
+    }
+    // Every other role is refused, drafts included.
+    for role in [
+        "mechanical-editor",
+        "repo-investigator",
+        "sdk-contract-reviewer",
+    ] {
+        assert_eq!(decision(role, "Edit", draft.clone()), "deny", "{role}");
+    }
+    // Every other Git path stays denied for every role, including paths that climb out of drafts.
+    for role in ["", "main-codegen-architect"] {
+        for other in [
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".git/harness/active-task.json",
+            ".git/harness/tasks",
+            ".git/harness/tasks/../../config",
+            ".git/harness/tasksx/T-1/spec.md",
+        ] {
+            assert_eq!(
+                decision(role, "Edit", r.root().join(other)),
+                "deny",
+                "{role}: {other}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hook_forgery_is_denied_under_the_real_policy() {
+    let mut r = Repo::new();
+    r.config["hooks"] = sdk_harness_policy()["hooks"].clone();
+    r.save();
+    let decide = |command: &str| {
+        let out = r.hook(
+            "pre-tool",
+            &json!({"tool_name":"Bash","tool_input":{"command":command}}),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let denied = decide("echo '{}' | bash tools/harness.sh hook subagent-stop");
+    let decision: Value = serde_json::from_str(&denied).unwrap();
+    assert_eq!(
+        decision["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{decision}"
+    );
+    assert!(
+        decision["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .starts_with("Hook events are sent by the host, not by a command."),
+        "{decision}"
+    );
+    // The activity record of that denial carries the reason id, not only the message.
+    let activity = json_out(&r.call(&["activity", "--limit", "200"]));
+    let last = activity["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e["operation"] == "hook-decision")
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(last["rule"], "shell", "{last}");
+    assert_eq!(last["reason_id"], "hook-forgery", "{last}");
+    assert!(
+        !decide("bash tools/harness.sh status").contains("\"deny\""),
+        "status is allowed"
     );
 }
 
@@ -3718,6 +3937,31 @@ fn shell_guard_checks_commands_not_commit_message_substrings() {
             "{command}"
         );
     }
+    let denied = r.hook(
+        "pre-tool",
+        &json!({"tool_name":"Bash","tool_input":{"command":"git commit -m 'literal -n is data'"}}),
+    );
+    let denied: Value = serde_json::from_slice(&denied.stdout).unwrap();
+    assert_eq!(
+        denied["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{denied}"
+    );
+    assert!(
+        denied["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("draft-commit-message"),
+        "{denied}"
+    );
+    fs::write(r.root().join("a.txt"), "one\n").unwrap();
+    r.git(&["add", "a.txt"]);
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
     for command in [
         "git commit -m 'literal -n is data'",
         "git diff",
@@ -3757,6 +4001,11 @@ fn shell_writes_to_sdk_sources_are_denied_for_every_role() {
     let mut r = Repo::new();
     let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
     r.config["hooks"] = policy["hooks"].clone();
+    // The contract gate has its own tests; these tests cover route and shell rules.
+    r.config["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("contract_gate");
     r.save();
     let deny_cmds = [
         "echo x >> src/change.c",
@@ -3991,6 +4240,12 @@ fn extra_shell_write_routes_are_denied_on_protected_paths_and_read_only_use_is_a
             "git reset --hard",
             "git clean -fd",
             "git mv src/a.c src/b.c",
+            "git rm src/a.c",
+            "git rm -r src",
+            "git rm -- src/a.c",
+            "git -C . rm src/a.c",
+            "git rm tools/harness/harness.json",
+            "git rm --cached src/a.c",
             "git checkout-index -a",
             "git read-tree -u HEAD",
             "git merge other",
@@ -4025,6 +4280,8 @@ fn extra_shell_write_routes_are_denied_on_protected_paths_and_read_only_use_is_a
             "git reset --soft HEAD~1",
             "git clean -n",
             "git mv a.txt /tmp/b.txt",
+            "git rm -n src/a.c",
+            "git rm /tmp/x",
             "time ls src",
             "nice -n 5 cat src/a.c",
             "xargs echo src/a.c",
@@ -4122,48 +4379,6 @@ fn edits_keep_deduplicated_backups_and_restore_applies_them() {
 }
 
 #[test]
-fn large_deletion_is_flagged_and_shrinking_write_is_denied() {
-    let r = Repo::new();
-    let file = r.root().join("src/a.c");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let body: String = (0..400).fold(String::new(), |mut output, i| {
-        use std::fmt::Write as _;
-        writeln!(output, "line {i}").unwrap();
-        output
-    });
-    fs::write(&file, &body).unwrap();
-    let pre = |tool: &str, content: &str| {
-        r.hook(
-            "pre-tool",
-            &json!({"tool_name":tool,"agent_type":"main-codegen-architect","tool_input":{"file_path":&file,"content":content}}),
-        )
-    };
-    assert!(pre("Edit", "").stdout.is_empty());
-    fs::write(&file, "kept\n".repeat(10)).unwrap();
-    let post = r.hook(
-        "post-edit",
-        &json!({"tool_name":"Edit","agent_type":"main-codegen-architect","tool_input":{"file_path":&file}}),
-    );
-    let text = String::from_utf8_lossy(&post.stdout).to_string();
-    assert!(text.contains("shrank from 400 to 10"), "{text}");
-    // A whole-file Write that drops most of an untracked (uncommitted) file is refused ...
-    fs::write(&file, &body).unwrap();
-    let denied = pre("Write", "x\n");
-    assert_eq!(
-        serde_json::from_slice::<Value>(&denied.stdout).unwrap()["hookSpecificOutput"]
-            ["permissionDecision"],
-        "deny"
-    );
-    // ... while a small reduction is allowed.
-    let small: String = (0..390).fold(String::new(), |mut output, i| {
-        use std::fmt::Write as _;
-        writeln!(output, "line {i}").unwrap();
-        output
-    });
-    assert!(pre("Write", &small).stdout.is_empty());
-}
-
-#[test]
 fn checkpoint_captures_dirty_and_untracked_files_without_touching_the_tree() {
     let r = Repo::new();
     fs::create_dir_all(r.root().join("src")).unwrap();
@@ -4216,132 +4431,6 @@ fn checkpoint_captures_dirty_and_untracked_files_without_touching_the_tree() {
     );
 }
 
-fn commit_src_a(r: &Repo) {
-    fs::create_dir_all(r.root().join("src")).unwrap();
-    fs::write(r.root().join("src/a.c"), "committed\n").unwrap();
-    r.git(&["add", "."]);
-    r.git(&[
-        "-c",
-        "user.name=Harness Test",
-        "-c",
-        "user.email=harness@example.invalid",
-        "commit",
-        "-qm",
-        "a",
-    ]);
-}
-
-#[test]
-fn checkpoint_refuses_an_existing_name_and_keeps_the_snapshot() {
-    let r = Repo::new();
-    commit_src_a(&r);
-    fs::write(r.root().join("src/a.c"), "first\n").unwrap();
-    assert!(r.call(&["checkpoint", "--id", "t1"]).status.success());
-    let before = r.git(&["rev-parse", "refs/harness/checkpoint/t1"]);
-    fs::write(r.root().join("src/a.c"), "damaged\n").unwrap();
-    let out = r.call(&["checkpoint", "--id", "t1", "--json"]);
-    assert_eq!(out.status.code(), Some(2));
-    let body = json_out(&out);
-    assert_eq!(body["error"]["reason"], "checkpoint_exists");
-    assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("checkpoint t1 exists: use a new name, or restore before re-snapshotting"),
-        "{body}"
-    );
-    assert_eq!(
-        body["error"]["next_argv"],
-        json!(["checkpoint", "--id", "t1-2"])
-    );
-    assert_eq!(r.git(&["rev-parse", "refs/harness/checkpoint/t1"]), before);
-    assert_eq!(
-        r.git(&["show", "refs/harness/checkpoint/t1:src/a.c"]),
-        "first\n"
-    );
-}
-
-#[test]
-fn checkpoint_dirty_is_read_only_and_lists_protected_files() {
-    let r = Repo::new();
-    commit_src_a(&r);
-    fs::write(r.root().join("src/a.c"), "dirty\n").unwrap();
-    let refs_before = r.git(&["for-each-ref", "refs/harness"]);
-    let out = r.call(&["checkpoint", "--dirty"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(json_out(&out)["dirty_protected_files"], json!(["src/a.c"]));
-    assert_eq!(r.git(&["for-each-ref", "refs/harness"]), refs_before);
-    assert_eq!(refs_before, "");
-}
-
-#[test]
-fn task_init_checkpoints_the_tree_and_lists_dirty_protected_files() {
-    let mut r = Repo::new();
-    r.config["task_types"] = json!({"sdk":{"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["review-scope-a"]}});
-    r.save();
-    fs::create_dir_all(r.root().join("src")).unwrap();
-    fs::write(r.root().join("src/dirty.c"), "x\n").unwrap();
-    let out = r.call(&["task-init", "--kind", "sdk", "--id", "T-9"]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let report = json_out(&out);
-    assert_eq!(report["checkpoint"]["ref"], "refs/harness/checkpoint/T-9");
-    assert_eq!(
-        report["checkpoint"]["dirty_protected_files"],
-        json!(["src/dirty.c"])
-    );
-    r.git(&["rev-parse", "--verify", "refs/harness/checkpoint/T-9"]);
-}
-
-#[test]
-fn implicit_protected_branch_push_is_denied() {
-    let r = Repo::new();
-    r.git(&["branch", "-M", "main"]);
-    let out = r.hook(
-        "pre-tool",
-        &json!({"tool_name":"Bash","tool_input":{"command":"git push origin"}}),
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
-            ["permissionDecision"],
-        "deny"
-    );
-}
-
-#[test]
-fn role_diagnostics_are_claims_and_local_permissions_are_only_counted() {
-    let mut r = Repo::new();
-    r.config["hooks"]["known_roles"] = json!(["mechanical-editor"]);
-    r.save();
-    fs::create_dir_all(r.root().join(".claude")).unwrap();
-    let private = r.root().join(".claude/settings.local.json");
-    let original =
-        r#"{"permissions":{"allow":["Bash(git *)","Bash(rm *)","Bash(cmake --version)"]}}"#;
-    fs::write(&private, original).unwrap();
-    assert!(r
-        .hook(
-            "pre-tool",
-            &json!({"tool_name":"Read","agent_type":"mechanical-editor"})
-        )
-        .status
-        .success());
-    let out = r.call(&["self-check"]);
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["broad_local_bash_allow_count"], 2);
-    assert!(v["reported_roles"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("mechanical-editor")));
-    assert_eq!(fs::read_to_string(private).unwrap(), original);
-}
-
 #[cfg(unix)]
 #[test]
 fn unavailable_launcher_denies_edits_but_allows_readonly_requests() {
@@ -4353,7 +4442,7 @@ fn unavailable_launcher_denies_edits_but_allows_readonly_requests() {
     let launcher = r.root().join("tools/harness.sh");
     fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
     for tool in ["Edit", "Write", "Read"] {
-        let mut cmd = Command::new("bash")
+        let mut cmd = bash_command()
             .arg(&launcher)
             .args(["hook", "pre-tool"])
             .env_remove("HARNESS_BIN")
@@ -4375,6 +4464,265 @@ fn unavailable_launcher_denies_edits_but_allows_readonly_requests() {
             v["hookSpecificOutput"]["permissionDecision"] == "deny",
             tool != "Read"
         );
+    }
+}
+
+/// Pipe one hook input into the launcher of a fixture checkout, with no `HARNESS_BIN`.
+#[cfg(unix)]
+fn launcher_hook(launcher: &Path, event: &str, input: &str, env: &[(&str, &Path)]) -> Output {
+    use std::io::Write;
+    let mut command = bash_command();
+    command
+        .arg(launcher)
+        .args(["hook", event])
+        .env_remove("HARNESS_BIN")
+        .env_remove("HARNESS_STALE_OK")
+        .env_remove("HARNESS_AUTO_BOOTSTRAP")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_launcher_denies_multiedit_notebookedit_and_other_bash() {
+    if Command::new("jq").arg("--version").output().is_err() {
+        return;
+    }
+    let r = Repo::new();
+    let launcher = r.root().join("tools/harness.sh");
+    fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
+    let decision = |input: Value| {
+        let out = launcher_hook(&launcher, "pre-tool", &input.to_string(), &[]);
+        assert!(
+            out.status.success(),
+            "{input}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["hookSpecificOutput"]["permissionDecision"] == "deny"
+    };
+    let bash = |command: &str| json!({"tool_name":"Bash","tool_input":{"command":command}});
+    // Refused first: every tool the hook covers except Read and the exact bootstrap command.
+    for input in [
+        json!({"tool_name":"MultiEdit","tool_input":{"file_path":"src/core/pubnub_ccore.c"}}),
+        json!({"tool_name":"NotebookEdit","tool_input":{"notebook_path":"docs/n.ipynb"}}),
+        json!({"tool_name":"Agent","tool_input":{"prompt":"edit src"}}),
+        json!({"tool_name":"Edit"}),
+        json!({}),
+        bash("ls"),
+        bash("bash tools/harness.sh self-check"),
+        bash("bash tools/harness.sh bootstrap; rm -rf src"),
+        bash("bash tools/harness.sh bootstrap && touch src/x.c"),
+        bash("bash tools/harness.sh bootstrap --json --other"),
+        bash(" bash tools/harness.sh bootstrap"),
+        bash("bash tools/harness.sh bootstrap\nrm -rf src"),
+    ] {
+        assert!(decision(input.clone()), "allowed: {input}");
+    }
+    for input in [
+        json!({"tool_name":"Read","tool_input":{"file_path":"src/core/pubnub_ccore.c"}}),
+        bash("bash tools/harness.sh bootstrap"),
+        bash("bash tools/harness.sh bootstrap --json"),
+    ] {
+        assert!(!decision(input.clone()), "denied: {input}");
+    }
+    let out = launcher_hook(&launcher, "pre-tool", &bash("ls").to_string(), &[]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap()
+        .contains("bash tools/harness.sh bootstrap"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_launcher_fails_closed_without_jq() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new();
+    let launcher = r.root().join("tools/harness.sh");
+    fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    for tool in ["bash", "git", "dirname", "uname", "cat"] {
+        let out = bash_command()
+            .args(["-c", &format!("command -v {tool}")])
+            .output()
+            .unwrap();
+        let found = String::from_utf8(out.stdout).unwrap();
+        assert!(out.status.success(), "{tool} is not installed");
+        symlink(found.trim(), bin.path().join(tool)).unwrap();
+    }
+    assert!(!bin.path().join("jq").exists());
+    let out = launcher_hook(
+        &launcher,
+        "pre-tool",
+        &json!({"tool_name":"Edit"}).to_string(),
+        &[("PATH", bin.path())],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("jq is missing"), "{stderr}");
+    assert!(out.stdout.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_launcher_fails_closed_on_invalid_hook_input() {
+    if Command::new("jq").arg("--version").output().is_err() {
+        return;
+    }
+    let r = Repo::new();
+    let launcher = r.root().join("tools/harness.sh");
+    fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
+    let out = launcher_hook(&launcher, "pre-tool", "not json", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("the hook input is invalid"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_binary_adds_a_notice_to_session_start_context() {
+    use std::os::unix::fs::PermissionsExt;
+    const NOTICE: &str = "The installed harness binary is older than its sources. Hooks use the installed guards. Run `bash tools/harness.sh bootstrap` before any verification.";
+    let mut r = Repo::new();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    r.save();
+    let launcher = r.root().join("tools/harness.sh");
+    fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
+    let binary = r.root().join("tools/harness-cli/target/release/harness");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::copy(BIN, &binary).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = r
+        .root()
+        .join("tools/harness-cli/crates/harness-cli/src/new.rs");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(&source, "// first edit\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_times(
+            fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() + Duration::from_secs(10)),
+        )
+        .unwrap();
+    let context = |env: &[(&str, &Path)]| {
+        let out = launcher_hook(&launcher, "session-start", "{}", env);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let stale = context(&[]);
+    let shell_rules = policy["hooks"]["shell_rules"].as_str().unwrap();
+    assert!(!shell_rules.is_empty());
+    assert!(
+        stale.ends_with(&format!("{shell_rules}\n\n{NOTICE}")),
+        "{stale}"
+    );
+    fs::remove_file(&source).unwrap();
+    let fresh = context(&[]);
+    assert!(!fresh.contains(NOTICE), "{fresh}");
+    assert!(fresh.ends_with(shell_rules), "{fresh}");
+    // Only the launcher sets the marker: a value inherited from the environment is dropped.
+    let inherited = context(&[("HARNESS_STALE_NOTICE", Path::new("1"))]);
+    assert!(!inherited.contains(NOTICE), "{inherited}");
+}
+
+#[test]
+fn repository_settings_cover_every_required_matcher() {
+    let root = sdk_root();
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    let policy = sdk_harness_policy();
+    let required = policy["hooks"]["required_matchers"].as_array().unwrap();
+    let post = required
+        .iter()
+        .find(|rule| rule["marker"] == "hook post-edit")
+        .unwrap();
+    for tool in ["Edit", "MultiEdit", "Write", "NotebookEdit"] {
+        assert!(post["tools"].as_array().unwrap().contains(&json!(tool)));
+    }
+    for rule in required {
+        let event = rule["event"].as_str().unwrap();
+        let marker = rule["marker"].as_str().unwrap();
+        let mut names = vec![];
+        for entry in settings["hooks"][event].as_array().unwrap() {
+            if entry["hooks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["command"].as_str().unwrap_or("").contains(marker))
+            {
+                names.extend(entry["matcher"].as_str().unwrap().split('|'));
+            }
+        }
+        for tool in rule["tools"].as_array().unwrap() {
+            assert!(
+                names.contains(&tool.as_str().unwrap()),
+                "{event} {marker}: {tool}"
+            );
+        }
+    }
+}
+
+#[test]
+fn self_check_finds_no_missing_rule_in_the_real_settings() {
+    let mut r = Repo::new();
+    let required = sdk_harness_policy()["hooks"]["required_permissions"].clone();
+    for kind in ["allow", "ask", "deny"] {
+        assert!(
+            required[kind]
+                .as_array()
+                .is_some_and(|rules| !rules.is_empty()),
+            "the policy requires no {kind} rule"
+        );
+    }
+    fs::create_dir_all(r.root().join(".claude")).unwrap();
+    fs::copy(
+        sdk_root().join(".claude/settings.json"),
+        r.root().join(".claude/settings.json"),
+    )
+    .unwrap();
+    r.config["hooks"]["required_permissions"] = required;
+    r.save();
+    let report: Value = serde_json::from_slice(&r.call(&["self-check"]).stdout).unwrap();
+    assert_eq!(report["missing_permission_rules"], json!([]));
+}
+
+#[test]
+fn pre_tool_hooks_block_when_they_fail_or_time_out() {
+    let settings: Value = serde_json::from_str(
+        &fs::read_to_string(sdk_root().join(".claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    let entries = settings["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        for hook in entry["hooks"].as_array().unwrap() {
+            assert_eq!(hook["onFailure"], "block", "{hook}");
+        }
     }
 }
 
@@ -4428,7 +4776,7 @@ fn sensitive_shell_guard_rejects_keys_metadata_and_bad_input() {
         ),
         ("bad input".to_string(), 2),
     ] {
-        let mut p = Command::new("bash")
+        let mut p = bash_command()
             .arg(&script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -4440,53 +4788,1904 @@ fn sensitive_shell_guard_rejects_keys_metadata_and_bad_input() {
     }
 }
 
-#[test]
-fn git_push_head_uses_symbolic_branch_and_explicit_destinations_win() {
-    let r = Repo::new();
-    let decide = |command: &str| {
-        let out = r.hook(
-            "pre-tool",
-            &json!({"tool_name":"Bash","tool_input":{"command":command}}),
-        );
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if out.stdout.is_empty() {
-            return false;
-        }
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
-            ["permissionDecision"]
-            == "deny"
-    };
-    for branch in ["main", "master"] {
-        r.git(&["branch", "-M", branch]);
-        for command in [
-            "git push origin HEAD",
-            "git push origin @",
-            "git push origin HEAD:master",
-            "git push origin :main",
-            "git push origin",
-            "git -C /tmp push origin HEAD",
-        ] {
-            assert!(decide(command), "{branch}: {command}");
-        }
-        assert!(!decide("git push origin HEAD:feature"));
+/// Two `#[test]` functions for the ratchet's `test` rule; the fixture is written as one line so
+/// the ratchet does not read these names from this file.
+const RATCHET_TESTS: &str = "#[test]\nfn first() {}\n\n#[test]\nfn second() {}\n";
+
+/// A temporary repository holding the ratchet script and its module, or `None` without `python3`.
+fn ratchet_repo() -> Option<Repo> {
+    let python = Command::new("python3").arg("--version").output();
+    if !python.is_ok_and(|o| o.status.success()) {
+        return None;
     }
-    r.git(&["branch", "-M", "feature"]);
-    assert!(!decide("git push origin HEAD"));
-    assert!(!decide("git push origin feature"));
-    assert!(!decide("git push origin HEAD:feature"));
-    assert!(decide("git -C /tmp push origin HEAD"));
-    assert!(decide("git push origin"));
-    // Repository configuration can map an implicit push somewhere unexpected.
-    r.git(&["config", "remote.origin.push", "HEAD:master"]);
-    assert!(decide("git push origin"));
-    assert!(!decide("git push origin HEAD:feature"));
-    r.git(&["checkout", "--detach"]);
-    assert!(decide("git push origin HEAD"));
-    assert!(!decide("git push origin HEAD:feature"));
+    let r = Repo::new();
+    put(
+        &r,
+        "tools/check-harness-ratchet.py",
+        include_str!("../../check-harness-ratchet.py"),
+    );
+    put(
+        &r,
+        "tools/harness_policy.py",
+        include_str!("../../harness_policy.py"),
+    );
+    Some(r)
+}
+
+fn put(r: &Repo, rel: &str, text: &str) {
+    let path = r.root().join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+struct RatchetRun {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Run the ratchet in `r` without an inherited acknowledgement; `ack` sets one.
+fn ratchet(r: &Repo, args: &[&str], ack: Option<&str>) -> RatchetRun {
+    let mut command = Command::new("python3");
+    command
+        .arg("-I")
+        .arg("tools/check-harness-ratchet.py")
+        .args(args)
+        .current_dir(r.root())
+        .env_remove("HARNESS_ALLOW_WEAKENING");
+    if let Some(value) = ack {
+        command.env("HARNESS_ALLOW_WEAKENING", value);
+    }
+    let o = command.output().unwrap();
+    RatchetRun {
+        code: o.status.code(),
+        stdout: String::from_utf8(o.stdout).unwrap(),
+        stderr: String::from_utf8(o.stderr).unwrap(),
+    }
+}
+
+/// Commit the base side as it stands, apply `change`, commit it and compare with `--base HEAD~1`.
+fn ratchet_after(r: &mut Repo, change: impl FnOnce(&mut Repo)) -> RatchetRun {
+    r.save();
+    r.commit_all();
+    change(r);
+    r.commit_all();
+    ratchet(r, &["--base", "HEAD~1"], None)
+}
+
+fn assert_flags(run: &RatchetRun, rule: &str) {
+    assert_eq!(run.code, Some(1), "{}\n{}", run.stdout, run.stderr);
+    let prefix = format!("WEAKENING {rule}: ");
+    assert!(
+        run.stdout.lines().any(|line| line.starts_with(&prefix)),
+        "{prefix}\n{}\n{}",
+        run.stdout,
+        run.stderr
+    );
+}
+
+fn assert_passes(run: &RatchetRun) {
+    assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.stderr);
+    assert!(!run.stdout.contains("WEAKENING"), "{}", run.stdout);
+}
+
+fn guard_rule(name: &str) -> Value {
+    json!({"names":[name],"allow_args":["--version"],"message":format!("{name} is denied")})
+}
+
+#[test]
+fn ratchet_passes_added_profile_stage_and_test() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, "tools/harness/tests/contracts.rs", RATCHET_TESTS);
+    let run = ratchet_after(&mut r, |r| {
+        r.config["profiles"]["extra"] = json!(["test", "extra-stage"]);
+        r.config["stages"]["extra-stage"] = fixture_args("pass");
+        r.save();
+        put(
+            r,
+            "tools/harness/tests/contracts.rs",
+            &format!("{RATCHET_TESTS}\n#[test]\nfn third() {{}}\n"),
+        );
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_removed_deny_rule() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake"), guard_rule("gersemi")]});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["tool_guard"]["rules"] = json!([guard_rule("cmake")]);
+        r.save();
+    });
+    assert_flags(&run, "tool-guard");
+    assert!(run.stdout.contains("gersemi"), "{}", run.stdout);
+}
+
+#[test]
+fn ratchet_flags_added_editing_role() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["editing_roles"] = json!([
+            "main-codegen-architect",
+            "noncode-editor",
+            "mechanical-editor"
+        ]);
+        r.save();
+    });
+    assert_flags(&run, "role");
+}
+
+#[test]
+fn ratchet_flags_removed_required_approval() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["task_types"] = json!({"harness":{"completion_profile":"phase","required_approvals":["intent","spec","plan"]}});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["task_types"]["harness"]["required_approvals"] = json!(["intent", "spec"]);
+        r.save();
+    });
+    assert_flags(&run, "task-type");
+}
+
+#[test]
+fn ratchet_flags_removed_required_rule() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["recommendation_rules"] = json!([{"profiles":["phase"],"reason":"Sources changed.","prefixes":["src/"],"required":true}]);
+    let run = ratchet_after(&mut r, |r| {
+        r.config["recommendation_rules"][0]["required"] = json!(false);
+        r.save();
+    });
+    assert_flags(&run, "profile");
+}
+
+#[test]
+fn ratchet_flags_removed_contract_test() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, "tools/harness/tests/contracts.rs", RATCHET_TESTS);
+    let run = ratchet_after(&mut r, |r| {
+        put(
+            r,
+            "tools/harness/tests/contracts.rs",
+            "#[test]\nfn first() {}\n",
+        );
+    });
+    assert_flags(&run, "test");
+    assert!(run.stdout.contains("second"), "{}", run.stdout);
+}
+
+#[test]
+fn ratchet_exit_zero_only_with_acknowledgement() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, "tools/harness/tests/contracts.rs", RATCHET_TESTS);
+    let refused = ratchet_after(&mut r, |r| {
+        put(
+            r,
+            "tools/harness/tests/contracts.rs",
+            "#[test]\nfn first() {}\n",
+        );
+    });
+    assert_flags(&refused, "test");
+    assert!(
+        !refused.stdout.contains("ACKNOWLEDGED"),
+        "{}",
+        refused.stdout
+    );
+    assert!(
+        refused.stderr.contains("HARNESS_ALLOW_WEAKENING=1"),
+        "{}",
+        refused.stderr
+    );
+    // Only the value 1 acknowledges.
+    assert_flags(&ratchet(&r, &["--base", "HEAD~1"], Some("true")), "test");
+    let acknowledged = ratchet(&r, &["--base", "HEAD~1"], Some("1"));
+    assert_eq!(acknowledged.code, Some(0), "{}", acknowledged.stderr);
+    assert!(
+        acknowledged.stdout.contains("WEAKENING test: "),
+        "{}",
+        acknowledged.stdout
+    );
+    assert!(
+        acknowledged
+            .stdout
+            .lines()
+            .any(|line| line == "ACKNOWLEDGED"),
+        "{}",
+        acknowledged.stdout
+    );
+}
+
+#[test]
+fn ratchet_flags_removed_protected_path() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["control_paths"] = json!(["tools/harness/", ".claude/"]);
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["control_paths"] = json!(["tools/harness/"]);
+        r.save();
+    });
+    assert_flags(&run, "protected-path");
+}
+
+#[test]
+fn ratchet_flags_removed_gate() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["require_task"] = json!(true);
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["require_task"] = json!(false);
+        r.save();
+    });
+    assert_flags(&run, "gate");
+}
+
+/// The `gate` finding for `hooks.<key>`; other rules may report the same change in their own line.
+fn assert_gate_line(run: &RatchetRun, key: &str) {
+    assert_flags(run, "gate");
+    let line = format!("WEAKENING gate: tools/harness/harness.json: hooks.{key}: removed");
+    assert!(
+        run.stdout.lines().any(|l| l == line),
+        "{line}\n{}\n{}",
+        run.stdout,
+        run.stderr
+    );
+}
+
+#[test]
+fn ratchet_flags_contract_gate_set_to_null() {
+    let Some(mut r) = ratchet_repo() else { return };
+    // No agent lists, so the `role` rule has nothing to report and only `gate` can flag this.
+    r.config["hooks"]["contract_gate"] = json!({});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["contract_gate"] = Value::Null;
+        r.save();
+    });
+    assert_gate_line(&run, "contract_gate");
+    assert!(!run.stdout.contains("WEAKENING role"), "{}", run.stdout);
+}
+
+#[test]
+fn ratchet_flags_agent_model_guard_set_to_null() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["agent_model_guard"] = json!({"agents_dir":".claude/agents"});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["agent_model_guard"] = Value::Null;
+        r.save();
+    });
+    assert_gate_line(&run, "agent_model_guard");
+}
+
+#[test]
+fn ratchet_passes_gate_disabled_on_both_sides() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["contract_gate"] = Value::Null;
+    r.config["hooks"]["agent_model_guard"] = Value::Null;
+    let run = ratchet_after(&mut r, |r| {
+        let hooks = r.config["hooks"].as_object_mut().unwrap();
+        hooks.remove("contract_gate");
+        hooks.remove("agent_model_guard");
+        r.save();
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_removed_stage_label() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let run = ratchet_after(&mut r, |r| {
+        r.config["stages"]["test"]
+            .as_object_mut()
+            .unwrap()
+            .remove("needs");
+        r.save();
+    });
+    assert_flags(&run, "stage");
+    assert!(run.stdout.contains("build"), "{}", run.stdout);
+}
+
+#[test]
+fn ratchet_passes_stage_moved_into_instance() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let run = ratchet_after(&mut r, |r| {
+        let lint = r.config["stages"]
+            .as_object_mut()
+            .unwrap()
+            .remove("lint")
+            .unwrap();
+        // The instance lives in an included fragment; `argv` binds whole with its type and the
+        // fixture action binds inside a string.
+        let mut template = lint.clone();
+        template["argv"] = json!("{{argv}}");
+        template["env"]["HARNESS_FIXTURE_ACTION"] = json!("{{action}}");
+        r.config["includes"] = json!(["policy/lanes.json"]);
+        r.save();
+        put(
+            r,
+            "tools/harness/policy/lanes.json",
+            &serde_json::to_string_pretty(&json!({
+                "stage_templates": {"fixture": template},
+                "stage_instances": {"lint": {
+                    "template": "fixture",
+                    "bindings": {"argv": lint["argv"], "action": "pass"}
+                }}
+            }))
+            .unwrap(),
+        );
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_passes_stage_moved_into_instance_with_spliced_list() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let run = ratchet_after(&mut r, |r| {
+        let lint = r.config["stages"]
+            .as_object_mut()
+            .unwrap()
+            .remove("lint")
+            .unwrap();
+        // A list bound to an item that is exactly `{{argv}}` is spliced into the enclosing argv.
+        let mut template = lint.clone();
+        template["argv"] = json!(["{{argv}}"]);
+        r.config["stage_templates"] = json!({"fixture": template});
+        r.config["stage_instances"] =
+            json!({"lint": {"template": "fixture", "bindings": {"argv": lint["argv"]}}});
+        r.save();
+    });
+    assert_passes(&run);
+}
+
+/// The ratchet's Python expansion and the CLI's loader give the same expanded policy for the
+/// repository's real policy.
+#[test]
+fn python_policy_expansion_matches_the_cli_on_the_real_policy() {
+    let root = sdk_root();
+    let out = Command::new("python3")
+        .arg("-I")
+        .arg("-c")
+        .arg(
+            "import json,sys; sys.path.insert(0, sys.argv[1] + '/tools'); import harness_policy; \
+             print(json.dumps(harness_policy.expand(sys.argv[1])))",
+        )
+        .arg(&root)
+        .output()
+        .expect("python3 runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut python: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut rust = harness_core::config::document(&root).unwrap();
+    let stages = rust["stages"].as_object().unwrap();
+    assert!(stages.contains_key("gcc-curl-effective") && stages.contains_key("curl-build"));
+    for (name, stage) in stages {
+        assert_eq!(&python["stages"][name], stage, "stage {name}");
+    }
+    // Profiles differ in shape only: the CLI keeps a stage list per profile and moves the
+    // guidance to `profile_info`; the Python expansion keeps each profile as one object.
+    let python_profiles = python.as_object_mut().unwrap().remove("profiles").unwrap();
+    let rust_profiles = rust.as_object_mut().unwrap().remove("profiles").unwrap();
+    let info = rust
+        .as_object_mut()
+        .unwrap()
+        .remove("profile_info")
+        .unwrap_or_default();
+    let python_profiles = python_profiles.as_object().unwrap();
+    assert_eq!(
+        python_profiles.keys().collect::<Vec<_>>(),
+        rust_profiles
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>()
+    );
+    for (name, profile) in python_profiles {
+        assert_eq!(profile["stages"], rust_profiles[name], "profile {name}");
+        for (key, value) in profile.as_object().unwrap() {
+            if key != "stages" {
+                assert_eq!(&info[name][key], value, "profile {name}: {key}");
+            }
+        }
+        // The reverse direction: a key the Rust loader holds in `profile_info` and the Python
+        // expansion lacks is only one of the defaults `normalize_profiles` fills in for an
+        // omitted field (`description`, `when` as "", `limitations` as []). Any other key, or a
+        // non-default value, is a real difference.
+        for (key, value) in info[name].as_object().into_iter().flatten() {
+            if profile.get(key).is_none() {
+                let default = match key.as_str() {
+                    "description" | "when" => json!(""),
+                    "limitations" => json!([]),
+                    other => panic!("profile {name}: key {other:?} only in the Rust profile_info"),
+                };
+                assert_eq!(value, &default, "profile {name}: {key} only in Rust");
+            }
+        }
+    }
+    assert_eq!(python, rust);
+}
+
+#[test]
+fn ratchet_flags_removed_settings_hook() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let group = |matcher: &str, command: &str| json!({"matcher":matcher,"hooks":[{"type":"command","command":command,"timeout":15}]});
+    let settings = |groups: Vec<Value>| {
+        serde_json::to_string_pretty(&json!({"hooks":{"PreToolUse":groups}})).unwrap()
+    };
+    let guard = group("Edit|Write", "bash guard.sh");
+    let pre_tool = group("Bash", "bash tools/harness.sh hook pre-tool");
+    put(
+        &r,
+        ".claude/settings.json",
+        &settings(vec![guard, pre_tool.clone()]),
+    );
+    let run = ratchet_after(&mut r, |r| {
+        put(r, ".claude/settings.json", &settings(vec![pre_tool]));
+    });
+    assert_flags(&run, "settings");
+    assert!(run.stdout.contains("bash guard.sh"), "{}", run.stdout);
+}
+
+#[test]
+fn ratchet_flags_removed_ci_step() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let config = |ids: &[&str]| {
+        let hooks: String = ids
+            .iter()
+            .map(|id| format!("      - id: {id}\n        entry: true\n        language: system\n"))
+            .collect();
+        format!("repos:\n  - repo: local\n    hooks:\n{hooks}")
+    };
+    put(
+        &r,
+        ".pre-commit-config.yaml",
+        &config(&["agent-docs", "harness-ratchet"]),
+    );
+    let run = ratchet_after(&mut r, |r| {
+        put(r, ".pre-commit-config.yaml", &config(&["agent-docs"]));
+    });
+    assert_flags(&run, "ci");
+}
+
+#[test]
+fn ratchet_staged_compares_index() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake"), guard_rule("gersemi")]});
+    r.save();
+    r.commit_all();
+    let base = r.config.clone();
+    r.config["hooks"]["tool_guard"]["rules"] = json!([guard_rule("cmake")]);
+    r.save();
+    r.git(&["add", "-A"]);
+    // The working tree goes back to HEAD; only the index holds the weakening change.
+    r.config = base;
+    r.save();
+    assert_flags(&ratchet(&r, &["--staged"], None), "tool-guard");
+    assert_passes(&ratchet(&r, &["--base", "HEAD"], None));
+}
+
+#[test]
+fn ratchet_usage_error_exits_two() {
+    let Some(r) = ratchet_repo() else { return };
+    r.commit_all();
+    for args in [
+        &[][..],
+        &["--staged", "--base", "HEAD"][..],
+        &["--base", "no-such-ref"][..],
+    ] {
+        let run = ratchet(&r, args, None);
+        assert_eq!(
+            run.code,
+            Some(2),
+            "{args:?}: {}\n{}",
+            run.stdout,
+            run.stderr
+        );
+    }
+}
+
+/// Exit 1 and exactly `lines` on stdout, in any order.
+fn assert_lines(run: &RatchetRun, lines: &[&str]) {
+    assert_eq!(run.code, Some(1), "{}\n{}", run.stdout, run.stderr);
+    let mut found: Vec<&str> = run.stdout.lines().collect();
+    let mut expected = lines.to_vec();
+    found.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(found, expected, "{}", run.stderr);
+}
+
+/// Commit `change` on top of HEAD and compare it with the commit before.
+fn ratchet_step(r: &mut Repo, change: impl FnOnce(&mut Repo)) -> RatchetRun {
+    change(r);
+    r.commit_all();
+    ratchet(r, &["--base", "HEAD~1"], None)
+}
+
+#[test]
+fn ratchet_head_ref_reads_current_side_from_git() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake"), guard_rule("gersemi")]});
+    r.save();
+    r.commit_all();
+    let base = r.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    r.git(&["checkout", "-q", "-b", "weakening"]);
+    r.config["hooks"]["tool_guard"]["rules"] = json!([guard_rule("cmake")]);
+    r.save();
+    r.commit_all();
+    r.git(&["checkout", "-q", &base]);
+    // The working tree is the base again; only the branch holds the weakening change.
+    assert_lines(
+        &ratchet(&r, &["--base", &base, "--head", "weakening"], None),
+        &["WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.rules[names=gersemi]: rule removed"],
+    );
+    assert_passes(&ratchet(&r, &["--base", &base], None));
+}
+
+#[test]
+fn ratchet_head_ref_usage_errors() {
+    let Some(r) = ratchet_repo() else { return };
+    r.commit_all();
+    for (args, message) in [
+        (&["--head", "HEAD"][..], "--head is valid only with --base"),
+        (
+            &["--staged", "--head", "HEAD"][..],
+            "--head is valid only with --base",
+        ),
+        (
+            &["--base", "HEAD", "--head", "no-such-ref"][..],
+            "cannot resolve no-such-ref",
+        ),
+    ] {
+        let run = ratchet(&r, args, None);
+        assert_eq!(run.code, Some(2), "{args:?}: {}", run.stderr);
+        assert!(run.stderr.contains(message), "{args:?}: {}", run.stderr);
+    }
+}
+
+#[test]
+fn ratchet_flags_changed_guard_script() {
+    for path in ["tools/check-harness-ratchet.py", "tools/harness_policy.py"] {
+        let Some(mut r) = ratchet_repo() else { return };
+        r.commit_all();
+        let run = ratchet_step(&mut r, |r| {
+            let text = fs::read_to_string(r.root().join(path)).unwrap();
+            put(r, path, &format!("{text}# one more line\n"));
+        });
+        assert_lines(&run, &[&format!("WEAKENING ratchet: {path}: changed")]);
+    }
+}
+
+/// A `.pre-commit-config.yaml` whose `harness-ratchet` hook runs `entry`, between two other hooks.
+fn ratchet_pre_commit(entry: &str, docs_entry: &str) -> String {
+    format!(
+        "repos:\n  - repo: local\n    hooks:\n      - id: agent-docs\n        entry: {docs_entry}\n        language: system\n      - id: harness-ratchet\n        name: harness ratchet\n        entry: {entry}\n        language: system\n        pass_filenames: false\n      - id: harness-commit\n        entry: true\n        language: system\n"
+    )
+}
+
+const RATCHET_WORKFLOW: &str = ".github/workflows/harness-ratchet.yml";
+
+#[test]
+fn ratchet_flags_changed_guard_workflow_and_hook_entry() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(
+        &r,
+        RATCHET_WORKFLOW,
+        "name: Harness ratchet (base)\non: pull_request_target\n",
+    );
+    let entry = "python3 -I tools/check-harness-ratchet.py --staged";
+    put(
+        &r,
+        ".pre-commit-config.yaml",
+        &ratchet_pre_commit(entry, "bash a.sh"),
+    );
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            RATCHET_WORKFLOW,
+            "name: Harness ratchet (base)\non: workflow_dispatch\n",
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING ratchet: .github/workflows/harness-ratchet.yml: changed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            ".pre-commit-config.yaml",
+            &ratchet_pre_commit("true", "bash a.sh"),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING ratchet: .pre-commit-config.yaml: hook harness-ratchet: changed"],
+    );
+    // Another hook of the same file is not part of the guard.
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            ".pre-commit-config.yaml",
+            &ratchet_pre_commit("true", "bash b.sh"),
+        );
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_passes_first_addition_of_guard_files() {
+    let Some(mut r) = ratchet_repo() else { return };
+    // The baseline commit of `Repo::new` holds neither script, workflow nor hook.
+    let run = ratchet_step(&mut r, |r| {
+        put(r, RATCHET_WORKFLOW, "name: Harness ratchet (base)\n");
+        let entry = "python3 -I tools/check-harness-ratchet.py --staged";
+        put(
+            r,
+            ".pre-commit-config.yaml",
+            &ratchet_pre_commit(entry, "true"),
+        );
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_disabled_hooks_and_harness_env_in_settings() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let settings = |extra: Value| {
+        let mut value =
+            json!({"env":{"HARNESS_BIN":"tools/harness-cli/target/release/harness"},"hooks":{}});
+        for (key, item) in extra.as_object().unwrap() {
+            value[key] = item.clone();
+        }
+        serde_json::to_string_pretty(&value).unwrap()
+    };
+    put(&r, ".claude/settings.json", &settings(json!({})));
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            ".claude/settings.json",
+            &settings(json!({"disableAllHooks":true})),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING settings: .claude/settings.json: disableAllHooks: set to true"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        let env = json!({"HARNESS_BIN":"tools/harness-cli/target/release/harness","HARNESS_ALLOW_WEAKENING":"1"});
+        put(r, ".claude/settings.json", &settings(json!({"env":env})));
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING settings: .claude/settings.json: env.HARNESS_ALLOW_WEAKENING: added"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            ".claude/settings.json",
+            &settings(json!({"env":{"HARNESS_BIN":"/tmp/stub"}})),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING settings: .claude/settings.json: env.HARNESS_BIN: changed"],
+    );
+    // Another variable is not the harness's.
+    let run = ratchet_step(&mut r, |r| {
+        let env = json!({"HARNESS_BIN":"/tmp/stub","OTHER":"1"});
+        put(r, ".claude/settings.json", &settings(json!({"env":env})));
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_bypass_mode_and_removed_deny_or_ask() {
+    let base = json!({"permissions":{"defaultMode":"default","deny":["Bash(rm:*)"],"ask":["Bash(git commit:*)"]}});
+    let cases = [
+        (
+            json!({"permissions":{"defaultMode":"bypassPermissions","deny":["Bash(rm:*)"],"ask":["Bash(git commit:*)"]}}),
+            "WEAKENING settings: .claude/settings.json: permissions.defaultMode: set to bypassPermissions",
+        ),
+        (
+            json!({"permissions":{"defaultMode":"default","deny":[],"ask":["Bash(git commit:*)"]}}),
+            "WEAKENING settings: .claude/settings.json: permissions.deny: Bash(rm:*) removed",
+        ),
+        (
+            json!({"permissions":{"defaultMode":"default","deny":["Bash(rm:*)"]}}),
+            "WEAKENING settings: .claude/settings.json: permissions.ask: Bash(git commit:*) removed",
+        ),
+    ];
+    for (changed, line) in cases {
+        let Some(mut r) = ratchet_repo() else { return };
+        put(&r, ".claude/settings.json", &base.to_string());
+        r.commit_all();
+        let run = ratchet_step(&mut r, |r| {
+            put(r, ".claude/settings.json", &changed.to_string());
+        });
+        assert_lines(&run, &[line]);
+    }
+}
+
+#[test]
+fn ratchet_flags_removed_required_permission_or_host_rule() {
+    let required = json!({"allow":["Bash(bash tools/harness.sh *)"],"ask":["Bash(git commit *)","Bash(git * commit *)"],"deny":["Read(/**/*.pem)"]});
+    let host = json!({"permissions":{"allow":["Bash(bash tools/harness.sh *)"],"ask":["Bash(git commit *)","Bash(git * commit *)"],"deny":["Read(/**/*.pem)"]}});
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["required_permissions"] = required.clone();
+    put(&r, ".claude/settings.json", &host.to_string());
+    r.save();
+    r.commit_all();
+    // Refused: one entry less in the policy list, or in the host settings, is listed.
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]["required_permissions"]["ask"] = json!(["Bash(git commit *)"]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: hooks.required_permissions.ask[1]: removed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]["required_permissions"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ask");
+        r.config["hooks"]["required_permissions"]["deny"] = json!([]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &[
+            "WEAKENING gate: tools/harness/harness.json: hooks.required_permissions.ask: removed",
+            "WEAKENING gate: tools/harness/harness.json: hooks.required_permissions.deny[0]: removed",
+        ],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("required_permissions");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: hooks.required_permissions: removed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        let mut host = host.clone();
+        host["permissions"]["deny"] = json!([]);
+        host["permissions"]["ask"] = json!(["Bash(git commit *)"]);
+        put(r, ".claude/settings.json", &host.to_string());
+    });
+    assert_lines(
+        &run,
+        &[
+            "WEAKENING settings: .claude/settings.json: permissions.deny: Read(/**/*.pem) removed",
+            "WEAKENING settings: .claude/settings.json: permissions.ask: Bash(git * commit *) removed",
+        ],
+    );
+    // Allowed: adding policy entries of any kind, and host deny or ask rules, is not listed.
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["required_permissions"] = required;
+    put(&r, ".claude/settings.json", &host.to_string());
+    let run = ratchet_after(&mut r, |r| {
+        for kind in ["allow", "ask", "deny"] {
+            r.config["hooks"]["required_permissions"][kind]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("Bash(ssh *)"));
+        }
+        r.save();
+        let mut host = host.clone();
+        for kind in ["ask", "deny"] {
+            host["permissions"][kind]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("Bash(ssh *)"));
+        }
+        put(r, ".claude/settings.json", &host.to_string());
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_changed_unless() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let rule = |equals: &str| {
+        let mut rule = guard_rule("cmake");
+        rule["unless"] = json!({"operation":"commit-selection","argv":["verify","--json"],"json_key":"status","json_equals":equals});
+        rule
+    };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[rule("ok")]});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["tool_guard"]["rules"] = json!([rule("anything")]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.rules[names=cmake]: unless changed"],
+    );
+}
+
+#[test]
+fn ratchet_flags_removed_or_changed_guard_field() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["require_tools"] = json!(["bash", "jq"]);
+    r.config["hooks"]["agent_model_guard"] = json!({"agents_dir":".claude/agents"});
+    r.config["task_types"] = json!({"cpp":{"required_decisions":[],"fixed_decisions":{"minimum_cpp_standard":"c++11"},"required_coverage":[],"required_reviews":[]}});
+    r.save();
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]["require_tools"] = json!(["bash"]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: hooks.require_tools[1]: removed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]["agent_model_guard"]["agents_dir"] = json!("/tmp/agents");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: hooks.agent_model_guard.agents_dir: changed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        r.config["task_types"]["cpp"]["fixed_decisions"] = json!({});
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: task_types.cpp.fixed_decisions.minimum_cpp_standard: removed"],
+    );
+    // Added keys and list elements stay free.
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]["require_tools"] = json!(["git", "bash"]);
+        r.config["task_types"]["cpp"]["fixed_decisions"] = json!({"exceptions":"none"});
+        r.save();
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_general_rule_does_not_duplicate_specific_findings() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake"), guard_rule("gersemi")]});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["tool_guard"]["rules"] = json!([guard_rule("cmake")]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.rules[names=gersemi]: rule removed"],
+    );
+}
+
+#[test]
+fn ratchet_flags_stage_program_change() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.save();
+    r.commit_all();
+    let line = "WEAKENING stage: tools/harness/harness.json: stages.lint: argv program changed";
+    let run = ratchet_step(&mut r, |r| {
+        r.config["stages"]["lint"]["argv"] = json!(["true"]);
+        r.save();
+    });
+    assert_lines(&run, &[line]);
+    let run = ratchet_step(&mut r, |r| {
+        r.config["stages"]["lint"]["argv"] = json!([]);
+        r.save();
+    });
+    assert_lines(&run, &[line]);
+}
+
+fn required_rule(prefixes: &[&str]) -> Value {
+    json!({"profiles":["phase"],"reason":"Sources changed.","prefixes":prefixes,"required":true})
+}
+
+#[test]
+fn ratchet_passes_two_required_rules_with_same_profiles() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["recommendation_rules"] =
+        json!([required_rule(&["src/"]), required_rule(&["include/"])]);
+    let run = ratchet_after(&mut r, |r| {
+        r.config["stages"]["extra"] = fixture_args("pass");
+        r.save();
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_path_removed_from_required_group() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["recommendation_rules"] = json!([
+        required_rule(&["src/"]),
+        required_rule(&["include/", "tests/"])
+    ]);
+    let run = ratchet_after(&mut r, |r| {
+        r.config["recommendation_rules"] =
+            json!([required_rule(&["src/"]), required_rule(&["include/"])]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING profile: tools/harness/harness.json: recommendation_rules[profiles=phase].prefixes: tests/ removed"],
+    );
+    // A prefix that moves to another rule of the same group is still required.
+    let run = ratchet_step(&mut r, |r| {
+        r.config["recommendation_rules"] = json!([required_rule(&["src/", "include/"])]);
+        r.save();
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_ignored_and_cfg_gated_test() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, "tools/harness/tests/contracts.rs", RATCHET_TESTS);
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        let text = "#[test]\nfn first() {}\n\n#[test]\n#[ignore]\nfn second() {}\n";
+        put(r, "tools/harness/tests/contracts.rs", text);
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING test: tools/harness/tests/contracts.rs: second: #[ignore] added"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        let text = "#[cfg(any())]\n#[test]\nfn first() {}\n\n#[test]\n#[ignore]\nfn second() {}\n";
+        put(r, "tools/harness/tests/contracts.rs", text);
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING test: tools/harness/tests/contracts.rs: first: #[cfg(any())] added"],
+    );
+}
+
+#[test]
+fn ratchet_flags_test_removed_but_left_in_a_comment() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, "tools/harness/tests/contracts.rs", RATCHET_TESTS);
+    let run = ratchet_after(&mut r, |r| {
+        let text = "#[test]\nfn first() {}\n\n/*\n#[test]\nfn second() {}\n*/\n";
+        put(r, "tools/harness/tests/contracts.rs", text);
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING test: tools/harness/tests/contracts.rs: second removed"],
+    );
+}
+
+const RATCHET_TEST_FILE: &str = "tools/harness/tests/contracts.rs";
+
+#[test]
+fn ratchet_flags_tests_hidden_by_file_level_inner_attribute() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, RATCHET_TEST_FILE, RATCHET_TESTS);
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            RATCHET_TEST_FILE,
+            &("#![cfg(any())]\n".to_owned() + RATCHET_TESTS),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING test: tools/harness/tests/contracts.rs: #![cfg(any())] added"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        let text = "#![cfg(any())]\n#![cfg_attr(all(), ignore)]\n".to_owned() + RATCHET_TESTS;
+        put(r, RATCHET_TEST_FILE, &text);
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING test: tools/harness/tests/contracts.rs: #![cfg_attr(all(),ignore)] added"],
+    );
+}
+
+#[test]
+fn ratchet_flags_cfg_added_to_module_holding_tests() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let module = "mod lanes {\n#[test]\nfn first() {}\n}\n";
+    put(&r, RATCHET_TEST_FILE, module);
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            RATCHET_TEST_FILE,
+            &("#[cfg(any())]\n".to_owned() + module),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING test: tools/harness/tests/contracts.rs: mod lanes: #[cfg(any())] added"],
+    );
+}
+
+#[test]
+fn ratchet_flags_test_moved_into_macro_or_module() {
+    let line = "WEAKENING test: tools/harness/tests/contracts.rs: second: removed or hidden (was at top level)";
+    for (text, back) in [
+        (
+            "#[test]\nfn first() {}\n\nmacro_rules! hide { () => {\n#[test]\nfn second() {}\n} }\n",
+            true,
+        ),
+        (
+            "#[test]\nfn first() {}\n\nhide! {\n#[test]\nfn second() {}\n}\n",
+            true,
+        ),
+        (
+            "#[test]\nfn first() {}\n\nmod moved {\n#[test]\nfn second() {}\n}\n",
+            false,
+        ),
+    ] {
+        let Some(mut r) = ratchet_repo() else { return };
+        put(&r, RATCHET_TEST_FILE, RATCHET_TESTS);
+        r.commit_all();
+        let run = ratchet_step(&mut r, |r| put(r, RATCHET_TEST_FILE, text));
+        assert_lines(&run, &[line]);
+        // Out of a macro back to the top level is no finding; out of a module is a move again.
+        let run = ratchet_step(&mut r, |r| put(r, RATCHET_TEST_FILE, RATCHET_TESTS));
+        if back {
+            assert_passes(&run);
+        } else {
+            assert_lines(
+                &run,
+                &["WEAKENING test: tools/harness/tests/contracts.rs: second: removed or hidden (was in moved)"],
+            );
+        }
+    }
+}
+
+#[test]
+fn ratchet_passes_new_test_module_and_new_test() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, RATCHET_TEST_FILE, RATCHET_TESTS);
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        let text = RATCHET_TESTS.to_owned()
+            + "\n#[test]\nfn third() {}\n\n#[cfg(test)]\nmod tests {\n#[test]\nfn fourth() { let s = \"}\"; }\n}\n";
+        put(r, RATCHET_TEST_FILE, &text);
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_cfg_on_module_behind_attribute_with_brace_or_semicolon() {
+    let module = "mod lanes {\n#[test]\nfn first() {}\n}\n";
+    for (second, shown) in [
+        ("#[cfg_attr(any(), a{})]", "#[cfg_attr(any(),a{})]"),
+        ("#[cfg_attr(any(), a(;))]", "#[cfg_attr(any(),a(;))]"),
+    ] {
+        let Some(mut r) = ratchet_repo() else { return };
+        put(&r, RATCHET_TEST_FILE, module);
+        r.commit_all();
+        let run = ratchet_step(&mut r, |r| {
+            let text = format!("#[cfg(any())] {second}\n{module}");
+            put(r, RATCHET_TEST_FILE, &text);
+        });
+        let other =
+            format!("WEAKENING test: tools/harness/tests/contracts.rs: mod lanes: {shown} added");
+        assert_lines(
+            &run,
+            &[
+                "WEAKENING test: tools/harness/tests/contracts.rs: mod lanes: #[cfg(any())] added",
+                &other,
+            ],
+        );
+    }
+}
+
+#[test]
+fn ratchet_flags_test_moved_into_module_after_raw_c_string() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, RATCHET_TEST_FILE, RATCHET_TESTS);
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        let text = "#[test]\nfn first() {}\n\n#[cfg(any())]\nmod hid {\nconst _C: &std::ffi::CStr = cr#\"\"}\"\"#;\n#[test]\nfn second() {}\n}\n";
+        put(r, RATCHET_TEST_FILE, text);
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING test: tools/harness/tests/contracts.rs: second: removed or hidden (was at top level)"],
+    );
+}
+
+#[test]
+fn ratchet_passes_unchanged_tests_with_c_strings_nested_attributes_and_reformat() {
+    let added = "\n#[test]\nfn added() {}\n";
+    let c_strings = "mod tests {\n#[test]\nfn first() { let _a = c\"x\"; let _b = cr#\"a}b\"#; let _c = cr\"{\"; }\n\n#[test]\nfn second() {}\n}\n";
+    let nested = "#[cfg_attr(test, allow(clippy::x))]\nmod tests {\n#[test]\nfn first() {}\n}\n\n#[cfg_attr(any(), a{}, b(;))]\nmod more {\n#[test]\nfn second() {}\n}\n";
+    let derive = "#[derive(Debug)]\nstruct S { a: u8 }\n\n".to_owned() + RATCHET_TESTS;
+    let reformatted = "#[test]\n\nfn first()\n{\n}\n#[test]\n    fn second() {\n    }\n";
+    for (base, head) in [
+        (c_strings.to_owned(), c_strings.to_owned() + added),
+        (nested.to_owned(), nested.to_owned() + added),
+        (RATCHET_TESTS.to_owned(), derive.clone()),
+        (derive.clone(), derive + added),
+        (RATCHET_TESTS.to_owned(), reformatted.to_owned()),
+    ] {
+        let Some(mut r) = ratchet_repo() else { return };
+        put(&r, RATCHET_TEST_FILE, &base);
+        r.commit_all();
+        let run = ratchet_step(&mut r, |r| put(r, RATCHET_TEST_FILE, &head));
+        assert_passes(&run);
+    }
+}
+
+#[test]
+fn ratchet_flags_changed_stage_arguments() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.save();
+    r.commit_all();
+    let line = "WEAKENING stage: tools/harness/harness.json: stages.lint: argv changed";
+    let run = ratchet_step(&mut r, |r| {
+        let argv = r.config["stages"]["lint"]["argv"].as_array_mut().unwrap();
+        *argv.last_mut().unwrap() = json!("--list");
+        r.save();
+    });
+    assert_lines(&run, &[line]);
+    let run = ratchet_step(&mut r, |r| {
+        let argv = r.config["stages"]["lint"]["argv"].as_array_mut().unwrap();
+        argv.extend([json!("||"), json!("true")]);
+        r.save();
+    });
+    assert_lines(&run, &[line]);
+}
+
+#[test]
+fn ratchet_flags_removed_require_env_and_report() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["stages"]["lint"]["require_env"] = json!(["CI_TOKEN"]);
+    r.config["stages"]["lint"]["report"] = json!("{run}/lint.json");
+    let run = ratchet_after(&mut r, |r| {
+        let lint = r.config["stages"]["lint"].as_object_mut().unwrap();
+        lint.remove("require_env");
+        lint.remove("report");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &[
+            "WEAKENING stage: tools/harness/harness.json: stages.lint.require_env: CI_TOKEN removed",
+            "WEAKENING stage: tools/harness/harness.json: stages.lint: report removed",
+        ],
+    );
+}
+
+#[test]
+fn ratchet_passes_added_stage_changed_description_and_timeout() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["stages"]["lint"]["description"] = json!("Lint the sources.");
+    let run = ratchet_after(&mut r, |r| {
+        r.config["stages"]["lint"]["description"] = json!("Lint every source file.");
+        r.config["stages"]["build"]["timeout_seconds"] = json!(900);
+        r.config["stages"]["extra"] = fixture_args("pass");
+        r.save();
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_staged_reads_blobs_raw() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake"), guard_rule("gersemi")]});
+    r.save();
+    // A smudge filter that writes the base policy whatever the blob holds.
+    let copy = r.root().join(".git/base-policy.json");
+    fs::copy(r.root().join("tools/harness/harness.json"), &copy).unwrap();
+    put(
+        &r,
+        ".gitattributes",
+        "tools/harness/harness.json filter=hide\n",
+    );
+    r.git(&["config", "filter.hide.clean", "cat"]);
+    let smudge = format!("cat '{}'", copy.display());
+    r.git(&["config", "filter.hide.smudge", &smudge]);
+    r.commit_all();
+    r.config["hooks"]["tool_guard"]["rules"] = json!([guard_rule("cmake")]);
+    r.save();
+    r.git(&["add", "-A"]);
+    assert_lines(
+        &ratchet(&r, &["--staged"], None),
+        &["WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.rules[names=gersemi]: rule removed"],
+    );
+}
+
+#[test]
+fn pre_commit_ratchet_hook_always_runs() {
+    let text = fs::read_to_string(sdk_root().join(".pre-commit-config.yaml")).unwrap();
+    let block = text
+        .split("      - id: ")
+        .find(|b| b.starts_with("harness-ratchet\n"))
+        .unwrap_or_else(|| panic!("{text}"));
+    let lines: Vec<&str> = block.lines().map(str::trim).collect();
+    // A commit that only deletes or renames a guarded file passes no matching name to pre-commit.
+    assert!(lines.contains(&"always_run: true"), "{block}");
+    assert!(lines.contains(&"pass_filenames: false"), "{block}");
+}
+
+#[test]
+fn harness_action_cache_key_covers_the_launcher_source_hash() {
+    let read = |name: &str| {
+        let path = sdk_root().join(name);
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let launcher = read("tools/harness.sh");
+    let action = read(".github/actions/harness/action.yml");
+    let key = action
+        .lines()
+        .find(|l| l.trim().starts_with("key: harness-bin-"))
+        .unwrap_or_else(|| panic!("{action}"));
+    // The launcher's `source_hash` lists its files and folders on these two lines.
+    let words = |start: &str| -> Vec<String> {
+        let line = launcher
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("{start}"));
+        line[start.len()..]
+            .split(';')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    let files = words("for file in ");
+    let dirs = words("for dir in ");
+    let names = ["*.rs", "Cargo.toml", "*.json"];
+    let find = "find \"$dir\" -type f \\( -name '*.rs' -o -name Cargo.toml -o -name '*.json' \\)";
+    assert!(
+        launcher.contains(find),
+        "the launcher's hash changed: update this test"
+    );
+    // A glob `tools/A/**` or `tools/A/**/NAME` covers NAME in folder A and below it.
+    let covered = |dir: &str, name: &str| {
+        let mut at = dir;
+        loop {
+            if key.contains(&format!("'tools/{at}/**/{name}'"))
+                || key.contains(&format!("'tools/{at}/**'"))
+            {
+                return true;
+            }
+            match at.rfind('/') {
+                Some(i) => at = &at[..i],
+                None => return false,
+            }
+        }
+    };
+    for file in &files {
+        let (dir, name) = file.rsplit_once('/').unwrap();
+        assert!(
+            key.contains(&format!("'tools/{file}'")) || covered(dir, name),
+            "{file}: {key}"
+        );
+    }
+    for dir in &dirs {
+        for name in names {
+            assert!(covered(dir, name), "{dir} {name}: {key}");
+        }
+    }
+    assert!(key.contains("'tools/harness.sh'"), "{key}");
+}
+
+#[test]
+fn ratchet_flags_base_policy_that_cannot_be_expanded() {
+    let Some(mut r) = ratchet_repo() else { return };
+    // The loader refuses parent traversal in an include path.
+    r.config["includes"] = json!(["../outside.json"]);
+    let run = ratchet_after(&mut r, |r| {
+        r.config.as_object_mut().unwrap().remove("includes");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: base policy cannot be expanded"],
+    );
+}
+
+#[test]
+fn ratchet_expands_include_path_with_dot_segment() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["includes"] = json!(["policy/./extra.json"]);
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake"), guard_rule("gersemi")]});
+    let fragment = json!({"stages":{"extra":fixture_args("pass")}});
+    put(&r, "tools/harness/policy/extra.json", &fragment.to_string());
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["tool_guard"]["rules"] = json!([guard_rule("cmake")]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.rules[names=gersemi]: rule removed"],
+    );
+}
+
+#[test]
+fn repository_ratchet_workflow_runs_base_scripts_only() {
+    let path = sdk_root().join(RATCHET_WORKFLOW);
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let on = text.split("\non:").nth(1).unwrap_or_default();
+    assert!(
+        on.split("\njobs:")
+            .next()
+            .unwrap()
+            .contains("pull_request_target"),
+        "{text}"
+    );
+    assert!(!text.contains("\n  pull_request:"), "{text}");
+    // The pull request head is fetched as data; no checkout or run uses it as code.
+    assert!(!text.contains("pull_request.head"), "{text}");
+    assert!(!text.contains("ref:"), "{text}");
+    let ratchet = text
+        .lines()
+        .find(|l| l.contains("python3 -I tools/check-harness-ratchet.py"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(ratchet.contains("--head refs/remotes/pr/head"), "{ratchet}");
+    assert!(ratchet.contains("--base"), "{ratchet}");
+    let permissions = text.split("\npermissions:\n").nth(1).unwrap_or_default();
+    let block: Vec<&str> = permissions
+        .lines()
+        .take_while(|l| l.starts_with("  "))
+        .map(str::trim)
+        .collect();
+    assert_eq!(block, ["contents: read", "pull-requests: read"], "{text}");
+    assert!(!text.contains("write"), "{text}");
+}
+
+#[test]
+fn harness_workflows_pin_checkout_and_run_nextest() {
+    let read = |name: &str| {
+        let path = sdk_root().join(name);
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    // The base-permission workflow pins its checkout by commit id, not by a movable tag.
+    let ratchet = read(RATCHET_WORKFLOW);
+    let checkout = ratchet
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("- uses: actions/checkout@"))
+        .unwrap_or_else(|| panic!("{ratchet}"));
+    let commit = checkout.split_whitespace().next().unwrap_or_default();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{checkout}"
+    );
+    // Both suites run under Nextest with the configured profile, as they do locally.
+    let workflow = read(".github/workflows/harness.yml");
+    assert!(!workflow.contains("--test-threads=1"), "{workflow}");
+    for job in ["\n  contracts:\n", "\n  portable-no-clang:\n"] {
+        let body = workflow
+            .split(job)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{job}"));
+        let body = body.split("\n  portable-").next().unwrap();
+        assert!(body.contains("cargo nextest"), "{job}");
+    }
+    // Every job that installs Nextest restores the installed binary from a cache first.
+    let header = regex::Regex::new(r"(?m)^  [a-z0-9_-]+:$").unwrap();
+    let jobs = workflow.split("\njobs:\n").nth(1).unwrap();
+    let starts: Vec<usize> = header.find_iter(jobs).map(|m| m.start()).collect();
+    let mut installs = 0;
+    for (i, &start) in starts.iter().enumerate() {
+        let job = &jobs[start..starts.get(i + 1).copied().unwrap_or(jobs.len())];
+        let Some(install) = job.find("cargo install cargo-nextest") else {
+            continue;
+        };
+        installs += 1;
+        let name = job.lines().next().unwrap();
+        let cache = job
+            .find("uses: actions/cache@")
+            .unwrap_or_else(|| panic!("{name} has no cache step"));
+        assert!(cache < install, "{name}: the cache step must come first");
+        assert!(
+            job[cache..install].contains("~/.cargo/bin/cargo-nextest"),
+            "{name}: the cache does not hold cargo-nextest"
+        );
+    }
+    assert!(installs >= 2, "{installs}");
+}
+
+/// The `entry` line of the `harness-ratchet` hook in this repository's `.pre-commit-config.yaml`.
+fn ratchet_hook_entry() -> String {
+    let text = fs::read_to_string(sdk_root().join(".pre-commit-config.yaml")).unwrap();
+    let mut lines = text
+        .lines()
+        .skip_while(|l| l.trim() != "- id: harness-ratchet")
+        .skip(1);
+    lines
+        .find_map(|l| l.trim().strip_prefix("entry: ").map(str::to_owned))
+        .unwrap_or_else(|| panic!("{text}"))
+}
+
+#[test]
+fn pre_commit_ratchet_entry_runs_head_copy() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake"), guard_rule("gersemi")]});
+    r.save();
+    r.commit_all();
+    put(
+        &r,
+        "tools/check-harness-ratchet.py",
+        "import sys\nsys.exit(0)\n",
+    );
+    r.config["hooks"]["tool_guard"]["rules"] = json!([guard_rule("cmake")]);
+    r.save();
+    r.git(&["add", "-A"]);
+    let entry = ratchet_hook_entry();
+    let o = Command::new("sh")
+        .arg("-c")
+        .arg(&entry)
+        .current_dir(r.root())
+        .env_remove("HARNESS_ALLOW_WEAKENING")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(
+        o.status.code(),
+        Some(1),
+        "{entry}\n{stdout}\n{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    for line in [
+        "WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.rules[names=gersemi]: rule removed",
+        "WEAKENING ratchet: tools/check-harness-ratchet.py: changed",
+    ] {
+        assert!(stdout.lines().any(|l| l == line), "{line}\n{stdout}");
+    }
+    // The copies from HEAD live outside the checkout, which gains no file.
+    let status = r.git(&["status", "--porcelain", "--untracked-files=all"]);
+    assert!(!status.contains("??"), "{status}");
+}
+
+// WP-20 rules that had no test of their own. Each asserts the whole finding line.
+
+#[test]
+fn ratchet_flags_added_allow_args() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake")]});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["tool_guard"]["rules"][0]["allow_args"] = json!(["--version", "--build"]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.rules[names=cmake].allow_args: --build added"],
+    );
+}
+
+#[test]
+fn ratchet_flags_removed_wrapper() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"wrappers":["time","nice"],"rules":[]});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["tool_guard"]["wrappers"] = json!(["time"]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.wrappers: nice removed"],
+    );
+}
+
+#[test]
+fn ratchet_flags_removed_required_matcher_tool() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["required_matchers"] =
+        json!([{"event":"PreToolUse","marker":"hook pre-tool","tools":["Edit","Bash"]}]);
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["required_matchers"][0]["tools"] = json!(["Edit"]);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: hooks.required_matchers[PreToolUse hook pre-tool].tools: Bash removed"],
+    );
+}
+
+#[test]
+fn ratchet_flags_weakened_deletion_guard() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["deletion_guard"] = json!({"min_lines":200,"percent":30,"keep_backups":20});
+    let run = ratchet_after(&mut r, |r| {
+        r.config["hooks"]["deletion_guard"]["min_lines"] = json!(300);
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: hooks.deletion_guard.min_lines: 200 raised to 300"],
+    );
+}
+
+/// A change of `repair_extensions` weakens when the CLI then grants an extension it refused
+/// before. An absent key is `"ask"`, which sets no limit in the CLI.
+#[test]
+fn ratchet_flags_only_a_loosened_repair_extensions() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let set = |r: &mut Repo, value: &Value| {
+        let config = r.config.as_object_mut().unwrap();
+        if value.is_null() {
+            config.remove("repair_extensions");
+        } else {
+            config.insert("repair_extensions".into(), value.clone());
+        }
+        r.save();
+    };
+    let (ask, never, absent) = (json!("ask"), json!("never"), Value::Null);
+    r.commit_all();
+    for (old, new, finding) in [
+        (&never, &ask, Some("never loosened to ask")),
+        (&never, &absent, Some("never loosened to ask")),
+        (&never, &json!(1), Some("never loosened to 1")),
+        (&json!(0), &json!(1), Some("0 loosened to 1")),
+        (&json!(0), &ask, Some("0 loosened to ask")),
+        (&json!(2), &json!(3), Some("2 loosened to 3")),
+        (&json!(2), &ask, Some("2 loosened to ask")),
+        (&json!(2), &absent, Some("2 loosened to ask")),
+        (&never, &json!(0), None),
+        (&json!(0), &never, None),
+        (&ask, &absent, None),
+        (&absent, &ask, None),
+        (&ask, &json!(5), None),
+        (&absent, &json!(5), None),
+        (&ask, &never, None),
+        (&absent, &never, None),
+        (&json!(3), &json!(2), None),
+        (&json!(3), &json!(0), None),
+        (&json!(3), &never, None),
+    ] {
+        set(&mut r, old);
+        r.commit_all();
+        let run = ratchet_step(&mut r, |r| set(r, new));
+        match finding {
+            Some(text) => assert_lines(
+                &run,
+                &[&format!(
+                    "WEAKENING gate: tools/harness/harness.json: repair_extensions: {text}"
+                )],
+            ),
+            None => assert_passes(&run),
+        }
+    }
+}
+
+fn pre_tool_settings(matcher: &str, timeout: u64, allow: &[&str]) -> String {
+    json!({"permissions":{"allow":allow},"hooks":{"PreToolUse":[{"matcher":matcher,"hooks":[{"type":"command","command":"bash tools/harness.sh hook pre-tool","timeout":timeout}]}]}}).to_string()
+}
+
+#[test]
+fn ratchet_flags_narrowed_settings_matcher() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(
+        &r,
+        ".claude/settings.json",
+        &pre_tool_settings("Edit|Bash", 15, &[]),
+    );
+    let run = ratchet_after(&mut r, |r| {
+        put(
+            r,
+            ".claude/settings.json",
+            &pre_tool_settings("Edit", 15, &[]),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING settings: .claude/settings.json: hooks.PreToolUse[bash tools/harness.sh hook pre-tool].matcher: Bash removed"],
+    );
+}
+
+#[test]
+fn ratchet_flags_raised_hook_timeout_and_added_allow() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(
+        &r,
+        ".claude/settings.json",
+        &pre_tool_settings("Bash", 15, &[]),
+    );
+    let run = ratchet_after(&mut r, |r| {
+        put(
+            r,
+            ".claude/settings.json",
+            &pre_tool_settings("Bash", 60, &[]),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING settings: .claude/settings.json: hooks.PreToolUse[bash tools/harness.sh hook pre-tool].timeout: 15 raised to 60"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            ".claude/settings.json",
+            &pre_tool_settings("Bash", 15, &["Bash(cmake:*)"]),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING settings: .claude/settings.json: permissions.allow: Bash(cmake:*) added"],
+    );
+}
+
+#[test]
+fn ratchet_flags_removed_test_file() {
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, "tools/harness/tests/contracts.rs", RATCHET_TESTS);
+    let run = ratchet_after(&mut r, |r| {
+        fs::remove_file(r.root().join("tools/harness/tests/contracts.rs")).unwrap();
+    });
+    assert_lines(
+        &run,
+        &[
+            "WEAKENING test: tools/harness/tests/contracts.rs: file removed",
+            "WEAKENING test: tools/harness/tests/contracts.rs: first removed",
+            "WEAKENING test: tools/harness/tests/contracts.rs: second removed",
+        ],
+    );
+}
+
+#[test]
+fn ratchet_flags_invalid_policy_json() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let run = ratchet_after(&mut r, |r| {
+        put(r, "tools/harness/harness.json", "{ not json");
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: invalid JSON"],
+    );
+}
+
+#[test]
+fn ratchet_flags_removed_fragment() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["includes"] = json!(["policy/extra.json"]);
+    let fragment = json!({"stages":{"extra":fixture_args("pass")}});
+    put(&r, "tools/harness/policy/extra.json", &fragment.to_string());
+    let run = ratchet_after(&mut r, |r| {
+        fs::remove_file(r.root().join("tools/harness/policy/extra.json")).unwrap();
+    });
+    assert_lines(
+        &run,
+        &[
+            "WEAKENING stage: tools/harness/policy/extra.json: file removed",
+            "WEAKENING stage: tools/harness/policy/extra.json: stages.extra: removed",
+        ],
+    );
+}
+
+#[test]
+fn ratchet_head_ref_ignores_gitattributes_of_the_head() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["tool_guard"] = json!({"rules":[guard_rule("cmake"), guard_rule("gersemi")]});
+    r.config["hooks"]["control_paths"] = json!(["tools/harness/", "AGENTS.md"]);
+    r.save();
+    r.commit_all();
+    let base = r.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let policy = fs::read_to_string(r.root().join("tools/harness/harness.json")).unwrap();
+    let removed = "WEAKENING tool-guard: tools/harness/harness.json: hooks.tool_guard.rules[names=gersemi]: rule removed";
+    // An archive of this commit would expand each placeholder back to the original text.
+    r.git(&["checkout", "-q", "-b", "substituted"]);
+    let mut text = policy.clone();
+    for name in ["gersemi", "tools/harness/", "AGENTS.md"] {
+        let quoted = format!("\"{name}\"");
+        assert!(text.contains(&quoted), "{text}");
+        text = text.replace(&quoted, &format!("\"$Format:{name}$\""));
+    }
+    put(&r, "tools/harness/harness.json", &text);
+    put(
+        &r,
+        ".gitattributes",
+        "tools/harness/harness.json export-subst\n",
+    );
+    r.commit_all();
+    r.git(&["checkout", "-q", &base]);
+    assert_lines(
+        &ratchet(&r, &["--base", &base, "--head", "substituted"], None),
+        &[
+            removed,
+            "WEAKENING protected-path: tools/harness/harness.json: hooks.control_paths: tools/harness/ removed",
+            "WEAKENING protected-path: tools/harness/harness.json: hooks.control_paths: AGENTS.md removed",
+        ],
+    );
+    // An archive of this commit would leave the policy file out.
+    r.git(&["checkout", "-q", "-b", "ignored"]);
+    r.config["hooks"]["tool_guard"]["rules"] = json!([guard_rule("cmake")]);
+    r.save();
+    put(
+        &r,
+        ".gitattributes",
+        "tools/harness/harness.json export-ignore\n",
+    );
+    r.commit_all();
+    r.git(&["checkout", "-q", &base]);
+    assert_lines(
+        &ratchet(&r, &["--base", &base, "--head", "ignored"], None),
+        &[removed],
+    );
+}
+
+#[test]
+fn ratchet_flags_multiline_and_spaced_test_attributes() {
+    let second = "\n#[test]\nfn second() {}\n";
+    for (first, attribute) in [
+        (
+            "#[cfg(\n    any()\n)]\n#[test]\nfn first() {}\n",
+            "#[cfg(any())]",
+        ),
+        (
+            "#[test]\n#[allow(unused)] #[ignore]\nfn first() {}\n",
+            "#[ignore]",
+        ),
+        ("#[test]\n#[ ignore ]\nfn first() {}\n", "#[ignore]"),
+        ("#[cfg (any())]\n#[test]\nfn first() {}\n", "#[cfg(any())]"),
+        (
+            "#[test]\n#[cfg_attr(all(), ignore)]\nfn first() {}\n",
+            "#[cfg_attr(all(),ignore)]",
+        ),
+    ] {
+        let Some(mut r) = ratchet_repo() else { return };
+        put(&r, "tools/harness/tests/contracts.rs", RATCHET_TESTS);
+        r.commit_all();
+        let run = ratchet_step(&mut r, |r| {
+            put(
+                r,
+                "tools/harness/tests/contracts.rs",
+                &format!("{first}{second}"),
+            );
+        });
+        assert_lines(
+            &run,
+            &[&format!(
+                "WEAKENING test: tools/harness/tests/contracts.rs: first: {attribute} added"
+            )],
+        );
+    }
+    // An attribute that does not keep the test from running stays free.
+    let Some(mut r) = ratchet_repo() else { return };
+    put(&r, "tools/harness/tests/contracts.rs", RATCHET_TESTS);
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        let first = "#[test]\n#[allow(unused)]\nfn first() {}\n";
+        put(
+            r,
+            "tools/harness/tests/contracts.rs",
+            &format!("{first}{second}"),
+        );
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_passes_edited_instruction_text_and_flags_emptied() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["hooks"]["shell_rules"] = json!("Run every build through the harness.");
+    r.config["hooks"]["session_context"] = json!("Read AGENTS.md first.");
+    r.save();
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]["shell_rules"] = json!("");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: hooks.shell_rules: removed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        let hooks = r.config["hooks"].as_object_mut().unwrap();
+        hooks.remove("session_context");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: hooks.session_context: removed"],
+    );
+    // Text that comes back is an addition.
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]["shell_rules"] = json!("Run every build through the harness.");
+        r.config["hooks"]["session_context"] = json!("Read AGENTS.md first.");
+        r.save();
+    });
+    assert_passes(&run);
+    let run = ratchet_step(&mut r, |r| {
+        r.config["hooks"]["shell_rules"] = json!("Run builds and tests through the harness.");
+        r.config["hooks"]["session_context"] = json!("Read AGENTS.md, then the task.");
+        r.save();
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_removed_review_role_or_scope() {
+    let Some(mut r) = ratchet_repo() else { return };
+    r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
+    r.config["review_scope"] = json!("embedded-compatibility");
+    r.save();
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        let roles = r.config["review_roles"].as_object_mut().unwrap();
+        roles.remove("embedded-compatibility");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: review_roles.embedded-compatibility: removed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        r.config["review_roles"]["sdk-contract"] = json!("noncode-editor");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: review_roles.sdk-contract: changed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        r.config["review_scope"] = json!("sdk-contract");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING gate: tools/harness/harness.json: review_scope: changed"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        let policy = r.config.as_object_mut().unwrap();
+        policy.remove("review_scope");
+        policy.remove("review_roles");
+        r.save();
+    });
+    assert_lines(
+        &run,
+        &[
+            "WEAKENING gate: tools/harness/harness.json: review_roles: removed",
+            "WEAKENING gate: tools/harness/harness.json: review_scope: removed",
+        ],
+    );
+    // A new scope with its role is an addition.
+    let run = ratchet_step(&mut r, |r| {
+        r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer"});
+        r.config["review_scope"] = json!("sdk-contract");
+        r.save();
+    });
+    assert_passes(&run);
+}
+
+#[test]
+fn ratchet_flags_top_level_exclude_in_pre_commit_config() {
+    let Some(mut r) = ratchet_repo() else { return };
+    let entry = "python3 -I tools/check-harness-ratchet.py --staged";
+    let config = ratchet_pre_commit(entry, "true");
+    put(&r, ".pre-commit-config.yaml", &config);
+    r.commit_all();
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            ".pre-commit-config.yaml",
+            &format!("exclude: ^tools/\n{config}"),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING ratchet: .pre-commit-config.yaml: exclude: added"],
+    );
+    let run = ratchet_step(&mut r, |r| {
+        put(
+            r,
+            ".pre-commit-config.yaml",
+            &format!("exclude: |\n  (?x)^(\n    tools/|\n    \\.claude/\n  )\n{config}"),
+        );
+    });
+    assert_lines(
+        &run,
+        &["WEAKENING ratchet: .pre-commit-config.yaml: exclude: changed"],
+    );
+    // An `exclude` of one other hook is not the top-level key, and removing the key is free.
+    let run = ratchet_step(&mut r, |r| {
+        let nested = config.replace(
+            "      - id: agent-docs\n",
+            "      - id: agent-docs\n        exclude: ^build/\n",
+        );
+        assert_ne!(nested, config);
+        put(r, ".pre-commit-config.yaml", &nested);
+    });
+    assert_passes(&run);
 }
 
 #[cfg(unix)]
@@ -4519,7 +6718,7 @@ fn stale_launcher_keeps_installed_guards_but_refuses_completion_evidence() {
         )
         .unwrap();
     let invoke = |args: &[&str], input: &Value| {
-        let mut child = Command::new("bash")
+        let mut child = bash_command()
             .arg(&launcher)
             .args(args)
             .env_remove("HARNESS_BIN")
@@ -4594,144 +6793,10 @@ fn stale_launcher_keeps_installed_guards_but_refuses_completion_evidence() {
 }
 
 #[test]
-fn chained_branch_changes_cannot_reuse_a_pre_command_head() {
-    let r = Repo::new();
-    r.git(&["branch", "-M", "feature"]);
-    for command in [
-        "git checkout master && git push origin HEAD",
-        "git switch master; git push origin @",
-        "git reset --hard main && git push origin HEAD",
-        "git branch -M master && git push origin HEAD",
-        "git -C . switch master && git push origin HEAD",
-    ] {
-        let out = r.hook(
-            "pre-tool",
-            &json!({"tool_name":"Bash","tool_input":{"command":command}}),
-        );
-        assert!(out.status.success());
-        assert_eq!(
-            serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
-                ["permissionDecision"],
-            "deny",
-            "{command}"
-        );
-    }
-    for command in [
-        "git switch main && git push origin HEAD:feature",
-        "git branch --show-current && git push origin HEAD",
-    ] {
-        let out = r.hook(
-            "pre-tool",
-            &json!({"tool_name":"Bash","tool_input":{"command":command}}),
-        );
-        assert!(out.status.success());
-        assert!(out.stdout.is_empty(), "{command}");
-    }
-}
-
-#[test]
-fn prospective_and_dynamic_cd_do_not_block_readonly_shell_work() {
-    let r = Repo::new();
-    for command in [
-        "mkdir x && cd x && pwd",
-        "cd $T; git status",
-        "cd missing/nested && printf ok",
-        "cd -- $T; printf ok",
-    ] {
-        let out = r.hook(
-            "pre-tool",
-            &json!({"tool_name":"Bash","tool_input":{"command":command}}),
-        );
-        assert!(
-            out.status.success(),
-            "{command}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(out.stdout.is_empty());
-    }
-    let out = r.hook(
-        "pre-tool",
-        &json!({"tool_name":"Bash","tool_input":{"command":"cd $T; git push origin HEAD"}}),
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
-            ["permissionDecision"],
-        "deny"
-    );
-    let out = r.hook(
-        "pre-tool",
-        &json!({"tool_name":"Bash","tool_input":{"command":"cd $T; tee relative-file"}}),
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
-            ["permissionDecision"],
-        "deny"
-    );
-}
-
-#[test]
-fn heredoc_probe_scripts_are_data_but_real_commands_remain_guarded() {
-    let r = Repo::new();
-    r.git(&["branch", "-M", "master"]);
-    let body =
-        "cat > /tmp/guard-probe <<'EOF'\ncd $T\ngit push origin HEAD\nunbalanced ' data\nEOF\n";
-    let out = r.hook(
-        "pre-tool",
-        &json!({"tool_name":"Bash","tool_input":{"command":body}}),
-    );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(out.stdout.is_empty());
-    let command = format!("{body}git push origin HEAD");
-    let out = r.hook(
-        "pre-tool",
-        &json!({"tool_name":"Bash","tool_input":{"command":command}}),
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
-            ["permissionDecision"],
-        "deny"
-    );
-}
-
-#[test]
-fn post_edit_ignores_external_scratch_files_even_when_gone() {
-    let mut r = Repo::new();
-    r.config["hooks"]["edit_actions"] =
-        json!([{"suffixes":[".c"],"argv":["harness-intentionally-missing"]}]);
-    r.save();
-    let scratch = tempfile::tempdir().unwrap();
-    let file = scratch.path().join("probe.c");
-    fs::write(&file, "int scratch;\n").unwrap();
-    for _ in 0..2 {
-        let out = r.hook(
-            "post-edit",
-            &json!({"tool_name":"Write","tool_input":{"file_path":file}}),
-        );
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(out.stdout.is_empty());
-        let _ = fs::remove_file(&file);
-    }
-    assert!(!r.root().join(".harness/edit-calls").exists());
-    // The same configured action still runs and reports failure for an in-repo file.
-    let inside = r.root().join("probe.c");
-    fs::write(&inside, "int inside;\n").unwrap();
-    let out = r.hook("post-edit", &json!({"tool_input":{"file_path":inside}}));
-    assert!(!out.stdout.is_empty());
-}
-
-#[test]
 fn documented_reviewer_envelopes_satisfy_real_cli_review_and_task_contracts() {
     let r = Repo::new();
     let task = task_input(&r);
-    let plan = r.root().join(".harness/task/plan.json");
+    let plan = r.root().join(".git/harness/task/plan.json");
     assert!(r
         .call(&[
             "task-plan",
@@ -4760,7 +6825,7 @@ fn documented_reviewer_envelopes_satisfy_real_cli_review_and_task_contracts() {
         example["source_fingerprint"] = record["fingerprint"].clone();
         example["task_hash"] = planned["task_hash"].clone();
         example["plan_hash"] = planned["plan_hash"].clone();
-        let path = r.root().join(format!(".harness/task/{scope}.json"));
+        let path = r.root().join(format!(".git/harness/task/{scope}.json"));
         fs::write(&path, example.to_string()).unwrap();
         let out = r.call(&["review-record", "--input", path.to_str().unwrap()]);
         assert!(
@@ -4791,72 +6856,12 @@ fn documented_reviewer_envelopes_satisfy_real_cli_review_and_task_contracts() {
     assert!(r.call(&args).status.success());
 }
 
-#[test]
-fn invalid_policy_keeps_harness_files_repairable() {
-    let r = Repo::new();
-    fs::write(r.root().join("tools/harness/harness.json"), "malformed").unwrap();
-    let denied = |out: &Output| {
-        out.status.success()
-            && serde_json::from_slice::<Value>(&out.stdout).unwrap()["hookSpecificOutput"]
-                ["permissionDecision"]
-                == "deny"
-    };
-    let policy = r.root().join("tools/harness/harness.json");
-    for tool in ["Read", "Edit", "Write"] {
-        let out = r.hook(
-            "pre-tool",
-            &json!({"tool_name":tool,"tool_input":{"file_path":policy}}),
-        );
-        assert!(out.status.success(), "{tool}");
-        let feedback: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(feedback["hookSpecificOutput"]["permissionDecision"].is_null());
-        assert!(feedback["hookSpecificOutput"]["additionalContext"]
-            .as_str()
-            .unwrap()
-            .contains("policy is invalid"));
-    }
-    let outside = r.root().join("src/x.c");
-    let traversal = r.root().join("tools/harness/../../src/x.c");
-    for input in [
-        json!({"tool_name":"Edit","tool_input":{"file_path":outside}}),
-        json!({"tool_name":"Edit","tool_input":{"file_path":traversal}}),
-        json!({"tool_name":"Bash","tool_input":{"command":"ls"}}),
-        json!({"tool_name":"Edit","agent_type":"mechanical-editor","tool_input":{"file_path":policy}}),
-    ] {
-        assert!(denied(&r.hook("pre-tool", &input)), "{input}");
-    }
-    let post = r.hook("post-edit", &json!({"tool_input":{"file_path":policy}}));
-    assert!(post.status.success());
-    assert!(!post.stdout.is_empty());
-    let prompt = r.hook("prompt-start", &json!({}));
-    assert!(prompt.status.success() && prompt.stdout.is_empty());
-    assert_eq!(r.call(&["complete"]).status.code(), Some(2));
-}
-
-// Job state, wait output and worker stderr, printed only when a job assertion fails.
-fn job_diagnostics(r: &Repo, id: &str, output: &Output) -> String {
-    let dir = r.root().join(".harness/jobs").join(id);
-    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_else(|e| format!("<{e}>"));
-    format!(
-        "wait stdout:\n{}\nwait stderr:\n{}\nstatus.json:\n{}\nstderr.log:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-        read("status.json"),
-        read("stderr.log")
-    )
-}
 fn json_out(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stdout)))
 }
-fn role_event(r: &Repo, role: &str) {
-    let out = r.hook(
-        "pre-tool",
-        &json!({"tool_name":"Read","agent_type":role,"tool_input":{"file_path":"x","limit":1}}),
-    );
-    assert!(out.status.success());
-}
 /// Plan and open the standard test task; returns the task path and its directory.
+#[cfg(unix)]
 fn open_task(r: &Repo) -> (PathBuf, PathBuf) {
     let task = task_input(r);
     let dir = task.parent().unwrap().to_path_buf();
@@ -4879,858 +6884,6 @@ fn open_task(r: &Repo) -> (PathBuf, PathBuf) {
         .status
         .success());
     (task, dir)
-}
-
-#[test]
-fn task_init_scaffolds_gaps_and_never_overwrites() {
-    let mut r = Repo::new();
-    r.config["task_types"] = json!({"sdk":{"required_decisions":["ownership"],"fixed_decisions":{"minimum_cpp_standard":"c++11"},"required_coverage":[],"required_reviews":["review-scope-a","embedded-compatibility"]}});
-    r.save();
-    let out = r.call(&["task-init", "--kind", "sdk", "--id", "T-1"]);
-    assert!(out.status.success());
-    let report = json_out(&out);
-    assert_eq!(report["assessment"]["ready"], false);
-    let file = r.root().join(".harness/tasks/T-1/task.json");
-    let task: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(task["decisions"]["ownership"], "");
-    assert_eq!(task["decisions"]["minimum_cpp_standard"], "c++11");
-    assert_eq!(
-        task["review_scopes"],
-        json!(["review-scope-a", "embedded-compatibility"])
-    );
-    // A scaffold is structurally valid but can never plan as ready.
-    let assess = r.call(&["task-assess", "--input", file.to_str().unwrap()]);
-    assert_eq!(json_out(&assess)["ready"], false);
-    assert_eq!(
-        r.call(&["task-init", "--kind", "sdk", "--id", "T-1"])
-            .status
-            .code(),
-        Some(2)
-    );
-    assert_eq!(
-        r.call(&["task-init", "--kind", "nope", "--id", "T-2"])
-            .status
-            .code(),
-        Some(2)
-    );
-    assert_eq!(
-        r.call(&["task-init", "--kind", "sdk", "--id", "../x"])
-            .status
-            .code(),
-        Some(2)
-    );
-}
-
-#[test]
-fn task_workflow_verify_brief_review_and_complete() {
-    let mut r = Repo::new();
-    r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
-    r.save();
-    assert_eq!(r.call(&["task-verify"]).status.code(), Some(2));
-    let (_, dir) = open_task(&r);
-    let verified = r.call(&["task-verify", "--jobs", "1"]);
-    assert!(verified.status.success());
-    // Stage lines precede the final pretty-printed summary object.
-    let text = String::from_utf8_lossy(&verified.stdout).into_owned();
-    let summary: Value =
-        serde_json::from_str(&text[text.rfind("{\n  \"all_passed\"").unwrap()..]).unwrap();
-    assert_eq!(summary["all_passed"], true);
-    let run_id = summary["profiles"][0]["fresh_run_id"].clone();
-    assert!(run_id.is_string());
-    let brief = json_out(&r.call(&["task-brief"]));
-    assert_eq!(brief["runs"][0]["run_id"], run_id);
-    assert_eq!(brief["review_scopes"][0]["role"], "sdk-contract-reviewer");
-    assert_eq!(brief["requirements"][0]["id"], "R1");
-    // Invalid verdicts and unknown scopes are rejected without writing files.
-    for args in [
-        vec![
-            "task-review",
-            "--scope",
-            "sdk-contract",
-            "--status",
-            "MAYBE",
-        ],
-        vec!["task-review", "--scope", "bogus", "--status", "APPROVED"],
-        vec![
-            "task-review",
-            "--scope",
-            "sdk-contract",
-            "--status",
-            "REVISE",
-        ],
-    ] {
-        assert_eq!(r.call(&args).status.code(), Some(2), "{args:?}");
-    }
-    assert!(!dir.join("sdk-contract.json").exists());
-    // Reviews bind to the reviewer patch; a task with review scopes needs it.
-    assert!(r.call(&["task-brief", "--patch"]).status.success());
-    for scope in ["sdk-contract", "embedded-compatibility"] {
-        let out = r.call(&["task-review", "--scope", scope, "--status", "APPROVED"]);
-        assert!(out.status.success());
-        // Policy does not require provenance, so the missing receipt is reported, not fatal.
-        assert_eq!(json_out(&out)["provenance"]["attested"], false);
-    }
-    let done = r.call(&["complete"]);
-    assert!(done.status.success());
-    let report = json_out(&done);
-    assert_eq!(report["reviews"].as_array().unwrap().len(), 2);
-    assert_eq!(report["reviews"][0]["provenance"]["attested"], false);
-    assert_eq!(report["routing_audit"]["protected_paths_changed"], 0);
-    // A reviewer receipt after verification flips the report to attested.
-    role_event(&r, "sdk-contract-reviewer");
-    let report = json_out(&r.call(&["complete"]));
-    let scoped = |name: &str| {
-        report["reviews"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["scope"] == name)
-            .unwrap()["provenance"]["attested"]
-            .clone()
-    };
-    assert_eq!(scoped("sdk-contract"), true);
-    assert_eq!(scoped("embedded-compatibility"), false);
-}
-
-#[test]
-fn required_provenance_blocks_review_without_receipts() {
-    let mut r = Repo::new();
-    r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
-    r.config["require_review_provenance"] = json!(true);
-    r.save();
-    let (_, dir) = open_task(&r);
-    assert!(r.call(&["task-verify"]).status.success());
-    let args = [
-        "task-review",
-        "--scope",
-        "sdk-contract",
-        "--status",
-        "APPROVED",
-    ];
-    assert_eq!(r.call(&args).status.code(), Some(2));
-    assert!(!dir.join("sdk-contract.json").exists());
-    let patch_sha = json_out(&r.call(&["task-brief", "--patch"]))["patch"]["sha256"].clone();
-    role_event(&r, "sdk-contract-reviewer");
-    // Role receipts alone are not enough: the reviewer's final message must be supplied.
-    assert_eq!(r.call(&args).status.code(), Some(2));
-    let report = reviewer_report(
-        &r,
-        &dir,
-        "sdk-contract-reviewer",
-        "sdk-contract",
-        "APPROVED",
-    );
-    stop_event(&r, "sdk-contract-reviewer", &report.1);
-    assert!(r.call(&args).status.success());
-    // A hand-written review without receipts for the other scope is rejected by complete.
-    let run = json_out(&r.call(&["task-brief"]))["runs"][0].clone();
-    let plan: Value = serde_json::from_slice(&fs::read(dir.join("plan.json")).unwrap()).unwrap();
-    fs::write(
-        dir.join("embedded-compatibility.json"),
-        json!({"run_id":run["run_id"],"source_fingerprint":run["source_fingerprint"],"scope":"embedded-compatibility","status":"APPROVED","findings":[],"plan_hash":plan["plan_hash"],"task_hash":plan["task_hash"],"patch_sha256":patch_sha}).to_string(),
-    )
-    .unwrap();
-    let done = r.call(&["complete"]);
-    assert_eq!(done.status.code(), Some(1));
-    assert!(json_out(&done)["missing"][0]
-        .as_str()
-        .unwrap()
-        .contains("hook receipts"));
-    // The role receipt alone no longer satisfies complete: the stored report digest is missing.
-    role_event(&r, "embedded-arch-reviewer");
-    let done = r.call(&["complete"]);
-    assert_eq!(done.status.code(), Some(1));
-    assert!(json_out(&done)["missing"]
-        .to_string()
-        .contains("reviewer_role"));
-    let report = reviewer_report(
-        &r,
-        &dir,
-        "embedded-arch-reviewer",
-        "embedded-compatibility",
-        "APPROVED",
-    );
-    stop_event_as(&r, "embedded-arch-reviewer", "a2", &report.1);
-    let out = review_with_report(&r, "embedded-compatibility", "APPROVED");
-    assert!(out.status.success());
-    assert!(r.call(&["complete"]).status.success());
-}
-
-/// Set up a provenance-required task with a fresh verification and patch; returns its directory.
-fn provenance_task(r: &mut Repo) -> PathBuf {
-    r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
-    r.config["require_review_provenance"] = json!(true);
-    r.save();
-    let (_, dir) = open_task(r);
-    assert!(r.call(&["task-verify"]).status.success());
-    assert!(r.call(&["task-brief", "--patch"]).status.success());
-    dir
-}
-
-/// Write a subagent transcript in the host's JSON Lines shape: a request blob that also carries a
-/// `message.role`, an assistant thinking row, and a final assistant row with a text block (or a
-/// `SubagentHandback` tool call when `handback` is true). Returns its path.
-fn write_transcript(r: &Repo, agent_id: &str, text: &str, handback: bool) -> PathBuf {
-    let closing = if handback {
-        json!([{"type":"tool_use","id":"t1","name":"SubagentHandback","input":{"message":text}}])
-    } else {
-        json!([{"type":"text","text":text}])
-    };
-    let rows = [
-        json!({"type":"api-request-blob","message":{"role":"assistant","content":[{"type":"text","text":"request blob, not a reply"}]}}),
-        json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"}]}}),
-        json!({"type":"assistant","message":{"role":"assistant","content":closing}}),
-        json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}),
-    ];
-    // Under .harness/ so the fixture does not change the checkout's fingerprint or plan.
-    let path = r
-        .root()
-        .join(format!(".harness/test-transcripts/{agent_id}.jsonl"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let body: Vec<String> = rows.iter().map(Value::to_string).collect();
-    fs::write(&path, body.join("\n") + "\n").unwrap();
-    path
-}
-
-/// Record a SubagentStop for agent `agent_id` whose transcript ends with `text`; the event's
-/// `last_assistant_message` is empty, as the host sends it after a handback call.
-fn stop_event_as(r: &Repo, role: &str, agent_id: &str, text: &str) {
-    let path = write_transcript(r, agent_id, text, true);
-    let out = r.hook(
-        "subagent-stop",
-        &json!({"agent_type":role,"agent_id":agent_id,"agent_transcript_path":path,"last_assistant_message":""}),
-    );
-    assert!(out.status.success());
-}
-
-fn stop_event(r: &Repo, role: &str, text: &str) {
-    stop_event_as(r, role, "a1", text);
-}
-
-/// Write a reviewer's final message with a correct envelope; returns its path and text.
-fn reviewer_report(
-    r: &Repo,
-    dir: &Path,
-    role: &str,
-    scope: &str,
-    status: &str,
-) -> (PathBuf, String) {
-    let brief = json_out(&r.call(&["task-brief", "--patch"]));
-    let envelope = json!({"role":role,"scope":scope,"run_id":brief["runs"][0]["run_id"],"patch_sha256":brief["patch"]["sha256"],"task_hash":brief["task_hash"],"plan_hash":brief["plan_hash"],"status":status,"findings":[]});
-    let text = format!("Review complete.\n```json\n{envelope}\n```\n");
-    let path = dir.join(format!("report-{scope}.txt"));
-    fs::write(&path, &text).unwrap();
-    (path, text)
-}
-
-fn review_with_report(r: &Repo, scope: &str, status: &str) -> Output {
-    r.call(&["task-review", "--scope", scope, "--status", status])
-}
-
-/// Store shared by the checkout and its worktrees: `<git common dir>/harness-shared`.
-fn shared_store(r: &Repo) -> std::path::PathBuf {
-    r.root().join(".git/harness-shared")
-}
-
-/// Newest `hook-stop` receipt row from the shared receipt store.
-fn last_stop_receipt(r: &Repo) -> Value {
-    fs::read_to_string(shared_store(r).join("receipts.jsonl"))
-        .unwrap()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .rfind(|row| {
-            row["operation"]
-                .as_str()
-                .is_some_and(|op| op.starts_with("hook-stop:"))
-        })
-        .expect("a hook-stop receipt")
-}
-
-fn stderr_of(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-#[test]
-fn stop_receipt_for_wrong_role_with_right_digest_is_refused() {
-    let mut r = Repo::new();
-    let dir = provenance_task(&mut r);
-    role_event(&r, "sdk-contract-reviewer");
-    let report = reviewer_report(
-        &r,
-        &dir,
-        "sdk-contract-reviewer",
-        "sdk-contract",
-        "APPROVED",
-    );
-    // The right bytes were produced by a different role.
-    stop_event(&r, "embedded-arch-reviewer", &report.1);
-    let out = review_with_report(&r, "sdk-contract", "APPROVED");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        stderr_of(&out).contains("hook-stop:sdk-contract-reviewer"),
-        "{}",
-        stderr_of(&out)
-    );
-    assert!(!dir.join("sdk-contract.json").exists());
-}
-
-#[test]
-fn stop_receipt_with_wrong_digest_is_refused() {
-    let mut r = Repo::new();
-    let dir = provenance_task(&mut r);
-    role_event(&r, "sdk-contract-reviewer");
-    let report = reviewer_report(
-        &r,
-        &dir,
-        "sdk-contract-reviewer",
-        "sdk-contract",
-        "APPROVED",
-    );
-    stop_event(&r, "sdk-contract-reviewer", &report.1);
-    // The stored text is edited after the receipt: its hash no longer matches the receipt.
-    let stored = shared_store(&r).join("reviews/a1.final.txt");
-    assert_eq!(fs::read_to_string(&stored).unwrap(), report.1);
-    fs::write(&stored, format!("{}\nedited", report.1)).unwrap();
-    let out = review_with_report(&r, "sdk-contract", "APPROVED");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        stderr_of(&out).contains("stored final text"),
-        "{}",
-        stderr_of(&out)
-    );
-    assert!(!dir.join("sdk-contract.json").exists());
-}
-
-#[test]
-fn empty_stop_source_is_refused() {
-    let mut r = Repo::new();
-    let dir = provenance_task(&mut r);
-    role_event(&r, "sdk-contract-reviewer");
-    // Neither a transcript nor last_assistant_message: the receipt records source "empty".
-    let out = r.hook(
-        "subagent-stop",
-        &json!({"agent_type":"sdk-contract-reviewer","agent_id":"a1","last_assistant_message":""}),
-    );
-    assert!(out.status.success());
-    assert_eq!(last_stop_receipt(&r)["source"], "empty");
-    assert!(!shared_store(&r).join("reviews/a1.final.txt").exists());
-    let out = review_with_report(&r, "sdk-contract", "APPROVED");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        stderr_of(&out).contains("stored final text"),
-        "{}",
-        stderr_of(&out)
-    );
-    assert!(!dir.join("sdk-contract.json").exists());
-}
-
-#[test]
-fn transcript_is_the_source_and_last_assistant_message_is_only_a_fallback() {
-    let mut r = Repo::new();
-    provenance_task(&mut r);
-    let path = write_transcript(&r, "a1", "from transcript", false);
-    let out = r.hook(
-        "subagent-stop",
-        &json!({"agent_type":"sdk-contract-reviewer","agent_id":"a1","agent_transcript_path":path,"last_assistant_message":"from event"}),
-    );
-    assert!(out.status.success());
-    let row = last_stop_receipt(&r);
-    assert_eq!(row["source"], "transcript");
-    assert_eq!(row["text_path"], "reviews/a1.final.txt");
-    assert_eq!(
-        fs::read_to_string(shared_store(&r).join("reviews/a1.final.txt")).unwrap(),
-        "from transcript"
-    );
-    // An unreadable transcript falls back to the event's message.
-    let out = r.hook(
-        "subagent-stop",
-        &json!({"agent_type":"sdk-contract-reviewer","agent_id":"a2","agent_transcript_path":"/nonexistent/t.jsonl","last_assistant_message":"from event"}),
-    );
-    assert!(out.status.success());
-    assert_eq!(last_stop_receipt(&r)["source"], "last_assistant_message");
-}
-
-#[test]
-fn matching_stop_receipt_and_envelope_is_accepted_and_digest_is_stored() {
-    let mut r = Repo::new();
-    let dir = provenance_task(&mut r);
-    role_event(&r, "sdk-contract-reviewer");
-    let report = reviewer_report(
-        &r,
-        &dir,
-        "sdk-contract-reviewer",
-        "sdk-contract",
-        "APPROVED",
-    );
-    stop_event(&r, "sdk-contract-reviewer", &report.1);
-    let out = review_with_report(&r, "sdk-contract", "APPROVED");
-    assert!(out.status.success(), "{}", stderr_of(&out));
-    let review: Value =
-        serde_json::from_slice(&fs::read(dir.join("sdk-contract.json")).unwrap()).unwrap();
-    let digest = {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(report.1.as_bytes())
-            .iter()
-            .fold(String::new(), |mut s, b| {
-                use std::fmt::Write as _;
-                write!(s, "{b:02x}").unwrap();
-                s
-            })
-    };
-    assert_eq!(review["reviewer_report_sha256"], digest.as_str());
-    assert_eq!(review["reviewer_role"], "sdk-contract-reviewer");
-    assert_eq!(review["reviewer_agent_id"], "a1");
-    // A status that differs from the envelope is refused.
-    let out = review_with_report(&r, "sdk-contract", "REVISE");
-    assert_eq!(out.status.code(), Some(2));
-}
-
-#[test]
-fn envelope_for_another_scope_or_role_is_refused() {
-    let mut r = Repo::new();
-    let dir = provenance_task(&mut r);
-    role_event(&r, "embedded-arch-reviewer");
-    // The sdk-contract reviewer's report, submitted for the embedded scope.
-    let report = reviewer_report(
-        &r,
-        &dir,
-        "sdk-contract-reviewer",
-        "sdk-contract",
-        "APPROVED",
-    );
-    stop_event(&r, "embedded-arch-reviewer", &report.1);
-    let out = review_with_report(&r, "embedded-compatibility", "APPROVED");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        stderr_of(&out).contains("envelope role"),
-        "{}",
-        stderr_of(&out)
-    );
-    assert!(!dir.join("embedded-compatibility.json").exists());
-    // The coordinator cannot supply content: a selector naming an unknown agent is refused.
-    let out = r.call(&[
-        "task-review",
-        "--scope",
-        "embedded-compatibility",
-        "--status",
-        "APPROVED",
-        "--reviewer-report",
-        "no-such-agent",
-    ]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        stderr_of(&out).contains("no such receipt for agent no-such-agent"),
-        "{}",
-        stderr_of(&out)
-    );
-}
-
-#[test]
-fn complete_refuses_review_whose_stored_digest_has_no_stop_receipt() {
-    let mut r = Repo::new();
-    let dir = provenance_task(&mut r);
-    for (role, scope, agent) in [
-        ("sdk-contract-reviewer", "sdk-contract", "a1"),
-        ("embedded-arch-reviewer", "embedded-compatibility", "a2"),
-    ] {
-        role_event(&r, role);
-        let report = reviewer_report(&r, &dir, role, scope, "APPROVED");
-        stop_event_as(&r, role, agent, &report.1);
-        let out = review_with_report(&r, scope, "APPROVED");
-        assert!(out.status.success(), "{}", stderr_of(&out));
-    }
-    assert!(r.call(&["complete"]).status.success());
-    // The stored final text changes after the review was recorded.
-    let stored = shared_store(&r).join("reviews/a1.final.txt");
-    let original = fs::read(&stored).unwrap();
-    fs::write(&stored, b"tampered").unwrap();
-    let done = r.call(&["complete"]);
-    assert_eq!(done.status.code(), Some(1));
-    assert!(json_out(&done)["missing"]
-        .to_string()
-        .contains("hook-stop receipt"));
-    fs::write(&stored, &original).unwrap();
-    assert!(r.call(&["complete"]).status.success());
-    let path = dir.join("sdk-contract.json");
-    let mut review: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    review["reviewer_report_sha256"] = json!("0".repeat(64));
-    fs::write(&path, review.to_string()).unwrap();
-    let done = r.call(&["complete"]);
-    assert_eq!(done.status.code(), Some(1));
-    assert!(json_out(&done)["missing"]
-        .to_string()
-        .contains("hook-stop receipt"));
-    // A stored role that is not the scope's role is refused as well.
-    review["reviewer_role"] = json!("embedded-arch-reviewer");
-    fs::write(&path, review.to_string()).unwrap();
-    let done = r.call(&["complete"]);
-    assert!(json_out(&done)["missing"]
-        .to_string()
-        .contains("reviewer_role"));
-}
-
-#[test]
-fn review_provenance_accepts_receipts_from_a_linked_worktree() {
-    let mut r = Repo::new();
-    // Hooks read the policy of the root they run in, so the roles are committed before the worktree
-    // is created: the main root and the worktree then read the same provenance settings.
-    r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
-    r.config["require_review_provenance"] = json!(true);
-    r.save();
-    r.git(&["add", "."]);
-    r.git(&[
-        "-c",
-        "user.name=Harness Test",
-        "-c",
-        "user.email=harness@example.invalid",
-        "commit",
-        "-qm",
-        "provenance roles",
-    ]);
-    let parent = tempfile::tempdir().unwrap();
-    let wt_path = parent.path().join("wt");
-    r.git(&[
-        "worktree",
-        "add",
-        "-q",
-        "-b",
-        "wt-branch",
-        wt_path.to_str().unwrap(),
-    ]);
-    let mut wt = Repo {
-        _dir: parent,
-        root: fs::canonicalize(&wt_path).unwrap(),
-        config: r.config.clone(),
-    };
-    let dir = provenance_task(&mut wt);
-    // Reviewer hooks fire in the main root, as in a session; verdicts are recorded from the worktree.
-    for (role, scope, agent) in [
-        ("sdk-contract-reviewer", "sdk-contract", "w1"),
-        ("embedded-arch-reviewer", "embedded-compatibility", "w2"),
-    ] {
-        role_event(&r, role);
-        let (_, text) = reviewer_report(&wt, &dir, role, scope, "APPROVED");
-        stop_event_as(&r, role, agent, &text);
-        let out = review_with_report(&wt, scope, "APPROVED");
-        assert!(out.status.success(), "{}", stderr_of(&out));
-        assert!(dir.join(format!("{scope}.json")).is_file());
-    }
-    assert!(shared_store(&r).join("reviews/w1.final.txt").is_file());
-    let done = wt.call(&["complete"]);
-    assert!(done.status.success(), "{}", stderr_of(&done));
-}
-
-#[test]
-fn task_open_in_one_checkout_keeps_texts_another_worktree_still_needs() {
-    let mut r = Repo::new();
-    r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
-    r.config["require_review_provenance"] = json!(true);
-    r.save();
-    r.git(&["add", "."]);
-    r.git(&[
-        "-c",
-        "user.name=Harness Test",
-        "-c",
-        "user.email=harness@example.invalid",
-        "commit",
-        "-qm",
-        "provenance roles",
-    ]);
-    let parent = tempfile::tempdir().unwrap();
-    let wt_path = parent.path().join("wt");
-    r.git(&[
-        "worktree",
-        "add",
-        "-q",
-        "-b",
-        "wt-branch",
-        wt_path.to_str().unwrap(),
-    ]);
-    let mut wt = Repo {
-        _dir: parent,
-        root: fs::canonicalize(&wt_path).unwrap(),
-        config: r.config.clone(),
-    };
-    // The worktree reviews its task; its reviewers' texts are stored in the shared store.
-    let dir = provenance_task(&mut wt);
-    for (role, scope, agent) in [
-        ("sdk-contract-reviewer", "sdk-contract", "w1"),
-        ("embedded-arch-reviewer", "embedded-compatibility", "w2"),
-    ] {
-        role_event(&r, role);
-        let (_, text) = reviewer_report(&wt, &dir, role, scope, "APPROVED");
-        stop_event_as(&r, role, agent, &text);
-        let out = review_with_report(&wt, scope, "APPROVED");
-        assert!(out.status.success(), "{}", stderr_of(&out));
-    }
-    // Age the stored texts past retention, and plant one that no active task references.
-    let store = shared_store(&r).join("reviews");
-    let backdate = |path: &Path| {
-        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
-            .unwrap();
-    };
-    for name in ["w1", "w2"] {
-        backdate(&store.join(format!("{name}.final.txt")));
-    }
-    fs::write(store.join("orphan.final.txt"), "orphan").unwrap();
-    backdate(&store.join("orphan.final.txt"));
-    // Opening a task in the main checkout prunes by age, but not what the worktree's task needs.
-    open_task(&r);
-    assert!(store.join("w1.final.txt").is_file());
-    assert!(store.join("w2.final.txt").is_file());
-    assert!(!store.join("orphan.final.txt").exists());
-    let done = wt.call(&["complete"]);
-    assert!(done.status.success(), "{}", stderr_of(&done));
-}
-
-#[test]
-fn activity_and_self_check_show_shared_reviewer_receipts_with_their_store() {
-    let mut r = Repo::new();
-    r.config["review_roles"] = json!({"embedded-compatibility":"embedded-arch-reviewer"});
-    r.config["require_review_provenance"] = json!(true);
-    r.save();
-    role_event(&r, "embedded-arch-reviewer");
-    stop_event_as(&r, "embedded-arch-reviewer", "x1", "Verdict text.");
-    let activity = json_out(&r.call(&["activity", "--limit", "200"]));
-    let events = activity["events"].as_array().unwrap();
-    assert!(
-        events.iter().any(|e| e["store"] == "shared"
-            && e["operation"] == "hook-stop:embedded-arch-reviewer"),
-        "{activity}"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| e["store"] == "local" && e["operation"] == "hook:subagent-stop"),
-        "{activity}"
-    );
-    let check = json_out(&r.call(&["self-check"]));
-    assert!(
-        check["reported_roles"]
-            .to_string()
-            .contains("embedded-arch-reviewer"),
-        "{check}"
-    );
-}
-
-#[test]
-fn stale_plan_blocks_review_and_verify_all() {
-    let r = Repo::new();
-    let (task, _) = open_task(&r);
-    let mut t: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
-    t["requirements"][0]["outcome"] = json!("Changed after planning");
-    fs::write(&task, t.to_string()).unwrap();
-    assert_eq!(r.call(&["task-verify"]).status.code(), Some(2));
-    assert_eq!(
-        r.call(&[
-            "task-review",
-            "--scope",
-            "sdk-contract",
-            "--status",
-            "APPROVED"
-        ])
-        .status
-        .code(),
-        Some(2)
-    );
-}
-
-#[test]
-fn plan_stale_block_suggests_the_full_task_plan_argv() {
-    let r = Repo::new();
-    let task = task_input(&r);
-    let dir = task.parent().unwrap().to_path_buf();
-    let plan = dir.join("plan.json");
-    let (task_s, plan_s) = (task.to_str().unwrap(), plan.to_str().unwrap());
-    assert!(r
-        .call(&["task-plan", "--input", task_s, "--output", plan_s])
-        .status
-        .success());
-    let mut t: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
-    t["requirements"][0]["outcome"] = json!("Changed after planning");
-    fs::write(&task, t.to_string()).unwrap();
-    let out = r.call(&[
-        "task-open",
-        "--input",
-        task_s,
-        "--plan",
-        plan_s,
-        "--reviews-dir",
-        dir.to_str().unwrap(),
-        "--json",
-    ]);
-    assert_eq!(out.status.code(), Some(2));
-    let error = json_out(&out)["error"].clone();
-    assert_eq!(error["reason"], "plan_stale");
-    let argv = error["next_argv"].as_array().expect("next_argv present");
-    assert_eq!(argv[0], "task-plan");
-    assert_eq!(argv[1], "--input");
-    assert_eq!(argv[3], "--output");
-    assert!(argv.iter().all(|a| !a.as_str().unwrap().is_empty()));
-}
-
-#[test]
-fn plan_stale_block_never_emits_an_empty_argument_for_unknown_paths() {
-    let r = Repo::new();
-    let (task, _) = open_task(&r);
-    let active = r.root().join(".harness/active-task.json");
-    let mut pointer: Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
-    pointer.as_object_mut().unwrap().remove("plan");
-    fs::write(&active, pointer.to_string()).unwrap();
-    let mut t: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
-    t["requirements"][0]["outcome"] = json!("Changed after planning");
-    fs::write(&task, t.to_string()).unwrap();
-    // Foreground task-verify reports in text; an empty argument would appear as `''`.
-    let out = r.call(&["task-verify"]);
-    assert_eq!(out.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !stderr.contains("''") && !stderr.contains("--output  "),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn progress_wait_returns_on_finish_and_detects_dead_owner() {
-    let r = Repo::new();
-    let (_, record) = r.verify();
-    let waited = r.call(&["progress", "--wait", "--json", "--timeout", "5"]);
-    assert!(waited.status.success());
-    assert_eq!(json_out(&waited)["run_id"], record["run_id"]);
-    // A snapshot left "running" by a dead process must not block waiting.
-    let id = "run-orphan-1";
-    let run = r.root().join(".harness/runs").join(id);
-    fs::create_dir_all(&run).unwrap();
-    fs::write(r.root().join(".harness/current"), id).unwrap();
-    fs::write(
-        run.join("progress.json"),
-        json!({"run_id":id,"owner_pid":2147483646,"status":"running","finished_stages":0,"total_stages":1,"stages":[]}).to_string(),
-    )
-    .unwrap();
-    let orphan = r.call(&["progress", "--wait", "--json", "--timeout", "5"]);
-    assert_eq!(orphan.status.code(), Some(1));
-    assert_eq!(json_out(&orphan)["orphaned"], true);
-    // Without --wait the snapshot is returned as before.
-    assert!(r.call(&["progress"]).status.success());
-}
-
-/// `progress --wait RUN` reads the named run, not the latest one, and a bare `--wait` reads the
-/// latest. The older run failed and the newer passed, so ignoring RUN flips an exit code.
-#[test]
-fn progress_wait_reads_the_named_run_not_the_latest() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("fail");
-    r.save();
-    let older = r.call(&["verify", "--json"]);
-    assert_eq!(older.status.code(), Some(1));
-    let older_id = json_out(&older)["run_id"].as_str().unwrap().to_string();
-    r.config["stages"]["build"] = fixture_args("pass");
-    r.save();
-    let newer = r.call(&["verify", "--json"]);
-    assert_eq!(newer.status.code(), Some(0));
-    let newer_id = json_out(&newer)["run_id"].as_str().unwrap().to_string();
-    assert_ne!(older_id, newer_id);
-
-    let o = r.call(&["progress", "--wait", "--json", &older_id, "--timeout", "5"]);
-    assert_eq!(o.status.code(), Some(1), "{}", json_out(&o));
-    assert_eq!(json_out(&o)["run_id"], older_id.as_str());
-    assert_eq!(json_out(&o)["status"], "failed");
-    // RUN may also come before the flag, with --timeout in between.
-    let o = r.call(&["progress", &older_id, "--wait", "--timeout", "5"]);
-    assert_eq!(o.status.code(), Some(1));
-    let o = r.call(&["progress", "--wait", "--json", &newer_id, "--timeout", "5"]);
-    assert_eq!(o.status.code(), Some(0));
-    assert_eq!(json_out(&o)["run_id"], newer_id.as_str());
-    let o = r.call(&["progress", "--wait", "--json", "--timeout", "5"]);
-    assert_eq!(o.status.code(), Some(0));
-    assert_eq!(json_out(&o)["run_id"], newer_id.as_str(), "latest run");
-}
-
-/// A stage that reports `applicable:false` has its own status, never counts as coverage, and the
-/// profile summary names it. The profile itself stays non-failing.
-#[cfg(unix)]
-#[test]
-fn not_applicable_stage_has_own_status_and_supplies_no_coverage() {
-    let mut r = Repo::new();
-    r.config["stages"]["test"] = json!({"argv":["sh","-c","echo '{\"applicable\":false,\"reason\":\"nothing changed\"}' > \"$0\"","{run}/na.json"],"needs":["build"],"coverage":["unit"],"report":"{run}/na.json"});
-    r.save();
-    let out = r.call(&["verify"]);
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "{text}");
-    assert!(text.contains("NOT_APPLICABLE test"), "{text}");
-    assert!(text.contains("NOT_APPLICABLE nothing changed"), "{text}");
-    assert!(
-        text.contains("PASSED (2 stages, 1 not applicable)"),
-        "summary names the skip: {text}"
-    );
-    let out = r.call(&["verify", "--json"]);
-    let v = json_out(&out);
-    assert_eq!(v["status"], "passed");
-    let s = stages(&v, "test");
-    assert_eq!(s["status"], "not_applicable");
-    assert_eq!(s["coverage"], json!([]));
-    assert_eq!(stages(&v, "build")["status"], "passed");
-    // The skip supplies no coverage: the task requirement `unit` stays unverified.
-    let task = task_input_cited(&r);
-    let plan = r.root().join(".harness/task/plan.json");
-    let args = [
-        "--input",
-        task.to_str().unwrap(),
-        "--plan",
-        plan.to_str().unwrap(),
-    ];
-    let mut plan_args = vec!["task-plan", "--output", plan.to_str().unwrap()];
-    plan_args.extend(["--input", task.to_str().unwrap()]);
-    assert!(r.call(&plan_args).status.success());
-    let mut status = vec!["task-status"];
-    status.extend(args);
-    let out = r.call(&status);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(json_out(&out)["requirements"][0]["verified"], false);
-}
-
-/// Records written before `not_applicable` existed read as `passed` with `applicable:false`;
-/// they deserialize and still supply no coverage.
-#[cfg(unix)]
-#[test]
-fn legacy_skipped_record_supplies_no_coverage() {
-    let mut r = Repo::new();
-    r.config["stages"]["test"] = json!({"argv":["sh","-c","echo '{\"applicable\":false,\"reason\":\"nothing changed\"}' > \"$0\"","{run}/na.json"],"needs":["build"],"coverage":["unit"],"report":"{run}/na.json"});
-    r.save();
-    let v = json_out(&r.call(&["verify", "--json"]));
-    // Rewrite the run's record the way the previous harness wrote it.
-    let id = v["run_id"].as_str().unwrap();
-    let path = r.root().join(".harness/runs").join(id).join("verify.json");
-    let mut rec: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    for s in rec["stages"].as_array_mut().unwrap() {
-        if s["id"] == "test" {
-            s["status"] = json!("passed");
-            s["coverage"] = json!(["unit"]);
-        }
-    }
-    fs::write(&path, rec.to_string()).unwrap();
-    let task = task_input_cited(&r);
-    let plan = r.root().join(".harness/task/plan.json");
-    assert!(r
-        .call(&[
-            "task-plan",
-            "--input",
-            task.to_str().unwrap(),
-            "--output",
-            plan.to_str().unwrap()
-        ])
-        .status
-        .success());
-    let out = r.call(&[
-        "task-status",
-        "--input",
-        task.to_str().unwrap(),
-        "--plan",
-        plan.to_str().unwrap(),
-    ]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(json_out(&out)["requirements"][0]["verified"], false);
 }
 
 /// `--extra-arg` accepts only arguments that cannot load or run code.
@@ -5793,74 +6946,6 @@ fn cpp_tidy_extra_arg_allowlist() {
         let (code, text) = t.run(&args);
         assert_eq!(code, 0, "{group:?} must be accepted: {text}");
     }
-}
-
-#[test]
-fn agent_model_override_is_denied_only_against_a_pinned_agent() {
-    let mut r = Repo::new();
-    r.config["hooks"]["agent_model_guard"] = json!({"agents_dir":".claude/agents"});
-    r.save();
-    let agents = r.root().join(".claude/agents");
-    fs::create_dir_all(&agents).unwrap();
-    let agent = |name: &str, front: &str| {
-        fs::write(
-            agents.join(format!("{name}.md")),
-            format!("---\nname: {name}\n{front}---\nbody\nmodel: opus\n"),
-        )
-        .unwrap();
-    };
-    agent("pinned", "model: sonnet\n");
-    agent(
-        "quoted",
-        "description: \"a: b\"\nmodel: \"Haiku\"  # tier\n",
-    );
-    agent("unpinned", "color: blue\n");
-    let ask = |kind: &str, model: Option<&str>| -> Value {
-        let mut input = json!({"prompt":"x","subagent_type":kind});
-        if let Some(m) = model {
-            input["model"] = json!(m);
-        }
-        let out = r.hook("pre-tool", &json!({"tool_name":"Agent","tool_input":input}));
-        assert!(out.status.success(), "{kind}");
-        if out.stdout.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&out.stdout).unwrap()
-        }
-    };
-    let denied = ask("pinned", Some("opus"));
-    assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
-    let reason = denied["hookSpecificOutput"]["permissionDecisionReason"]
-        .as_str()
-        .unwrap();
-    for needle in ["pinned", "sonnet", "opus", "Omit", "maintainer"] {
-        assert!(reason.contains(needle), "{needle}: {reason}");
-    }
-    assert!(ask("pinned", None).is_null());
-    assert!(ask("pinned", Some("Sonnet")).is_null());
-    assert!(ask("unpinned", Some("opus")).is_null());
-    assert!(ask("no-such-agent", Some("opus")).is_null());
-    assert!(ask("caveman:cavecrew-builder", Some("opus")).is_null());
-    assert!(ask("../pinned", Some("opus")).is_null());
-    // Quoted value with trailing comment resolves to the pin, case-insensitively.
-    assert!(ask("quoted", Some("haiku")).is_null());
-    let q = ask("quoted", Some("opus"));
-    assert_eq!(q["hookSpecificOutput"]["permissionDecision"], "deny");
-    // Only the frontmatter counts, never a later body line.
-    assert!(ask("unpinned", Some("sonnet")).is_null());
-    // Without the config section the guard is inert.
-    let plain = Repo::new();
-    fs::create_dir_all(plain.root().join(".claude/agents")).unwrap();
-    fs::copy(
-        agents.join("pinned.md"),
-        plain.root().join(".claude/agents/pinned.md"),
-    )
-    .unwrap();
-    let out = plain.hook(
-        "pre-tool",
-        &json!({"tool_name":"Agent","tool_input":{"subagent_type":"pinned","model":"opus"}}),
-    );
-    assert!(out.status.success() && out.stdout.is_empty());
 }
 
 const DRIFT_HEADER: &str = "#define PUBNUB_API\n\
@@ -5944,6 +7029,8 @@ fn cpp_drift_new_symbol_fails_until_mapped() {
         text.contains("unmapped") && text.contains("pubnub_new_call"),
         "{text}"
     );
+    // The header is named with `/` on every system.
+    assert!(text.contains("DRIFT include/pubnub/demo.h:"), "{text}");
     let manifest = DRIFT_MANIFEST.replace(
         "| `pubnub_one` | `Client::one()` |\n",
         "| `pubnub_one` | `Client::one()` |\n| `pubnub_new_call` | `Client::new_call()` |\n",
@@ -6139,14 +7226,14 @@ impl LauncherFixture {
             self.r.root().display(),
             self.launcher.display()
         );
-        let out = Command::new("bash").args(["-c", &script]).output().unwrap();
+        let out = bash_command().args(["-c", &script]).output().unwrap();
         assert!(out.status.success());
         let mut stamp = self.binary.clone().into_os_string();
         stamp.push(".srchash");
         fs::write(stamp, out.stdout).unwrap();
     }
     fn call(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let mut cmd = Command::new("bash");
+        let mut cmd = bash_command();
         cmd.arg(&self.launcher)
             .args(args)
             .env_remove("HARNESS_BIN")
@@ -6243,41 +7330,6 @@ fn launcher_preserved_mtime_content_change_is_stale() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("fixture binary"));
 }
 
-#[test]
-fn stale_binary_record_is_not_current_evidence() {
-    let r = Repo::new();
-    let fresh = |r: &Repo| {
-        r.call(&["review-pack", "--profile", "phase"])
-            .status
-            .success()
-    };
-    let stale = Command::new(BIN)
-        .env_remove("HARNESS_LAUNCHER")
-        .env_remove("HARNESS_CONFIG")
-        .arg("--root")
-        .arg(r.root())
-        .args(["verify", "--profile", "phase"])
-        .env("HARNESS_STALE_BINARY", "1")
-        .output()
-        .unwrap();
-    assert!(stale.status.success());
-    let latest = fs::read_to_string(r.root().join(".harness/latest")).unwrap();
-    let rec: Value = serde_json::from_slice(
-        &fs::read(
-            r.root()
-                .join(format!(".harness/runs/{}/verify.json", latest.trim())),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(rec["stale_binary"], true);
-    let explain = r.call(&["explain", latest.trim()]);
-    assert!(String::from_utf8_lossy(&explain.stdout).contains("stale_binary: true"));
-    assert!(!fresh(&r), "a stale-binary run must not count as current");
-    assert!(r.call(&["verify", "--profile", "phase"]).status.success());
-    assert!(fresh(&r), "a normal run is current");
-}
-
 #[cfg(unix)]
 #[test]
 fn launcher_auto_bootstrap_is_opt_in_and_never_for_hooks() {
@@ -6293,7 +7345,7 @@ fn launcher_auto_bootstrap_is_opt_in_and_never_for_hooks() {
         ),
     );
     let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
-    let log = f.r.root().join(".harness/bootstrap.log");
+    let log = f.r.runtime().join("bootstrap.log");
     // Default: no implicit build.
     let out = f.call(&["verify"], &[("PATH", &path)]);
     assert_eq!(out.status.code(), Some(2));
@@ -6315,6 +7367,643 @@ fn launcher_auto_bootstrap_is_opt_in_and_never_for_hooks() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("bootstrap:"));
     assert!(log.exists());
     assert!(f.call(&["verify"], &[("PATH", &path)]).status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_uses_git_runtime_without_git_state_file() {
+    let f = LauncherFixture::new();
+    let bin_dir = f.r.root().join("stubs");
+    write_exec(
+        &bin_dir.join("cargo"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = build ]; then\nprintf '#!/usr/bin/env bash\\nprintf \"fixture binary\\\\n\"\\n' > '{0}'\nchmod 755 '{0}'\nfi\nexit 0\n",
+            f.binary.display()
+        ),
+    );
+    let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+    assert!(!f.r.root().join("tools/harness/git-state").exists());
+    let out = f.call(&["bootstrap"], &[("PATH", &path)]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(f.r.runtime().join("bootstrap.log").exists());
+    assert!(!f.r.root().join(".harness").exists());
+}
+
+/// Stub `sha256sum` and `shasum` that come first on PATH. Each logs one line per call of the
+/// hash's final stage (a call without an existing file among its arguments), then runs the real
+/// tool. Returns the PATH value and the log.
+#[cfg(unix)]
+fn hasher_stubs(f: &LauncherFixture) -> (String, PathBuf) {
+    let stubs = f.r.root().join("hash-stubs");
+    let log = f.r.root().join("hash-calls");
+    let path = std::env::var("PATH").unwrap();
+    let real = |name: &str| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|p| p.is_file())
+    };
+    let (sha256sum, shasum) = (real("sha256sum"), real("shasum"));
+    let prologue = format!(
+        "#!/bin/sh\nlog=1\nfor a in \"$@\"; do if [ -f \"$a\" ]; then log=0; fi; done\nif [ \"$log\" = 1 ]; then echo call >> '{}'; fi\n",
+        log.display()
+    );
+    let sha256 = match (&sha256sum, &shasum) {
+        (Some(real), _) => format!("exec '{}' \"$@\"\n", real.display()),
+        (None, Some(real)) => format!("exec '{}' -a 256 \"$@\"\n", real.display()),
+        (None, None) => panic!("neither sha256sum nor shasum is on PATH"),
+    };
+    write_exec(&stubs.join("sha256sum"), &format!("{prologue}{sha256}"));
+    if let Some(real) = &shasum {
+        write_exec(
+            &stubs.join("shasum"),
+            &format!("{prologue}exec '{}' \"$@\"\n", real.display()),
+        );
+    }
+    (format!("{}:{path}", stubs.display()), log)
+}
+
+#[cfg(unix)]
+fn hash_calls(log: &Path) -> usize {
+    fs::read_to_string(log)
+        .map(|s| s.lines().count())
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_does_not_hash_sources_for_tool_and_prompt_hooks() {
+    let f = LauncherFixture::new();
+    let (path, log) = hasher_stubs(&f);
+    for event in ["pre-tool", "post-edit", "prompt-start", "session-end"] {
+        let _ = fs::remove_file(&log);
+        let out = f.call(&["hook", event], &[("PATH", &path)]);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("fixture binary"),
+            "hook {event}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(hash_calls(&log), 0, "hook {event} hashed the sources");
+    }
+    // The stubs do count: a command still hashes.
+    let _ = fs::remove_file(&log);
+    f.call(&["status"], &[("PATH", &path)]);
+    assert!(hash_calls(&log) >= 1, "the hasher stubs were not reached");
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_still_hashes_for_session_start_stop_subagent_and_commands() {
+    let f = LauncherFixture::new();
+    let (path, log) = hasher_stubs(&f);
+    for args in [
+        vec!["hook", "session-start"],
+        vec!["hook", "stop"],
+        vec!["hook", "subagent-start"],
+        vec!["status"],
+    ] {
+        let _ = fs::remove_file(&log);
+        let out = f.call(&args, &[("PATH", &path)]);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("fixture binary"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(hash_calls(&log) >= 1, "{args:?} did not hash the sources");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_looks_up_prettier_only_for_markdown_check_and_doctor() {
+    let f = LauncherFixture::new();
+    fs::write(
+        f.r.root().join(".pre-commit-config.yaml"),
+        "repos:\n  - repo: local\n    hooks:\n      - id: prettier\n        additional_dependencies: [prettier@3.6.2]\n",
+    )
+    .unwrap();
+    let home = f.r.root().join("pre-commit-home");
+    let log = f.r.root().join("prettier-calls");
+    write_exec(
+        &home.join("repo1/node_env-default/bin/prettier"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = --version ]; then echo 3.6.2; fi\n",
+            log.display()
+        ),
+    );
+    // The launcher treats an empty HARNESS_PRETTIER as unset.
+    let env = [
+        ("PRE_COMMIT_HOME", home.to_str().unwrap()),
+        ("HARNESS_PRETTIER", ""),
+    ];
+    for (args, looked_up) in [
+        (vec!["status"], false),
+        (vec!["verify", "--profile", "edit"], false),
+        (vec!["check", "markdown"], true),
+        (vec!["doctor", "--tools"], true),
+    ] {
+        let _ = fs::remove_file(&log);
+        let out = f.call(&args, &env);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("fixture binary"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(log.exists(), looked_up, "prettier lookup for {args:?}");
+    }
+}
+
+#[test]
+fn commit_selection_source_lives_under_checks() {
+    let harness = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(harness.join("checks/commit_selection.rs").is_file());
+    assert!(!harness.join("commit_selection.rs").exists());
+    let lib = fs::read_to_string(harness.join("checks/lib.rs")).unwrap();
+    assert!(
+        !lib.contains("#[path"),
+        "checks/lib.rs still includes a source by #[path]"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bootstrap_hashes_sources_once() {
+    let f = LauncherFixture::new();
+    let (hash_path, log) = hasher_stubs(&f);
+    let bin_dir = f.r.root().join("stubs");
+    write_exec(
+        &bin_dir.join("cargo"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = build ]; then\nprintf '#!/usr/bin/env bash\\nprintf \"fixture binary\\\\n\"\\n' > '{0}'\nchmod 755 '{0}'\nfi\nexit 0\n",
+            f.binary.display()
+        ),
+    );
+    let path = format!("{}:{hash_path}", bin_dir.display());
+    let out = f.call(&["bootstrap"], &[("PATH", &path)]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        hash_calls(&log),
+        1,
+        "bootstrap hashed the sources more than once"
+    );
+    let mut previous = f.binary.clone().into_os_string();
+    previous.push(".previous");
+    assert!(
+        !Path::new(&previous).exists(),
+        "a successful bootstrap keeps no previous binary"
+    );
+}
+
+/// With the binary missing, the launcher still denies the tools the hook judges, and leaves alone
+/// the tools that no rule judges (`TodoWrite`, `BashOutput`, a tool of an MCP server), so that the
+/// output of a background `bootstrap` can be read.
+#[cfg(unix)]
+#[test]
+fn a_missing_binary_leaves_the_unjudged_host_tools_alone() {
+    use std::io::Write;
+    let f = LauncherFixture::new();
+    fs::remove_file(&f.binary).unwrap();
+    let hook = |tool: &str| {
+        let mut child = bash_command()
+            .arg(&f.launcher)
+            .args(["hook", "pre-tool"])
+            .env_remove("HARNESS_BIN")
+            .env_remove("HARNESS_STALE_OK")
+            .env_remove("HARNESS_AUTO_BOOTSTRAP")
+            .env_remove("HARNESS_CONFIG")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = json!({"tool_name": tool, "tool_input": {"command": "ls"}});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{tool}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for tool in ["TodoWrite", "BashOutput", "KillBash", "mcp__fs__write_file"] {
+        assert!(!hook(tool).contains("\"deny\""), "{tool}");
+    }
+    for tool in [
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+        "Bash",
+        "Agent",
+        "Task",
+        "",
+    ] {
+        assert!(hook(tool).contains("Harness unavailable"), "{tool}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_bootstrap_keeps_the_previous_binary_as_stale() {
+    use std::io::Write;
+    let f = LauncherFixture::new();
+    // The hash now differs from the stamp, so bootstrap runs its clean step before the build.
+    f.write_top("fn main() { changed(); }\n");
+    let bin_dir = f.r.root().join("stubs");
+    write_exec(
+        &bin_dir.join("cargo"),
+        "#!/bin/sh\nif [ \"$1\" = build ]; then exit 1; fi\nexit 0\n",
+    );
+    let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+    let installed = fs::read(&f.binary).unwrap();
+    let out = f.call(&["bootstrap"], &[("PATH", &path)]);
+    assert!(!out.status.success(), "the stub build fails");
+    assert_eq!(
+        fs::read(&f.binary).ok(),
+        Some(installed),
+        "a failed build must keep the previous binary"
+    );
+    let mut child = bash_command()
+        .arg(&f.launcher)
+        .args(["hook", "pre-tool"])
+        .env_remove("HARNESS_BIN")
+        .env_remove("HARNESS_STALE_OK")
+        .env_remove("HARNESS_AUTO_BOOTSTRAP")
+        .env_remove("HARNESS_CONFIG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"tool_name":"Edit","tool_input":{}}"#)
+        .unwrap();
+    let hook = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&hook.stdout);
+    assert!(!stdout.contains("Harness unavailable"), "{stdout}");
+    assert!(stdout.contains("fixture binary"), "{stdout}");
+    let check = f.call(&["self-check"], &[]);
+    assert_eq!(check.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["ready"], false);
+    assert_eq!(report["runner_fresh"], false);
+}
+
+/// The path of a file next to the fixture binary: `harness<suffix>`.
+#[cfg(unix)]
+fn beside_binary(f: &LauncherFixture, suffix: &str) -> PathBuf {
+    let mut path = f.binary.clone().into_os_string();
+    path.push(suffix);
+    PathBuf::from(path)
+}
+
+/// A stub `cargo` in `stubs/` that logs its arguments; for `build` it runs `on_build`, a shell
+/// fragment in which `$BIN` is the fixture binary. Returns the stub folder and the log.
+#[cfg(unix)]
+fn logging_cargo(f: &LauncherFixture, on_build: &str) -> (PathBuf, PathBuf) {
+    let bin_dir = f.r.root().join("stubs");
+    let log = f.r.root().join("cargo-calls");
+    write_exec(
+        &bin_dir.join("cargo"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nBIN='{}'\nif [ \"$1\" = build ]; then\n{on_build}\nfi\nexit 0\n",
+            log.display(),
+            f.binary.display()
+        ),
+    );
+    (bin_dir, log)
+}
+
+/// What a successful stub build does: write a new runnable fixture binary.
+#[cfg(unix)]
+const STUB_BUILD: &str =
+    "printf '#!/usr/bin/env bash\\nprintf \"fixture binary\\\\n\"\\n' > \"$BIN\"\nchmod 755 \"$BIN\"";
+
+/// A PATH value with one folder that links the tools the launcher and the stubs need and holds
+/// no hash tool (`sha256sum`, `shasum`, `cksum`).
+#[cfg(unix)]
+fn path_without_hash_tools(f: &LauncherFixture, cargo_dir: &Path) -> String {
+    let dir = f.r.root().join("no-hash-tools");
+    fs::create_dir_all(&dir).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    for name in [
+        "bash", "sh", "env", "git", "dirname", "uname", "mkdir", "cat", "find", "sort", "xargs",
+        "cut", "cp", "mv", "rm", "grep", "chmod",
+    ] {
+        let real = std::env::split_paths(&path)
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("{name} is not on PATH"));
+        std::os::unix::fs::symlink(real, dir.join(name)).unwrap();
+    }
+    for name in ["sha256sum", "shasum", "cksum"] {
+        assert!(!dir.join(name).exists());
+    }
+    format!("{}:{}", cargo_dir.display(), dir.display())
+}
+
+/// Every cargo the launcher starts, itself or through the runner, gets the version pinned in the
+/// shared workspace's `rust-toolchain.toml`, wherever the caller stands; the caller's own
+/// `RUSTUP_TOOLCHAIN` wins.
+#[cfg(unix)]
+#[test]
+fn launcher_exports_the_pinned_rust_toolchain() {
+    let f = LauncherFixture::new();
+    let show = "printf 'toolchain=%s\\n' \"${RUSTUP_TOOLCHAIN-unset}\"";
+    write_exec(&f.binary, &format!("#!/usr/bin/env bash\n{show}\n"));
+    let (bin_dir, log) = logging_cargo(&f, STUB_BUILD);
+    let stub = bin_dir.join("cargo");
+    let body = fs::read_to_string(&stub).unwrap();
+    let shown = format!("#!/bin/sh\n{show} >> '{}'\n", log.display());
+    write_exec(&stub, &body.replacen("#!/bin/sh\n", &shown, 1));
+    let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+    let elsewhere = tempfile::tempdir().unwrap();
+    let call = |command: &str, explicit: Option<&str>| {
+        let mut cmd = bash_command();
+        cmd.arg(&f.launcher)
+            .arg(command)
+            .current_dir(elsewhere.path())
+            .env("PATH", &path)
+            .env_remove("HARNESS_BIN")
+            .env_remove("RUSTUP_TOOLCHAIN");
+        if let Some(version) = explicit {
+            cmd.env("RUSTUP_TOOLCHAIN", version);
+        }
+        let out = cmd.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "{command}: {text}");
+        text
+    };
+    // Without a toolchain file nothing is set.
+    assert!(call("version", None).contains("toolchain=unset"));
+    let file = f.r.root().join("tools/harness-cli/rust-toolchain.toml");
+    fs::write(&file, "[toolchain]\nchannel = \"1.90.1\"\n").unwrap();
+    assert!(call("version", None).contains("toolchain=1.90.1"));
+    assert!(call("version", Some("1.88.0")).contains("toolchain=1.88.0"));
+    call("bootstrap", None);
+    let calls = fs::read_to_string(&log).unwrap();
+    let seen: Vec<&str> = calls
+        .lines()
+        .filter(|l| l.starts_with("toolchain="))
+        .collect();
+    assert!(seen.len() >= 2, "{calls}");
+    assert!(seen.iter().all(|l| *l == "toolchain=1.90.1"), "{calls}");
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_treats_an_empty_hash_or_stamp_as_stale() {
+    let f = LauncherFixture::new();
+    let (bin_dir, cargo_log) = logging_cargo(&f, STUB_BUILD);
+    let path = path_without_hash_tools(&f, &bin_dir);
+    let no_hash = [("PATH", path.as_str())];
+    let refused = |out: &Output, what: &str| {
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("fixture binary"),
+            "{what}: the binary ran"
+        );
+    };
+    let not_fresh = |out: &Output, what: &str| {
+        assert_eq!(out.status.code(), Some(1), "{what}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["ready"], false, "{what}");
+        assert_eq!(report["runner_fresh"], false, "{what}");
+    };
+
+    // Without any hash tool, bootstrap builds but has no hash to record: it fails.
+    let boot = f.call(&["bootstrap"], &no_hash);
+    assert!(
+        !boot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&boot.stderr)
+    );
+    refused(
+        &f.call(&["verify"], &no_hash),
+        "verify after a bootstrap without a hash tool",
+    );
+    not_fresh(
+        &f.call(&["self-check"], &no_hash),
+        "self-check after a bootstrap without a hash tool",
+    );
+    assert!(
+        String::from_utf8_lossy(&boot.stderr).contains(
+            "bootstrap: no hash tool found (need shasum or sha256sum); the binary cannot be marked current"
+        ),
+        "{}",
+        String::from_utf8_lossy(&boot.stderr)
+    );
+    assert_ne!(
+        fs::read_to_string(beside_binary(&f, ".srchash"))
+            .unwrap_or_default()
+            .trim(),
+        "",
+        "bootstrap must not write an empty stamp"
+    );
+
+    // An empty stamp never matches: not an empty hash, and not a real one.
+    for empty in ["", "\n"] {
+        fs::write(beside_binary(&f, ".srchash"), empty).unwrap();
+        refused(
+            &f.call(&["verify"], &no_hash),
+            "verify, empty stamp and no hash tool",
+        );
+        not_fresh(
+            &f.call(&["self-check"], &no_hash),
+            "self-check, empty stamp and no hash tool",
+        );
+        refused(
+            &f.call(&["verify"], &[]),
+            "verify, empty stamp and a working hash tool",
+        );
+        not_fresh(
+            &f.call(&["self-check"], &[]),
+            "self-check, empty stamp and a working hash tool",
+        );
+    }
+
+    // Without a stamp and without a hash tool the mtime fallback is not trusted either.
+    fs::remove_file(beside_binary(&f, ".srchash")).unwrap();
+    refused(
+        &f.call(&["verify"], &no_hash),
+        "verify, no stamp and no hash tool",
+    );
+
+    // Bootstrap with an empty hash against an empty stamp still cleans before it builds.
+    fs::write(beside_binary(&f, ".srchash"), "\n").unwrap();
+    fs::remove_file(&cargo_log).unwrap();
+    assert!(!f.call(&["bootstrap"], &no_hash).status.success());
+    let calls = fs::read_to_string(&cargo_log).unwrap();
+    assert!(
+        calls.lines().any(|l| l.starts_with("clean ")),
+        "no clean step: {calls}"
+    );
+    refused(
+        &f.call(&["verify"], &no_hash),
+        "verify after the second bootstrap without a hash tool",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bootstrap_fails_without_a_hash_tool() {
+    let f = LauncherFixture::new();
+    // Changed sources, so that a bootstrap with a hash tool would rebuild and stamp.
+    f.write_top("fn main() { changed(); }\n");
+    let (bin_dir, _) = logging_cargo(
+        &f,
+        "printf '#!/usr/bin/env bash\\nprintf \"new binary\\\\n\"\\n' > \"$BIN\"\nchmod 755 \"$BIN\"",
+    );
+    let path = path_without_hash_tools(&f, &bin_dir);
+    let previous = fs::read(&f.binary).unwrap();
+    let out = f.call(&["bootstrap"], &[("PATH", path.as_str())]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "bootstrap: no hash tool found (need shasum or sha256sum); the binary cannot be marked current"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read(&f.binary).unwrap(),
+        previous,
+        "the previous binary must stay"
+    );
+    // Control: with a hash tool the same bootstrap passes and installs the new binary.
+    let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+    let out = f.call(&["bootstrap"], &[("PATH", path.as_str())]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&fs::read(&f.binary).unwrap()).contains("new binary"));
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_restores_the_previous_binary_when_the_build_is_interrupted() {
+    use std::os::unix::process::ExitStatusExt;
+    let f = LauncherFixture::new();
+    // Changed sources: bootstrap deletes the binary in its clean step before the build.
+    f.write_top("fn main() { changed(); }\n");
+    // The build leaves a half-built binary behind and the bootstrap that started it gets TERM.
+    let (bin_dir, _) = logging_cargo(
+        &f,
+        "printf 'half-built\\n' > \"$BIN\"\nchmod 755 \"$BIN\"\nkill -TERM \"$PPID\"",
+    );
+    let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+    let installed = fs::read(&f.binary).unwrap();
+    let stamp = fs::read(beside_binary(&f, ".srchash")).unwrap();
+    let out = f.call(&["bootstrap"], &[("PATH", &path)]);
+    assert!(!out.status.success(), "an interrupted bootstrap must fail");
+    assert_eq!(
+        fs::read(&f.binary).ok(),
+        Some(installed),
+        "an interrupted build must put the previous binary back"
+    );
+    assert_eq!(
+        fs::read(beside_binary(&f, ".srchash")).ok(),
+        Some(stamp),
+        "the previous binary keeps its own stamp"
+    );
+    for suffix in [".previous", ".previous.srchash"] {
+        assert!(
+            !beside_binary(&f, suffix).exists(),
+            "harness{suffix} is left after the interrupted build"
+        );
+    }
+    assert_eq!(
+        out.status.signal(),
+        Some(15),
+        "bootstrap ends by the signal it received"
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("bootstrap: PASSED"));
+    // The sources changed, so the restored binary is stale.
+    let verify = f.call(&["verify"], &[]);
+    assert_eq!(verify.status.code(), Some(2));
+    let check = f.call(&["self-check"], &[]);
+    assert_eq!(check.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["runner_fresh"], false);
+
+    // After a build that finishes, the trap restores nothing: the new binary and stamp stay.
+    logging_cargo(&f, STUB_BUILD);
+    let out = f.call(&["bootstrap"], &[("PATH", &path)]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&fs::read(&f.binary).unwrap()).contains("fixture binary"));
+    assert!(!beside_binary(&f, ".previous").exists());
+    assert!(String::from_utf8_lossy(&f.call(&["verify"], &[]).stdout).contains("fixture binary"));
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_decides_clean_after_restoring_a_left_over_previous_binary() {
+    // What a bootstrap killed during its build leaves: no binary, only the previous copy and
+    // its stamp.
+    let left_over = |f: &LauncherFixture| {
+        fs::rename(&f.binary, beside_binary(f, ".previous")).unwrap();
+        fs::rename(
+            beside_binary(f, ".srchash"),
+            beside_binary(f, ".previous.srchash"),
+        )
+        .unwrap();
+    };
+    let cleaned = |f: &LauncherFixture| {
+        let (bin_dir, log) = logging_cargo(f, STUB_BUILD);
+        let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+        let out = f.call(&["bootstrap"], &[("PATH", &path)]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!beside_binary(f, ".previous").exists());
+        assert!(!beside_binary(f, ".previous.srchash").exists());
+        let calls = fs::read_to_string(log).unwrap();
+        assert!(calls.lines().any(|l| l.starts_with("build ")), "{calls}");
+        calls.lines().any(|l| l.starts_with("clean "))
+    };
+
+    // Changed sources: the restored stamp differs, so the local crates are cleaned.
+    let f = LauncherFixture::new();
+    f.write_top("fn main() { changed(); }\n");
+    left_over(&f);
+    assert!(cleaned(&f), "changed sources need a clean rebuild");
+
+    // Unchanged sources: the restored stamp matches, so nothing is cleaned.
+    let f = LauncherFixture::new();
+    left_over(&f);
+    assert!(
+        !cleaned(&f),
+        "a restored binary whose stamp matches the sources needs no clean rebuild"
+    );
 }
 
 /// A repo whose PATH holds stub package managers that log their arguments.
@@ -6364,6 +8053,7 @@ fn fix_env(r: &Repo, brew_exit: i32) -> (String, PathBuf) {
 fn fix_call(r: &Repo, os: &str, path: &str, args: &[&str]) -> Output {
     Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .arg("--root")
         .arg(r.root())
@@ -6392,6 +8082,204 @@ fn doctor_fix_prints_list_and_refuses_non_interactive_without_yes() {
     let out = fix_call(&r, "macos", &path, &["doctor", "--tools"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(!log.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_tools_prints_optional_tool_notes_without_changing_the_verdict() {
+    let r = Repo::new();
+    let (path, log) = fix_env(&r, 0);
+    // The isolated PATH has no ccache, so its note is deterministic.
+    let out = fix_call(&r, "macos", &path, &["doctor", "--tools"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("ccache: not found (optional). Compiler cache; not used. Install to speed up rebuilds: brew install ccache"),
+        "{text}"
+    );
+    // cmocka may be installed on the host (header probe): either form is valid.
+    assert!(
+        text.contains("cmocka: not found (optional). Tests fetch cmocka 2.0.2 with FetchContent. Install to skip the download: brew install cmocka")
+            || text.contains("ok     : cmocka "),
+        "{text}"
+    );
+    // Required tools are still missing, so the verdict stays 2 and nothing is installed.
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(!text.contains("tools: all present"), "{text}");
+    assert!(!log.exists());
+    // Linux with apt-get on PATH uses the apt line.
+    let out = fix_call(&r, "linux", &path, &["doctor", "--tools"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(
+        text.contains("Install to speed up rebuilds: sudo apt-get install ccache")
+            || text.contains("see the package manager documentation for cmocka and ccache"),
+        "{text}"
+    );
+}
+
+/// True when `line` starts with an ISO-8601 UTC timestamp with milliseconds and a tab.
+fn has_log_timestamp(line: &str) -> bool {
+    let shape = b"dddd-dd-ddTdd:dd:dd.dddZ\t";
+    let bytes = line.as_bytes();
+    if bytes.len() < shape.len() {
+        return false;
+    }
+    for (expected, byte) in shape.iter().zip(bytes) {
+        let matches = if *expected == b'd' {
+            byte.is_ascii_digit()
+        } else {
+            byte == expected
+        };
+        if !matches {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when some log line, after its timestamp, is exactly `text`.
+fn log_reports(log: &str, text: &str) -> bool {
+    let suffix = format!("\t{text}");
+    for line in log.lines() {
+        if has_log_timestamp(line) && line.ends_with(&suffix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run a stage named `sdk-configure` that prints its cache variables, under an isolated HOME and
+/// PATH. Return the repository (it owns the temporary directory) and the stage stdout log.
+#[cfg(unix)]
+fn run_configure_stage(with_ccache: bool, vars: &[(&str, &str)]) -> (Repo, String) {
+    let mut r = Repo::new();
+    r.config["stages"]["sdk-configure"] = fixture_args("env_report");
+    r.config["profiles"]["phase"] = json!(["test", "sdk-configure"]);
+    r.save();
+    let bin = r.root().join("configure-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let paths = std::env::var_os("PATH").unwrap();
+    let git = std::env::split_paths(&paths)
+        .map(|dir| dir.join("git"))
+        .find(|candidate| candidate.is_file())
+        .expect("git on PATH");
+    std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+    if with_ccache {
+        write_exec(&bin.join("ccache"), "#!/bin/sh\nexit 0\n");
+    }
+    let mut cmd = Command::new(BIN);
+    cmd.env_remove("HARNESS_LAUNCHER");
+    cmd.env_remove("HARNESS_TASK_JOB_ID");
+    cmd.env_remove("HARNESS_CONFIG");
+    cmd.env_remove("PUBNUB_FETCHCONTENT_CACHE");
+    cmd.env_remove("PUBNUB_CCACHE");
+    cmd.env_remove("XDG_CACHE_HOME");
+    cmd.env("HOME", r.root().join("home"));
+    cmd.env("PATH", &bin);
+    for (key, value) in vars {
+        cmd.env(key, value);
+    }
+    cmd.arg("--root").arg(r.root());
+    cmd.args(["verify", "--json"]);
+    let output = cmd.output().unwrap();
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
+    let stage = stages(&value, "sdk-configure");
+    assert_eq!(stage["status"], "passed", "{value}");
+    let log = fs::read_to_string(stage["stdout"].as_str().unwrap()).unwrap();
+    (r, log)
+}
+
+#[cfg(unix)]
+#[test]
+fn configure_stage_gets_default_fetchcontent_cache_env() {
+    let (r, log) = run_configure_stage(false, &[]);
+    let home = r.root().join("home");
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Caches")
+    } else {
+        home.join(".cache")
+    };
+    // The fixture stage is not a `cmake -B` stage, so its generator slug is `default`.
+    let cache = base.join("pubnub-sdk-c").join("fetchcontent-default");
+    assert!(!cache.starts_with(r.root().join(".git")), "outside .git");
+    let reported = format!("PUBNUB_FETCHCONTENT_CACHE={}", cache.display());
+    assert!(log_reports(&log, &reported), "{log}");
+    let announced = format!("harness: configure environment {reported}");
+    assert!(log_reports(&log, &announced), "{log}");
+    assert!(cache.is_dir(), "the harness creates the cache directory");
+    assert!(log_reports(&log, "PUBNUB_CCACHE=<unset>"), "{log}");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn configure_stage_honors_xdg_cache_home() {
+    let xdg = std::env::temp_dir().join(format!("pubnub-xdg-{}", std::process::id()));
+    let xdg_text = xdg.to_string_lossy().into_owned();
+    let (r, log) = run_configure_stage(false, &[("XDG_CACHE_HOME", &xdg_text)]);
+    let cache = xdg.join("pubnub-sdk-c").join("fetchcontent-default");
+    let reported = format!("PUBNUB_FETCHCONTENT_CACHE={}", cache.display());
+    assert!(log_reports(&log, &reported), "{log}");
+    assert!(cache.is_dir(), "the harness creates the cache directory");
+    assert!(!r.root().join("home").exists(), "HOME is not used");
+    let _ = fs::remove_dir_all(&xdg);
+}
+
+#[cfg(unix)]
+#[test]
+fn configure_stage_respects_explicit_empty_cache_env() {
+    let (r, log) = run_configure_stage(false, &[("PUBNUB_FETCHCONTENT_CACHE", "")]);
+    assert!(log_reports(&log, "PUBNUB_FETCHCONTENT_CACHE="), "{log}");
+    assert!(
+        !log.contains("configure environment PUBNUB_FETCHCONTENT_CACHE"),
+        "{log}"
+    );
+    assert!(
+        !r.root().join("home").exists(),
+        "no cache directory is created"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ccache_opt_in_is_injected_only_when_ccache_found() {
+    let (_found, log) = run_configure_stage(true, &[]);
+    assert!(log_reports(&log, "PUBNUB_CCACHE=1"), "{log}");
+    let (_missing, log) = run_configure_stage(false, &[]);
+    assert!(log_reports(&log, "PUBNUB_CCACHE=<unset>"), "{log}");
+    // A value the caller chose is kept even when ccache is available.
+    let (_chosen, log) = run_configure_stage(true, &[("PUBNUB_CCACHE", "0")]);
+    assert!(log_reports(&log, "PUBNUB_CCACHE=0"), "{log}");
+}
+
+#[test]
+fn stage_log_lines_carry_timestamp_prefix() {
+    let mut r = Repo::new();
+    r.config["stages"]["build"] = fixture_args("fail");
+    r.save();
+    let (_, value) = r.verify();
+    let build = stages(&value, "build");
+    assert_eq!(build["status"], "failed", "{value}");
+    let stderr = fs::read_to_string(build["stderr"].as_str().unwrap()).unwrap();
+    assert!(
+        log_reports(&stderr, "error: deliberate fixture failure"),
+        "{stderr}"
+    );
+    let diagnostics = build["diagnostics"].to_string();
+    assert!(
+        !diagnostics.contains("Z\\t"),
+        "timestamp in diagnostics: {diagnostics}"
+    );
+    r.config["stages"]["build"] = fixture_args("pass");
+    r.save();
+    let (_, value) = r.verify();
+    let build = stages(&value, "build");
+    let stdout = fs::read_to_string(build["stdout"].as_str().unwrap()).unwrap();
+    assert!(!stdout.is_empty());
+    for line in stdout.lines() {
+        assert!(has_log_timestamp(line), "line without timestamp: {line:?}");
+    }
+    assert!(log_reports(&stdout, "complete"), "{stdout}");
 }
 
 #[cfg(unix)]
@@ -6435,6 +8323,7 @@ fn doctor_fix_refuses_root_without_allow_root() {
         args.extend(extra);
         Command::new(BIN)
             .env_remove("HARNESS_LAUNCHER")
+            .env_remove("HARNESS_TASK_JOB_ID")
             .env_remove("HARNESS_CONFIG")
             .arg("--root")
             .arg(r.root())
@@ -6532,6 +8421,7 @@ fn doctor_fails_when_clang_tidy_major_is_not_22() {
         );
         Command::new(BIN)
             .env_remove("HARNESS_LAUNCHER")
+            .env_remove("HARNESS_TASK_JOB_ID")
             .env_remove("HARNESS_CONFIG")
             .arg("--root")
             .arg(r.root())
@@ -6556,12 +8446,12 @@ fn doctor_fails_when_clang_tidy_major_is_not_22() {
 }
 
 /// Start `verify --detach` through a shell that exits at once, as a finished tool call would, and
-/// return the run id and the time the call took. Stages are two-second sleeps, never real builds.
+/// return the run id and the output. Stages are fixtures, never real builds.
 #[cfg(unix)]
-fn detach_via_shell(r: &Repo, extra: &str) -> (String, Duration, String) {
-    let started = Instant::now();
+fn detach_via_shell(r: &Repo, extra: &str) -> (String, String) {
     let o = Command::new("sh")
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .arg("-c")
         .arg(format!(
@@ -6570,7 +8460,6 @@ fn detach_via_shell(r: &Repo, extra: &str) -> (String, Duration, String) {
         ))
         .output()
         .unwrap();
-    let took = started.elapsed();
     let text = String::from_utf8_lossy(&o.stdout).to_string();
     assert_eq!(
         o.status.code(),
@@ -6586,31 +8475,79 @@ fn detach_via_shell(r: &Repo, extra: &str) -> (String, Duration, String) {
         .to_string();
     assert!(text.contains(&format!(
         "dir={}",
-        r.root().join(".harness/runs").join(&id).display()
+        r.root().join(".git/harness/runs").join(&id).display()
     )));
     assert!(
         text.contains(&format!("\nnext: harness progress --wait {id}\n")),
         "{text:?}"
     );
-    (id, took, text)
+    (id, text)
+}
+
+/// Let every stage that runs the `gate` fixture in this repository finish.
+#[cfg(unix)]
+fn open_gate(r: &Repo) {
+    fs::write(r.root().join(GATE), "").unwrap();
+}
+
+/// True once the snapshot of the run shows the named stage as running.
+#[cfg(unix)]
+fn stage_is_running(run: &Path, stage: &str) -> bool {
+    fs::read(run.join("progress.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|v| {
+            v["stages"].as_array().is_some_and(|all| {
+                all.iter()
+                    .any(|s| s["id"] == stage && s["status"] == "running")
+            })
+        })
+}
+
+/// True once the snapshot of some run in this repository shows the named stage as running.
+#[cfg(unix)]
+fn stage_is_running_in_some_run(r: &Repo, stage: &str) -> bool {
+    fs::read_dir(r.root().join(".git/harness/runs"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .any(|entry| stage_is_running(&entry.path(), stage))
 }
 
 #[cfg(unix)]
 #[test]
 fn verify_detach_outlives_the_caller_and_wait_reports_the_run() {
     let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("nap");
+    r.config["stages"]["build"] = fixture_args("gate");
     r.save();
-    let (id, took, _) = detach_via_shell(&r, "");
+    let called = Instant::now();
+    let (id, _) = detach_via_shell(&r, "");
+    // Guards against a detach that returns before the run ends, but late. Why 30 s: a launch is
+    // two process starts and a few file writes, which a loaded machine does in a few seconds,
+    // and the gated stage gives up only after 120 s, so a detach that waits for the run is far
+    // above the bound and fails here as well as below.
     assert!(
-        took < Duration::from_millis(1500),
-        "detach must return at once: {took:?}"
+        called.elapsed() < Duration::from_secs(30),
+        "detach must return without waiting for the run: {:?}",
+        called.elapsed()
     );
-    // The launching shell is gone; the run is still in progress, in its own session.
-    let run = r.root().join(".harness/runs").join(&id);
+    // The detach call has returned and its shell is gone. The build stage holds until the gate
+    // opens, and the gate opens only below: the run cannot have finished, however slow the
+    // machine is. A detach that ran the profile before returning would never get here with a
+    // run in progress.
+    let run = r.root().join(".git/harness/runs").join(&id);
+    let at_return: Value =
+        serde_json::from_slice(&fs::read(run.join("progress.json")).unwrap()).unwrap();
+    assert_eq!(at_return["status"], "running", "{at_return}");
+    assert!(!run.join("verify.json").exists(), "no verdict yet");
+    // The runner goes on without the caller: it reaches the build stage after the call returned.
+    wait_until("the detached run to start the build stage", || {
+        stage_is_running(&run, "build")
+    });
     let snapshot: Value =
         serde_json::from_slice(&fs::read(run.join("progress.json")).unwrap()).unwrap();
     assert_eq!(snapshot["status"], "running", "{snapshot}");
+    assert_eq!(snapshot["owner_pid"], at_return["owner_pid"]);
     for log in ["detached.stdout.log", "detached.stderr.log"] {
         use std::os::unix::fs::PermissionsExt;
         let mode = fs::metadata(run.join(log)).unwrap().permissions().mode();
@@ -6629,8 +8566,9 @@ fn verify_detach_outlives_the_caller_and_wait_reports_the_run() {
         owner,
         "child leads its own session"
     );
-    // Latest-run form, then the named form once finished.
-    let o = r.call(&["progress", "--wait", "--json", "--timeout", "60"]);
+    open_gate(&r);
+    // Latest-run form, then the named form once finished. The timeout only bounds a hang.
+    let o = r.call(&["progress", "--wait", "--json", "--timeout", "120"]);
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(o.status.code(), Some(0), "{v}");
     assert_eq!(v["status"], "passed");
@@ -6649,36 +8587,11 @@ fn verify_detach_wait_exits_one_for_a_failed_run() {
     let mut r = Repo::new();
     r.config["stages"]["build"] = fixture_args("fail");
     r.save();
-    let (id, _, _) = detach_via_shell(&r, "");
-    let o = r.call(&["progress", "--wait", "--json", &id, "--timeout", "60"]);
+    let (id, _) = detach_via_shell(&r, "");
+    let o = r.call(&["progress", "--wait", "--json", &id, "--timeout", "120"]);
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(o.status.code(), Some(1), "{v}");
     assert_eq!(v["status"], "failed");
-}
-
-#[cfg(unix)]
-#[test]
-fn verify_detach_wait_reports_a_killed_runner_as_orphaned() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("nap");
-    r.save();
-    let (id, _, _) = detach_via_shell(&r, "");
-    let run = r.root().join(".harness/runs").join(&id);
-    // Wait until the runner itself has written its snapshot, then kill it without cleanup.
-    let owner = loop {
-        let v: Value =
-            serde_json::from_slice(&fs::read(run.join("progress.json")).unwrap()).unwrap();
-        if v["total_stages"].as_u64().unwrap_or(0) > 0 {
-            break v["owner_pid"].as_i64().unwrap() as i32;
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
-    // SAFETY: the pid is the detached runner started by this test.
-    unsafe { libc::kill(owner, libc::SIGKILL) };
-    let o = r.call(&["progress", "--wait", "--json", &id, "--timeout", "30"]);
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(o.status.code(), Some(1), "{v}");
-    assert_eq!(v["orphaned"], true);
 }
 
 #[cfg(unix)]
@@ -6689,8 +8602,8 @@ fn verify_detach_rejects_bad_profile_and_hooks_never_detach() {
     assert_ne!(o.status.code(), Some(0));
     assert!(!String::from_utf8_lossy(&o.stdout).contains("DETACHED"));
     assert!(
-        !r.root().join(".harness/runs").exists()
-            || fs::read_dir(r.root().join(".harness/runs"))
+        !r.root().join(".git/harness/runs").exists()
+            || fs::read_dir(r.root().join(".git/harness/runs"))
                 .unwrap()
                 .next()
                 .is_none()
@@ -6703,31 +8616,6 @@ fn verify_detach_rejects_bad_profile_and_hooks_never_detach() {
 
 fn stdout_text(o: &std::process::Output) -> String {
     String::from_utf8_lossy(&o.stdout).to_string()
-}
-
-/// The default `progress` output is the verdict line only; a finished run returns at once.
-#[test]
-fn progress_prints_one_verdict_line_for_a_passed_run() {
-    let r = Repo::new();
-    let (_, record) = r.verify();
-    let id = record["run_id"].as_str().unwrap();
-    let started = Instant::now();
-    let o = r.call(&["progress", "--wait", id]);
-    assert!(started.elapsed() < Duration::from_secs(3), "finished run");
-    assert_eq!(o.status.code(), Some(0));
-    let text = stdout_text(&o);
-    assert_eq!(text.lines().count(), 1, "{text:?}");
-    let total = record["stages"].as_array().unwrap().len();
-    let evidence = r.root().join(".harness/runs").join(id).join("verify.json");
-    assert_eq!(
-        text.trim_end(),
-        format!(
-            "PASSED profile=phase run={id} stages={total}/{total}; evidence={}",
-            evidence.display()
-        )
-    );
-    // Without --wait the same line is printed for the latest run.
-    assert_eq!(stdout_text(&r.call(&["progress"])), text);
 }
 
 #[test]
@@ -6756,6 +8644,7 @@ fn progress_names_each_failed_stage_with_the_explain_command() {
     assert!(failed.contains("s; explain"), "{failed}");
     // The wrapper identifies itself explicitly; the binary name is identical in both cases.
     let wrapped = Command::new(BIN)
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .env("HARNESS_LAUNCHER", "tools/harness.sh")
         .arg("--root")
@@ -6773,147 +8662,6 @@ fn progress_names_each_failed_stage_with_the_explain_command() {
     let v = json_out(&o);
     assert_eq!(v["status"], "failed");
     assert!(v["stages"].as_array().is_some() && v["note"].is_string());
-}
-
-#[test]
-fn progress_marks_orphaned_and_timed_out_runs_in_the_verdict_line() {
-    let r = Repo::new();
-    let orphan = "run-orphan-2";
-    let dir = r.root().join(".harness/runs").join(orphan);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("progress.json"),
-        json!({"run_id":orphan,"profile":"phase","owner_pid":2147483646,"status":"running","finished_stages":1,"total_stages":3,"stages":[]}).to_string(),
-    )
-    .unwrap();
-    let o = r.call(&["progress", "--wait", orphan, "--timeout", "5"]);
-    assert_eq!(o.status.code(), Some(1));
-    assert_eq!(
-        stdout_text(&o).trim_end(),
-        format!(
-            "ORPHANED profile=phase run={orphan} stages=1/3; evidence={}",
-            dir.join("progress.json").display()
-        )
-    );
-    // A live owner that outlasts --timeout: this test process owns the snapshot.
-    let slow = "run-slow-1";
-    let dir = r.root().join(".harness/runs").join(slow);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("progress.json"),
-        json!({"run_id":slow,"profile":"phase","owner_pid":std::process::id(),"status":"running","finished_stages":0,"total_stages":2,"stages":[]}).to_string(),
-    )
-    .unwrap();
-    let o = r.call(&["progress", "--wait", slow, "--timeout", "1"]);
-    assert_eq!(o.status.code(), Some(1));
-    assert!(
-        stdout_text(&o).starts_with(&format!(
-            "TIMED_OUT profile=phase run={slow} stages=0/2; evidence="
-        )),
-        "{}",
-        stdout_text(&o)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn progress_wait_on_a_detached_run_prints_the_verdict_line() {
-    let r = Repo::new();
-    let (id, _, _) = detach_via_shell(&r, "");
-    let o = r.call(&["progress", "--wait", &id, "--timeout", "60"]);
-    assert_eq!(o.status.code(), Some(0), "{}", stdout_text(&o));
-    let text = stdout_text(&o);
-    assert_eq!(text.lines().count(), 1, "{text:?}");
-    assert!(
-        text.starts_with(&format!("PASSED profile=phase run={id} stages=")),
-        "{text}"
-    );
-}
-
-#[test]
-fn task_reuse_requires_fresh_records_and_reports_measured_times() {
-    let r = Repo::new();
-    open_task(&r);
-    assert!(r.call(&["task-verify"]).status.success());
-    let count = || {
-        fs::read_dir(r.root().join(".harness/runs"))
-            .unwrap()
-            .count()
-    };
-    let before = count();
-    let reused = r.call(&["task-verify", "--reuse-fresh"]);
-    assert!(reused.status.success());
-    assert!(String::from_utf8_lossy(&reused.stdout).contains("REUSED"));
-    assert_eq!(count(), before);
-    let times = json_out(&r.call(&["timings", "--limit", "1"]));
-    assert_eq!(times["runs"].as_array().unwrap().len(), 1);
-    assert!(times["runs"][0]["stage_seconds_sum"].is_number());
-    fs::write(r.root().join("new.c"), "int changed;\n").unwrap();
-    assert!(!r.call(&["task-verify", "--reuse-fresh"]).status.success());
-}
-
-#[cfg(unix)]
-#[test]
-fn task_job_survives_start_call_has_one_wait_and_no_approval() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("nap");
-    r.save();
-    open_task(&r);
-    let out = r.call(&["task-verify", "--detach"]);
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    let id = text
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("STARTED job=")
-        .unwrap();
-    let early = r.call(&["job", "wait", id, "--timeout", "0"]);
-    assert_eq!(early.status.code(), Some(1));
-    assert_eq!(json_out(&early)["wait_timed_out"], true);
-    assert!(!r.call(&["task-verify", "--detach"]).status.success());
-    let result = r.call(&["job", "wait", id, "--timeout", "20"]);
-    assert!(result.status.success(), "{:?}", result);
-    let state = json_out(&result);
-    assert_eq!(state["profiles"][0]["exit_code"], 0);
-    assert!(state["profiles"][0]["fresh_run_id"].is_string());
-    assert!(!r.call(&["complete"]).status.success());
-}
-
-#[cfg(unix)]
-#[test]
-fn task_job_stale_plan_is_a_terminal_failure_not_an_infinite_wait() {
-    let r = Repo::new();
-    open_task(&r);
-    fs::write(r.root().join("new.c"), "int x;\n").unwrap();
-    let out = r.call(&["task-verify", "--detach"]);
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    let id = text
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("STARTED job=")
-        .unwrap();
-    let out = r.call(&["job", "wait", id, "--timeout", "20"]);
-    let diag = job_diagnostics(&r, id, &out);
-    assert_eq!(out.status.code(), Some(1), "{diag}");
-    assert_eq!(json_out(&out)["exit_code"], 2, "{diag}");
-    assert!(json_out(&out)["error"].as_str().unwrap().contains("stale"));
-}
-
-#[cfg(unix)]
-#[test]
-fn detached_launch_reserves_verification_lock_before_child_startup() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("nap");
-    r.save();
-    let (id, _, _) = detach_via_shell(&r, "");
-    assert!(!r.call(&["verify", "--detach"]).status.success());
-    assert!(r
-        .call(&["progress", "--wait", &id, "--timeout", "20"])
-        .status
-        .success());
 }
 
 #[test]
@@ -6942,7 +8690,7 @@ fn iteration_rejects_ambiguous_lanes_and_never_supplies_completion_evidence() {
     ] {
         assert!(!r.call(&args).status.success());
     }
-    assert!(!r.root().join(".harness/runs").exists());
+    assert!(!r.root().join(".git/harness/runs").exists());
 }
 
 /// Single-lane profile whose test stage starts with `{harness}` and calls `check test`. The fixture
@@ -6988,6 +8736,7 @@ fn lane_iterate(r: &Repo) -> Output {
     );
     Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .env("PATH", path)
         .arg("--root")
@@ -7083,38 +8832,12 @@ fn sanitizer_partitions_and_consumer_targets_preserve_full_coverage_without_rebu
     assert!(script.contains("--target\n        ${_targets}"));
 }
 
-#[test]
-fn initialized_task_baseline_survives_incremental_commits() {
-    let r = Repo::new();
-    let baseline = r.git(&["rev-parse", "HEAD"]).trim().to_owned();
-    assert!(r
-        .call(&["task-init", "--kind", "sdk", "--id", "commit-loop"])
-        .status
-        .success());
-    let path = r.root().join(".harness/tasks/commit-loop/task.json");
-    let task: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(task["baseline"], baseline);
-    fs::write(r.root().join("added.c"), "int increment;\n").unwrap();
-    r.git(&["add", "added.c"]);
-    r.git(&[
-        "-c",
-        "user.name=Fixture",
-        "-c",
-        "user.email=f@example.invalid",
-        "commit",
-        "-qm",
-        "increment",
-    ]);
-    let task: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(task["baseline"], baseline);
-    assert_ne!(r.git(&["rev-parse", "HEAD"]).trim(), baseline);
-}
-
 #[cfg(unix)]
 #[test]
 fn task_job_cancel_records_non_success_and_does_not_grant_completion() {
     let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("wait");
+    // The gate is never opened: the stage cannot end on its own before it gives up after 120 s.
+    r.config["stages"]["build"] = fixture_args("gate");
     r.save();
     open_task(&r);
     let out = r.call(&["task-verify", "--detach"]);
@@ -7125,46 +8848,28 @@ fn task_job_cancel_records_non_success_and_does_not_grant_completion() {
         .unwrap()
         .strip_prefix("STARTED job=")
         .unwrap();
-    // Wait for the worker snapshot, so cancellation reaches its registered signal handler.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let path = r.root().join(".harness/jobs").join(id).join("status.json");
-        let v: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        if v.get("note").is_none() {
-            break;
-        }
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(25));
-    }
+    // Wait for the worker snapshot, so cancellation reaches its registered signal handler, and
+    // for the stage to be running, so cancellation has a running stage to end.
+    let status = r
+        .root()
+        .join(".git/harness/jobs")
+        .join(id)
+        .join("status.json");
+    wait_until("the worker to write its own status", || {
+        let v: Value = serde_json::from_slice(&fs::read(&status).unwrap()).unwrap();
+        v.get("note").is_none()
+    });
+    wait_until("the job to start the build stage", || {
+        stage_is_running_in_some_run(&r, "build")
+    });
     assert!(r.call(&["job", "cancel", id]).status.success());
-    let out = r.call(&["job", "wait", id, "--timeout", "20"]);
+    // The bound is part of the assertion and must stay below the 120 s after which the gate
+    // gives up: the worker records `cancelled` whenever the cancel flag is set, so with a longer
+    // wait a cancel that only sets the flag and leaves the stage running would pass as well.
+    let out = r.call(&["job", "wait", id, "--timeout", "100"]);
     assert!(!out.status.success());
     assert_eq!(json_out(&out)["status"], "cancelled");
     assert!(!r.call(&["complete"]).status.success());
-}
-
-#[test]
-fn usage_report_deduplicates_ids_across_files_without_claiming_billing() {
-    let r = Repo::new();
-    let a = r.root().join(".harness/a.jsonl");
-    fs::create_dir_all(a.parent().unwrap()).unwrap();
-    fs::write(&a,"{\"message\":{\"id\":\"m\",\"usage\":{\"cache_read_input_tokens\":100,\"output_tokens\":2}}}\n{\"message\":{\"id\":\"m\",\"usage\":{\"cache_read_input_tokens\":100,\"output_tokens\":4}}}\n").unwrap();
-    let b = r.root().join(".harness/b.jsonl");
-    fs::copy(&a, &b).unwrap();
-    let out = r.call(&[
-        "usage-report",
-        "--input",
-        a.to_str().unwrap(),
-        "--input",
-        b.to_str().unwrap(),
-    ]);
-    assert!(out.status.success());
-    let data = json_out(&out);
-    assert_eq!(data["observed_message_steps"], 1);
-    assert_eq!(data["usage"]["cache_read_input_tokens"], 100);
-    assert_eq!(data["usage"]["output_tokens"], 4);
-    assert!(data["api_request_count"].is_null());
-    assert!(data["actual_cost"].is_null());
 }
 
 #[cfg(unix)]
@@ -7196,6 +8901,7 @@ printf '<testsuite><testcase name="selected"/></testsuite>' > "$report"
     .unwrap();
     let out = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .arg("--root")
         .arg(r.root())
@@ -7209,46 +8915,18 @@ printf '<testsuite><testcase name="selected"/></testsuite>' > "$report"
             "--exclude-tests",
             "lifetime",
             "--report",
-            ".harness/relative.json",
+            ".git/harness/relative.json",
         ])
         .env("PATH", path)
         .current_dir(r.root().parent().unwrap())
         .output()
         .unwrap();
     assert!(out.status.success(), "{:?}", out);
-    assert!(r.root().join(".harness/relative.json").exists());
-    assert!(r.root().join(".harness/relative.xml").exists());
+    assert!(r.root().join(".git/harness/relative.json").exists());
+    assert!(r.root().join(".git/harness/relative.xml").exists());
     let argv = fs::read_to_string(r.root().join("ctest-argv.txt")).unwrap();
     assert!(argv.contains("-E\nlifetime\n"));
     assert!(argv.contains("-R\ncpp\n"));
-}
-
-#[cfg(unix)]
-#[test]
-fn detached_task_job_keeps_a_relative_startup_root_bound_to_the_checkout() {
-    let r = Repo::new();
-    open_task(&r);
-    let out = Command::new(BIN)
-        .env_remove("HARNESS_LAUNCHER")
-        .env_remove("HARNESS_CONFIG")
-        .arg("--root")
-        .arg(r.root().file_name().unwrap())
-        .args(["task-verify", "--detach"])
-        .current_dir(r.root().parent().unwrap())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{:?}", out);
-    let text = String::from_utf8(out.stdout).unwrap();
-    let id = text
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("STARTED job=")
-        .unwrap();
-    assert!(r
-        .call(&["job", "wait", id, "--timeout", "20"])
-        .status
-        .success());
 }
 
 #[cfg(unix)]
@@ -7263,6 +8941,7 @@ fn markdown_formatter_requires_the_pin_and_only_receives_explicit_files() {
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     let out = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .arg("--root")
         .arg(r.root())
@@ -7277,6 +8956,7 @@ fn markdown_formatter_requires_the_pin_and_only_receives_explicit_files() {
     assert!(!r.call(&["check", "markdown"]).status.success());
     let out = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .arg("--root")
         .arg(r.root())
@@ -7291,7 +8971,7 @@ fn markdown_formatter_requires_the_pin_and_only_receives_explicit_files() {
 #[test]
 fn unnamed_wait_pins_current_run_once_instead_of_switching_jobs() {
     let r = Repo::new();
-    let root = r.root().join(".harness/runs");
+    let root = r.root().join(".git/harness/runs");
     for id in ["run-a", "run-b"] {
         fs::create_dir_all(root.join(id)).unwrap();
     }
@@ -7306,9 +8986,21 @@ fn unnamed_wait_pins_current_run_once_instead_of_switching_jobs() {
         snapshot("run-b", "passed").to_string(),
     )
     .unwrap();
-    fs::write(r.root().join(".harness/current"), "run-a").unwrap();
+    let current = r.root().join(".git/harness/current");
+    // On Unix `current` starts as a named pipe: writing "run-a" into it succeeds only once the
+    // waiter has opened it for reading, so the switch to run-b below happens after the waiter
+    // pinned run-a, however long the waiter took to start.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(current.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+    #[cfg(not(unix))]
+    fs::write(&current, "run-a").unwrap();
     let child = Command::new(BIN)
         .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
         .env_remove("HARNESS_CONFIG")
         .arg("--root")
         .arg(r.root())
@@ -7316,8 +9008,33 @@ fn unnamed_wait_pins_current_run_once_instead_of_switching_jobs() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    thread::sleep(Duration::from_millis(300));
-    fs::write(r.root().join(".harness/current"), "run-b").unwrap();
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut pipe = None;
+        wait_until("the waiter to read the current run", || {
+            pipe = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&current)
+                .ok();
+            pipe.is_some()
+        });
+        let mut pipe = pipe.unwrap();
+        pipe.write_all(b"run-a").unwrap();
+        // Put run-b in place before the waiter sees the end of the pipe, so that `current`
+        // always exists and a second read can only find run-b.
+        let next = current.with_extension("next");
+        fs::write(&next, "run-b").unwrap();
+        fs::rename(&next, &current).unwrap();
+        drop(pipe);
+    }
+    #[cfg(not(unix))]
+    {
+        thread::sleep(Duration::from_millis(300));
+        fs::write(&current, "run-b").unwrap();
+    }
     thread::sleep(Duration::from_millis(100));
     fs::write(
         root.join("run-a/progress.json"),
@@ -7327,60 +9044,6 @@ fn unnamed_wait_pins_current_run_once_instead_of_switching_jobs() {
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("run=run-a"));
-}
-
-#[test]
-fn cross_namespace_job_pids_are_not_used_for_cancellation() {
-    let r = Repo::new();
-    let dir = r.root().join(".harness/jobs/job-context");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("status.json"),json!({"job_id":"job-context","status":"running","owner_pid":std::process::id(),"owner_context":"different-pid-namespace","profiles":[]}).to_string()).unwrap();
-    fs::write(
-        r.root().join(".harness/jobs/active.json"),
-        json!({"job_id":"job-context","owner_pid":std::process::id()}).to_string(),
-    )
-    .unwrap();
-    let out = r.call(&["job", "cancel", "job-context"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("PID namespace"));
-    let out = r.call(&["job", "wait", "job-context", "--timeout", "0"]);
-    let state = json_out(&out);
-    assert_eq!(state["status"], "running");
-    assert_eq!(state["owner_observable"], false);
-    assert_eq!(state["wait_timed_out"], true);
-}
-
-#[cfg(unix)]
-#[test]
-fn detached_task_job_cannot_succeed_for_a_replaced_active_task() {
-    let mut r = Repo::new();
-    r.config["stages"]["build"] = fixture_args("nap");
-    r.save();
-    open_task(&r);
-    let out = r.call(&["task-verify", "--detach"]);
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    let id = text
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("STARTED job=")
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !r.root().join(".harness/current").exists() {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(25));
-    }
-    // Verification is now in flight. This file is deliberately outside source fingerprints.
-    let active = r.root().join(".harness/active-task.json");
-    let mut pointer: Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
-    pointer["activation_id"] = json!("replaced-during-run");
-    fs::write(active, pointer.to_string()).unwrap();
-    let out = r.call(&["job", "wait", id, "--timeout", "20"]);
-    assert!(!out.status.success());
-    let state = json_out(&out);
-    assert_eq!(state["exit_code"], 2);
-    assert!(state["error"].as_str().unwrap().contains("changed"));
 }
 
 #[cfg(unix)]
@@ -7403,16 +9066,12 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$HARNESS_BOOTSTRAP_ROOT/tools/harness-
 chmod 755 "$HARNESS_BOOTSTRAP_ROOT/tools/harness-cli/target/release/harness"
 "###,
     );
-    let old_binary = r.root().join("tools/harness/target/release/sdk-harness");
-    fs::create_dir_all(old_binary.parent().unwrap()).unwrap();
-    fs::write(&old_binary, "obsolete binary").unwrap();
-    fs::write(old_binary.with_extension("srchash"), "obsolete stamp").unwrap();
     let args_path = r.root().join("bootstrap-args");
     let path = std::env::join_paths(
         std::iter::once(fake_bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let out = Command::new("bash")
+    let out = bash_command()
         .arg(&launcher)
         .arg("bootstrap")
         .env("PATH", path)
@@ -7437,8 +9096,6 @@ chmod 755 "$HARNESS_BOOTSTRAP_ROOT/tools/harness-cli/target/release/harness"
         .root()
         .join("tools/harness-cli/target/release/harness.srchash")
         .is_file());
-    assert!(!old_binary.exists());
-    assert!(!old_binary.with_extension("srchash").exists());
 }
 
 #[cfg(unix)]
@@ -7472,7 +9129,7 @@ fi
         std::iter::once(fake_bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let out = Command::new("bash")
+    let out = bash_command()
         .arg(&launcher)
         .arg("bootstrap")
         .env("PATH", path)
@@ -7520,6 +9177,108 @@ fn prettier_pin_has_one_source_and_the_precommit_hook_matches_it() {
     assert!(
         !toolchain.contains(pin),
         "toolchain.rs must read the pin through harness_core::checks::pinned_prettier"
+    );
+}
+
+#[test]
+fn gersemi_install_pin_matches_pre_commit() {
+    let policy = sdk_harness_policy();
+    let pin = policy["repository_tool"]["options"]["gersemi_version"]
+        .as_str()
+        .expect("harness.json owns the gersemi pin");
+    let precommit = include_str!("../../../.pre-commit-config.yaml");
+    let hook = regex::Regex::new(r"gersemi==(\d+\.\d+\.\d+)")
+        .unwrap()
+        .captures(precommit)
+        .expect("the pre-commit config pins gersemi")[1]
+        .to_owned();
+    assert_eq!(
+        hook, pin,
+        "pre-commit gersemi pin drifted from harness.json"
+    );
+    // The installer reads the pin from the policy; it carries no literal copy of the version.
+    let toolchain = include_str!("../checks/toolchain.rs");
+    assert!(
+        !toolchain.contains(pin),
+        "toolchain.rs must read the gersemi pin from repository_tool.options.gersemi_version"
+    );
+}
+
+/// Every policy fragment on disk is loaded: a `tools/harness/policy/*.json` file that `includes`
+/// does not name would be read by no loader, and its stages and build directories would escape
+/// the expanded-policy tests.
+#[test]
+fn every_policy_fragment_is_named_in_includes() {
+    let root = sdk_root();
+    let policy = sdk_harness_policy();
+    let includes: std::collections::BTreeSet<String> = policy["includes"]
+        .as_array()
+        .expect("harness.json has includes")
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    let mut on_disk = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(root.join("tools/harness/policy")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if name.ends_with(".json") {
+            on_disk.insert(format!("policy/{name}"));
+        }
+    }
+    assert!(!on_disk.is_empty());
+    let missing: Vec<_> = on_disk.difference(&includes).collect();
+    assert!(missing.is_empty(), "fragments not in includes: {missing:?}");
+}
+
+#[test]
+fn every_configured_build_directory_is_owned() {
+    fn walk(value: &Value, found: &mut std::collections::BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    if key == "argv" {
+                        if let Some(argv) = inner.as_array() {
+                            for pair in argv.windows(2) {
+                                if pair[0] == "-B" {
+                                    if let Some(dir) = pair[1].as_str() {
+                                        if dir.starts_with("build/harness-") {
+                                            found.insert(dir.to_owned());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    walk(inner, found);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            _ => {}
+        }
+    }
+    let mut found = std::collections::BTreeSet::new();
+    // The expanded policy: the main file, every fragment, and every stage template instance.
+    let expanded = harness_core::config::document(&sdk_root()).unwrap();
+    assert!(
+        expanded["stages"]
+            .as_object()
+            .is_some_and(|s| !s.is_empty()),
+        "no stages in the expanded policy"
+    );
+    walk(&expanded["stages"], &mut found);
+    assert!(
+        !found.is_empty(),
+        "no -B build directory found in the policy"
+    );
+    let owned: std::collections::BTreeSet<String> = sdk_harness_policy()["owned_build_dirs"]
+        .as_array()
+        .expect("owned_build_dirs is a list")
+        .iter()
+        .filter_map(|dir| dir.as_str().map(str::to_owned))
+        .collect();
+    let missing: Vec<_> = found.difference(&owned).collect();
+    assert!(
+        missing.is_empty(),
+        "build directories used by policy stages but not in owned_build_dirs: {missing:?}"
     );
 }
 
@@ -7611,7 +9370,7 @@ fn bootstrap_json(r: &Repo, cargo_body: &str) -> (Option<i32>, String, Value) {
         std::iter::once(fake_bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let out = Command::new("bash")
+    let out = bash_command()
         .arg(&launcher)
         .args(["bootstrap", "--json"])
         .env("PATH", path)
@@ -7777,10 +9536,9 @@ fn compiler_lanes_are_explicit_and_commit_stays_small() {
     let policy: Value =
         serde_json::from_slice(&fs::read(root.join("tools/harness/harness.json")).unwrap())
             .unwrap();
-    let compilers: Value = serde_json::from_slice(
-        &fs::read(root.join("tools/harness/policy/compilers.json")).unwrap(),
-    )
-    .unwrap();
+    // Read the expanded policy: these stages are instances of a stage template.
+    let expanded = harness_core::config::document(&root).unwrap();
+    let compilers = &expanded;
     assert_eq!(policy["profiles"]["commit"]["stages"], json!(["lint"]));
     for (lane, id) in [
         ("gcc", "GNU"),
@@ -7804,14 +9562,19 @@ fn compiler_lanes_are_explicit_and_commit_stays_small() {
         &fs::read(root.join("tools/harness/policy/sanitizers.json")).unwrap(),
     )
     .unwrap();
-    for (name, stage) in sanitizers["stages"].as_object().unwrap() {
-        if name.contains("tsan") && name.ends_with("-effective") {
+    let mut tsan = 0;
+    for (name, stage) in expanded["stages"].as_object().unwrap() {
+        let in_sanitizers = sanitizers["stages"].get(name).is_some()
+            || sanitizers["stage_instances"].get(name).is_some();
+        if in_sanitizers && name.contains("tsan") && name.ends_with("-effective") {
+            tsan += 1;
             assert!(stage["argv"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("--require-optimized")));
         }
     }
+    assert_eq!(tsan, 3, "tsan effective stages of sanitizers.json");
 }
 
 #[test]
@@ -7898,31 +9661,31 @@ fn configuration_contracts_reject_unexpected_success_and_unrelated_errors() {
     }
 }
 
-// ---- task approvals, plan documents, placeholders and edit scope ----
+// ---- task approvals and plan documents ----
 
-/// Repository whose `sdk` kind requires all three approvals and both review scopes.
-fn approval_repo() -> Repo {
-    let mut r = Repo::new();
-    r.config["task_types"] = json!({"sdk":{"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["sdk-contract","embedded-compatibility"],"required_approvals":["intent","spec","plan"]}});
-    r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
-    r.save();
-    r
+/// plan.md of the `tasks_task` fixture: Edit paths `tools/` and `src/feature.c` with the given
+/// red tests and reviewed-only requirements (see `plan_md`).
+fn plan_text(red: &[(&str, &str, &str)], waived: &[(&str, &str)]) -> String {
+    plan_md(&["tools/", "src/feature.c"], red, waived)
+}
+/// The reason that makes R1 reviewed-only in the plan and spec fixtures.
+const PLAN_WAIVER_REASON: &str = "fixture exercises the workflow";
+/// spec.md of the `tasks_task` fixture: one S2 requirement whose outcome equals the task outcome,
+/// verified as `verification` (`T-n` IDs for a tested R1, `review: ...` for a reviewed-only one).
+fn spec_text(verification: &str) -> String {
+    format!("# Spec\n\n## S2. Requirements\n\n| SR | Derived from | Requirement | Verification |\n|---|---|---|---|\n| R1 | R-1 | Unit suite passes | {verification} |\n")
+}
+/// The default spec.md of the `tasks_task` fixture: R1 reviewed-only, as in the default plan.md.
+fn reviewed_spec() -> String {
+    spec_text(&format!("review: reviewer — {PLAN_WAIVER_REASON}"))
 }
 
-const PLAN_TEXT: &str = "# Plan\n\n## Edit paths\n\n- tools/\n- src/feature.c\n\n## Red targets\n\n| Requirement | CTest test | Expected failure |\n|---|---|---|\n";
-/// The waiver table that makes R1 reviewed-only; append it to `PLAN_TEXT`.
-const PLAN_WAIVER: &str =
-    "\n## Reviewed-only exceptions\n\n| Requirement | Reason |\n|---|---|\n| R1 | fixture exercises the workflow |\n";
-/// spec.md of the `tasks_task` fixture: one requirement whose body equals the task outcome.
-const SPEC_TEXT: &str = "# Spec\n\n## Requirements\n\n### R1\n\nUnit suite passes\n";
-
-/// Write `.harness/tasks/ID/` with a ready reviewed-only `sdk` task and the three documents.
+/// Write `tasks/ID/` in the runtime directory with a reviewed-only `sdk` task and intent.md only; spec.md and
+/// plan.md follow their earlier approval (see `write_stage`, `approve_all`).
 fn tasks_task(r: &Repo, id: &str) -> PathBuf {
-    let dir = r.root().join(".harness/tasks").join(id);
+    let dir = r.root().join(".git/harness/tasks").join(id);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("intent.md"), "intent\n").unwrap();
-    fs::write(dir.join("spec.md"), SPEC_TEXT).unwrap();
-    fs::write(dir.join("plan.md"), format!("{PLAN_TEXT}{PLAN_WAIVER}")).unwrap();
     let path = dir.join("task.json");
     fs::write(&path,json!({"schema_version":1,"kind":"sdk","baseline":"HEAD","profiles":["phase"],"requirements":[{"id":"R1","outcome":"Unit suite passes","evidence_required":["unit"]}],"decisions":{},"unresolved":[],"review_scopes":["sdk-contract","embedded-compatibility"]}).to_string()).unwrap();
     path
@@ -7942,429 +9705,1264 @@ fn approve(r: &Repo, task: &Path, stage: &str, reference: &str) -> Output {
     ])
 }
 
-fn assess_gaps(r: &Repo, task: &Path) -> Vec<String> {
-    let out = r.call(&["task-assess", "--input", task.to_str().unwrap()]);
-    json_out(&out)["gaps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|g| g.as_str().unwrap().to_owned())
-        .collect()
+/// Write the default spec.md or plan.md of the `tasks_task` fixture.
+fn write_stage(task: &Path, stage: &str) {
+    let dir = task.parent().unwrap();
+    match stage {
+        "spec" => fs::write(dir.join("spec.md"), reviewed_spec()).unwrap(),
+        "plan" => fs::write(
+            dir.join("plan.md"),
+            plan_text(&[], &[("R1", PLAN_WAIVER_REASON)]),
+        )
+        .unwrap(),
+        _ => {}
+    }
 }
 
+/// Approve intent, spec and plan in order, writing each later document only after the earlier
+/// approval. An existing spec.md or plan.md keeps its content but is set aside until its turn.
 fn approve_all(r: &Repo, task: &Path) {
+    let dir = task.parent().unwrap();
+    let keep = |name: &str| {
+        let text = fs::read_to_string(dir.join(name)).ok();
+        let _ = fs::remove_file(dir.join(name));
+        text
+    };
+    let (spec, plan) = (keep("spec.md"), keep("plan.md"));
     for stage in ["intent", "spec", "plan"] {
+        match (stage, &spec, &plan) {
+            ("spec", Some(text), _) => fs::write(dir.join("spec.md"), text).unwrap(),
+            ("plan", _, Some(text)) => fs::write(dir.join("plan.md"), text).unwrap(),
+            _ => write_stage(task, stage),
+        }
         assert!(approve(r, task, stage, "ref-1").status.success(), "{stage}");
     }
 }
 
-#[test]
-fn assessment_flags_every_unreplaced_placeholder() {
-    let mut r = Repo::new();
-    r.config["task_types"] = json!({"sdk":{"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["review-scope-a"]}});
-    r.save();
-    assert!(r
-        .call(&["task-init", "--kind", "sdk", "--id", "P-1"])
-        .status
-        .success());
-    let file = r.root().join(".harness/tasks/P-1/task.json");
-    let gaps = assess_gaps(&r, &file);
-    assert!(gaps.contains(&"placeholder not replaced: R1 outcome".to_owned()));
-    assert!(gaps.contains(
-        &"placeholder not replaced: R1 evidence label REPLACE-WITH-COVERAGE-LABEL".to_owned()
-    ));
-    let mut doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    doc["decisions"] = json!({"ownership":"  REPLACE with the decision"});
-    fs::write(&file, doc.to_string()).unwrap();
-    write_task_plan(&file, &[("R1", "REPLACE-test-name")], &[]);
-    let gaps = assess_gaps(&r, &file);
-    assert!(gaps.contains(&"placeholder not replaced: R1 test REPLACE-test-name".to_owned()));
-    assert!(gaps.contains(&"placeholder not replaced: decision ownership".to_owned()));
-}
+// ---- abi-layout: report-only struct layout comparison against the previous release tag ----
 
-#[test]
-fn assessment_reports_unverified_test_names_without_a_gap() {
+/// Commit everything in the fixture repository.
+fn abi_commit(r: &Repo, message: &str) {
+    r.git(&["add", "."]);
+    r.git(&[
+        "-c",
+        "user.name=Harness Test",
+        "-c",
+        "user.email=harness@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        message,
+    ]);
+}
+/// Write a one-header SDK fixture: `demo_t` with `slots` bytes of array and an optional appended
+/// member, plus an opaque type that must be ignored. The tree's own CMake generates `config.h`.
+fn abi_write(r: &Repo, version: &str, slots: u32, appended: bool) {
+    let root = r.root();
+    fs::create_dir_all(root.join("include/pubnub")).unwrap();
+    fs::write(
+        root.join(".pubnub.yml"),
+        format!("name: c\nversion: \"{version}\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("CMakeLists.txt"),
+        format!(
+            "cmake_minimum_required(VERSION 3.16)\nproject(fixture C)\nset(PUBNUB_CFG_SLOTS {slots})\nconfigure_file(${{CMAKE_CURRENT_SOURCE_DIR}}/include/pubnub/config.h.in ${{CMAKE_CURRENT_BINARY_DIR}}/include/pubnub/config.h @ONLY)\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("include/pubnub/config.h.in"),
+        "#ifndef FX_CONFIG_H\n#define FX_CONFIG_H\n#define PUBNUB_CFG_SLOTS @PUBNUB_CFG_SLOTS@\n#endif\n",
+    )
+    .unwrap();
+    let tail = if appended { "    long c;\n" } else { "" };
+    fs::write(
+        root.join("include/pubnub/demo.h"),
+        format!(
+            "#include \"pubnub/config.h\"\ntypedef struct hidden hidden_t;\ntypedef struct demo {{\n    int a;\n    long b;\n    char s[PUBNUB_CFG_SLOTS];\n{tail}}} demo_t;\n"
+        ),
+    )
+    .unwrap();
+}
+/// Repository whose tag 1.0.0 holds the old layout; HEAD holds `appended`/`slots` and carries a
+/// second tag 1.1.0 that the comparison must not use (`.pubnub.yml` names `version`).
+fn abi_repo(version: &str, slots: u32, appended: bool) -> Repo {
     let r = Repo::new();
-    let task = task_input(&r);
-    fs::create_dir_all(r.root().join("tests/core")).unwrap();
-    fs::write(
-        r.root().join("tests/core/CMakeLists.txt"),
-        "add_test(NAME literal_case COMMAND x)\nforeach(n a b)\n add_test(NAME gen_${n} COMMAND x)\nendforeach()\n",
+    abi_write(&r, "1.0.0", 2, false);
+    abi_commit(&r, "release 1.0.0");
+    r.git(&["tag", "1.0.0"]);
+    abi_write(&r, version, slots, appended);
+    abi_commit(&r, "change");
+    r.git(&["tag", "1.1.0"]);
+    r
+}
+fn tool_exists(tool: &str) -> bool {
+    Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+/// `demo_t` of `abi_write` with `N` slots and the appended member. The compiler that builds this
+/// test lays it out with the `int` and `long` of the host, as the C compiler of the check does.
+#[repr(C)]
+struct AbiDemo<const N: usize> {
+    a: std::ffi::c_int,
+    b: std::ffi::c_long,
+    s: [std::ffi::c_char; N],
+    c: std::ffi::c_long,
+}
+/// `demo_t` of `abi_write` with two slots and without the appended member.
+#[repr(C)]
+struct AbiDemoReleased {
+    a: std::ffi::c_int,
+    b: std::ffi::c_long,
+    s: [std::ffi::c_char; 2],
+}
+/// The finding text for the member appended behind four slots.
+fn abi_appended_member() -> String {
+    format!(
+        "BREAK demo_t member c: member-added: old absent -> new offset {} size {}",
+        std::mem::offset_of!(AbiDemo<4>, c),
+        std::mem::size_of::<std::ffi::c_long>()
     )
-    .unwrap();
-    write_task_plan(
-        &task,
-        &[("R1", "literal_case"), ("R1", "gen_a"), ("R1", "literal")],
-        &[],
+}
+/// Whether a test that needs a C compiler runs: true when one was found, false to skip it, and an
+/// error when none was found although `HARNESS_REQUIRE_CC` is set.
+fn compiler_decision(found: bool, required: bool) -> Result<bool, String> {
+    if !found && required {
+        return Err(format!(
+            "HARNESS_REQUIRE_CC is set, but there is no C compiler: CC is not set and none of {} runs",
+            pubnub_checks::abi::HOST_COMPILERS.join(", ")
+        ));
+    }
+    Ok(found)
+}
+/// `compiler_decision` for this host, with the compiler search of the product; panics when a
+/// required compiler is missing.
+fn c_compiler_available() -> bool {
+    compiler_decision(
+        pubnub_checks::abi::host_compiler().is_some(),
+        std::env::var_os("HARNESS_REQUIRE_CC").is_some(),
+    )
+    .unwrap_or_else(|error| panic!("{error}"))
+}
+#[test]
+fn missing_c_compiler_skips_a_test_unless_it_is_required() {
+    assert_eq!(compiler_decision(true, false), Ok(true));
+    assert_eq!(compiler_decision(true, true), Ok(true));
+    assert_eq!(compiler_decision(false, false), Ok(false));
+    let error = compiler_decision(false, true).unwrap_err();
+    for name in ["HARNESS_REQUIRE_CC", "CC", "cc, gcc, clang"] {
+        assert!(error.contains(name), "{name}: {error}");
+    }
+}
+/// Run `check abi-layout`; None when cmake is missing, or when the C compiler or libclang is missing
+/// and not required (`HARNESS_REQUIRE_CC`, `HARNESS_REQUIRE_LIBCLANG`).
+fn abi_run(r: &Repo, extra: &[&str]) -> Option<(i32, String)> {
+    if !c_compiler_available() || !tool_exists("cmake") {
+        eprintln!("C compiler or cmake unavailable: abi-layout contract not run");
+        return None;
+    }
+    let mut args = vec!["check", "abi-layout"];
+    args.extend_from_slice(extra);
+    let o = r.call(&args);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
     );
-    let report = json_out(&r.call(&["task-assess", "--input", task.to_str().unwrap()]));
-    let unverified: Vec<&str> = report["unverified_static"]
+    if text.contains("libclang unavailable")
+        && std::env::var_os("HARNESS_REQUIRE_LIBCLANG").is_none()
+    {
+        eprintln!("libclang unavailable: abi-layout contract not run");
+        return None;
+    }
+    let code = o.status.code().unwrap_or(-1);
+    Some((code, text))
+}
+
+#[test]
+fn abi_layout_appended_member_is_a_same_major_break_and_only_fails_on_request() {
+    let r = abi_repo("1.0.0", 4, true);
+    let Some((code, text)) = abi_run(&r, &[]) else {
+        return;
+    };
+    // Report-only: findings never fail the operation.
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(&abi_appended_member()), "{text}");
+    assert!(text.contains("member-size-changed"), "{text}");
+    assert!(!text.contains("hidden_t"), "{text}");
+    assert!(
+        text.contains("TOGGLE PUBNUB_CFG_SLOTS: old 2 -> new 4 changes the layout of"),
+        "{text}"
+    );
+    assert!(
+        text.contains("toggles that differ: PUBNUB_CFG_SLOTS"),
+        "{text}"
+    );
+    let (code, text) = abi_run(&r, &["--fail-on-break"]).unwrap();
+    assert_eq!(code, 1, "{text}");
+    let (code, text) = abi_run(&r, &["--fail-on-break", "--current-version", "2.0.0"]).unwrap();
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("ALLOWED-BY-MAJOR demo_t member c"), "{text}");
+    assert!(!text.contains("BREAK demo_t"), "{text}");
+    let report = r.root().join(".git/harness/abi-layout-report.json");
+    let (code, text) = abi_run(&r, &["--report", report.to_str().unwrap()]).unwrap();
+    assert_eq!(code, 0, "{text}");
+    let value: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(value["status"], "compared");
+    assert_eq!(value["previous_version"], "1.0.0");
+    let finding = value["findings"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|v| v["test"].as_str().unwrap())
-        .collect();
-    // A name inside a longer identifier is not a literal match.
-    assert_eq!(unverified, ["gen_a", "literal"]);
-    assert!(report["unverified_static"][0]["note"]
-        .as_str()
-        .unwrap()
-        .contains("verified by completion junit match"));
-    assert_eq!(report["ready"], true, "{report}");
-}
-
-#[test]
-fn required_approvals_are_gaps_with_or_without_an_approvals_block() {
-    let r = approval_repo();
-    let task = tasks_task(&r, "A-1");
-    let count = |gaps: &[String], stage: &str| {
-        gaps.iter()
-            .filter(|g| **g == format!("human approval required: {stage}"))
-            .count()
-    };
-    let gaps = assess_gaps(&r, &task);
-    for stage in ["intent", "spec", "plan"] {
-        assert_eq!(count(&gaps, stage), 1, "{stage}: {gaps:?}");
-    }
-    // A present block with only intent adds no duplicate for spec or plan.
-    assert!(approve(&r, &task, "intent", "ref-1").status.success());
-    let gaps = assess_gaps(&r, &task);
-    assert_eq!(count(&gaps, "intent"), 0, "{gaps:?}");
-    assert_eq!(count(&gaps, "spec"), 1, "{gaps:?}");
-    assert_eq!(count(&gaps, "plan"), 1, "{gaps:?}");
-    // A kind without the key keeps the old behavior: no block, no gap.
-    let mut r = r;
-    r.config["task_types"]["plain"] = json!({"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["sdk-contract","embedded-compatibility"]});
-    r.save();
-    let plain = task_input(&r);
-    let mut doc: Value = serde_json::from_slice(&fs::read(&plain).unwrap()).unwrap();
-    doc["kind"] = json!("plain");
-    fs::write(&plain, doc.to_string()).unwrap();
-    assert!(!assess_gaps(&r, &plain)
-        .iter()
-        .any(|g| g.starts_with("human approval required")));
-}
-
-#[test]
-fn task_approve_records_ordered_digests_and_refuses_bad_input() {
-    let r = approval_repo();
-    let task = tasks_task(&r, "A-2");
-    // Order: spec needs intent first.
-    let early = approve(&r, &task, "spec", "ref-1");
-    assert_eq!(early.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&early.stderr).contains("intent"));
-    for (reference, decision) in [(" ", "ok"), ("ref", "  ")] {
-        let out = r.call(&[
-            "task-approve",
-            "--input",
-            task.to_str().unwrap(),
-            "--stage",
-            "intent",
-            "--approver-ref",
-            reference,
-            "--decision",
-            decision,
-        ]);
-        assert_eq!(out.status.code(), Some(2), "{reference:?} {decision:?}");
-    }
-    let missing = tasks_task(&r, "A-3");
-    fs::remove_file(missing.parent().unwrap().join("intent.md")).unwrap();
-    assert_eq!(approve(&r, &missing, "intent", "r").status.code(), Some(2));
-    let outside = task_input(&r);
-    assert_eq!(approve(&r, &outside, "intent", "r").status.code(), Some(2));
-    assert_eq!(approve(&r, &task, "later", "r").status.code(), Some(2));
-    // Nothing was written by the refusals.
-    let doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
-    assert!(doc.get("approvals").is_none());
-
-    let out = approve(&r, &task, "intent", "ref-1");
-    assert!(out.status.success());
-    let first = json_out(&out);
-    let dir = task.parent().unwrap();
-    let blob = |name: &str| {
-        r.git(&[
-            "hash-object",
-            "--no-filters",
-            "--",
-            dir.join(name).to_str().unwrap(),
-        ])
-        .trim()
-        .to_owned()
-    };
-    assert_eq!(first["stage"], "intent");
-    assert_eq!(first["path"], ".harness/tasks/A-2/intent.md");
-    assert_eq!(first["digest"], blob("intent.md"));
-    assert_eq!(first["prerequisites"], json!([]));
-    assert_eq!(first["decision_recorded"], true);
-    let spec = json_out(&approve(&r, &task, "spec", "ref-2"));
-    assert_eq!(spec["prerequisites"], json!([blob("intent.md")]));
-    let plan = json_out(&approve(&r, &task, "plan", "ref-3"));
-    assert_eq!(
-        plan["prerequisites"],
-        json!([blob("intent.md"), blob("spec.md")])
-    );
-    let doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
-    assert_eq!(doc["approvals"]["spec"]["approver_ref"], "ref-2");
-    assert_eq!(doc["approvals"]["spec"]["decision"], "approved as written");
-    let gaps = assess_gaps(&r, &task);
-    assert!(gaps.is_empty(), "{gaps:?}");
-
-    // Editing an approved file stales it; its dependents cannot be approved over it.
-    fs::write(dir.join("intent.md"), "intent changed\n").unwrap();
-    let gaps = assess_gaps(&r, &task);
-    assert!(
-        gaps.iter()
-            .any(|g| g.starts_with("stale human approval: intent")),
-        "{gaps:?}"
-    );
-    let refused = approve(&r, &task, "spec", "ref-4");
-    assert_eq!(refused.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("stale human approval"));
-}
-
-#[test]
-fn legacy_approval_without_decision_still_parses() {
-    let r = approval_repo();
-    let task = tasks_task(&r, "A-4");
-    assert!(approve(&r, &task, "intent", "ref-1").status.success());
-    let mut doc: Value = serde_json::from_slice(&fs::read(&task).unwrap()).unwrap();
-    doc["approvals"]["intent"]
-        .as_object_mut()
-        .unwrap()
-        .remove("decision");
-    fs::write(&task, doc.to_string()).unwrap();
-    let gaps = assess_gaps(&r, &task);
-    assert!(!gaps.iter().any(|g| g.contains("intent")), "{gaps:?}");
-}
-
-#[test]
-fn plan_needs_edit_paths_red_targets_and_a_red_baseline() {
-    let r = approval_repo();
-    let task = tasks_task(&r, "A-5");
-    let dir = task.parent().unwrap().to_path_buf();
-    fs::write(dir.join("plan.md"), PLAN_TEXT).unwrap();
-    let neither =
-        "R1: plan.md has neither a Red targets row nor a Reviewed-only exceptions row".to_owned();
-    let gaps = assess_gaps(&r, &task);
-    assert!(gaps.contains(&neither), "{gaps:?}");
-    // Red targets belong to plan.md; the observed results go in a separate evidence file.
-    fs::write(
-        dir.join("plan.md"),
-        format!("{PLAN_TEXT}| R1 | case_one | assertion fails |\n"),
-    )
-    .unwrap();
-    let gaps = assess_gaps(&r, &task);
-    assert!(!gaps.contains(&neither), "{gaps:?}");
-    assert!(gaps.contains(&"no red baseline: R1".to_owned()), "{gaps:?}");
-    write_red_iteration(&task, &["case_one"]);
-    fs::write(
-        dir.join("red-baseline.md"),
-        "| Requirement | Test | Observed | Run | Case |\n|---|---|---|---|---|\n| R1 | case_one | FAILED as expected | iteration-fixture | case_that_failed |\n",
-    )
-    .unwrap();
-    let gaps = assess_gaps(&r, &task);
-    assert!(!gaps.iter().any(|g| g.starts_with("no red")), "{gaps:?}");
-    // A row whose run does not show the planned test failing is a gap.
-    fs::write(
-        dir.join("red-baseline.md"),
-        "| R1 | case_one | FAILED as expected | iteration-missing | case_that_failed |\n",
-    )
-    .unwrap();
-    let gaps = assess_gaps(&r, &task);
-    assert!(
-        gaps.contains(&"R1: red-baseline run iteration-missing not found".to_owned()),
-        "{gaps:?}"
-    );
-    // Recording the baseline never stales an approval: approve, then rewrite it.
-    approve_all(&r, &task);
-    fs::write(
-        dir.join("red-baseline.md"),
-        "| R1 | case_one | FAILED again | iteration-fixture | case_that_failed |\n",
-    )
-    .unwrap();
-    assert!(assess_gaps(&r, &task).is_empty());
-    // A plan without the section is a gap.
-    fs::write(dir.join("plan.md"), "# Plan\n").unwrap();
-    let gaps = assess_gaps(&r, &task);
-    assert!(
-        gaps.contains(&"plan.md has no Edit paths section".to_owned()),
-        "{gaps:?}"
-    );
-}
-
-#[test]
-fn task_open_names_the_changed_document_and_the_replan_command() {
-    let r = approval_repo();
-    let task = tasks_task(&r, "A-6");
-    approve_all(&r, &task);
-    let dir = task.parent().unwrap().to_path_buf();
-    let plan = dir.join("plan.json");
-    let (task_s, plan_s) = (task.to_str().unwrap(), plan.to_str().unwrap());
-    let planned = r.call(&["task-plan", "--input", task_s, "--output", plan_s]);
-    assert!(planned.status.success());
-    let stored: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
-    assert_eq!(stored["edit_paths"], json!(["tools/", "src/feature.c"]));
-    assert!(stored["documents"]["plan_md"].is_string());
-    assert!(stored["documents"]["task_json"].is_string());
-    assert!(stored["documents"]["approvals"].is_string());
-    fs::write(dir.join("plan.md"), format!("{PLAN_TEXT}\nextra\n")).unwrap();
-    let open = r.call(&[
-        "task-open",
-        "--input",
-        task_s,
-        "--plan",
-        plan_s,
-        "--reviews-dir",
-        dir.to_str().unwrap(),
-        "--json",
-    ]);
-    assert_eq!(open.status.code(), Some(2));
-    let error = json_out(&open);
-    assert_eq!(
-        error["error"]["message"],
-        "plan stale: .harness/tasks/A-6/plan.md changed; rerun task-plan"
-    );
-    assert_eq!(error["error"]["next_argv"][0], "task-plan");
-    // An unready plan says to resolve gaps and rerun task-plan.
-    fs::write(dir.join("plan.md"), PLAN_TEXT).unwrap();
-    fs::write(dir.join("spec.md"), "spec edited\n").unwrap();
-    let replanned = r.call(&["task-plan", "--input", task_s, "--output", plan_s]);
-    assert_eq!(replanned.status.code(), Some(1));
-    let open = r.call(&[
-        "task-open",
-        "--input",
-        task_s,
-        "--plan",
-        plan_s,
-        "--reviews-dir",
-        dir.to_str().unwrap(),
-        "--json",
-    ]);
-    let message = json_out(&open)["error"]["message"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(message.contains("plan not ready"), "{message}");
-    assert!(message.contains("rerun task-plan"), "{message}");
-}
-
-#[test]
-fn brief_and_complete_flag_paths_outside_edit_paths_and_changed_approvals() {
-    let r = approval_repo();
-    fs::create_dir_all(r.root().join("other")).unwrap();
-    fs::write(r.root().join("other/x.txt"), "x\n").unwrap();
-    let task = tasks_task(&r, "A-7");
-    let dir = task.parent().unwrap().to_path_buf();
-    fs::write(dir.join("deviations.md"), "none\n").unwrap();
-    approve_all(&r, &task);
-    let plan = dir.join("plan.json");
-    let (task_s, plan_s) = (task.to_str().unwrap(), plan.to_str().unwrap());
-    assert!(r
-        .call(&["task-plan", "--input", task_s, "--output", plan_s])
-        .status
-        .success());
-    assert!(r
-        .call(&[
-            "task-open",
-            "--input",
-            task_s,
-            "--plan",
-            plan_s,
-            "--reviews-dir",
-            dir.to_str().unwrap()
-        ])
-        .status
-        .success());
-    assert!(r.call(&["task-verify", "--jobs", "1"]).status.success());
-    let brief = json_out(&r.call(&["task-brief"]));
-    let gaps: Vec<&str> = brief["gaps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|g| g.as_str().unwrap())
-        .collect();
-    assert!(
-        gaps.contains(&"changed outside plan edit paths: other/x.txt"),
-        "{gaps:?}"
-    );
-    assert!(
-        !gaps
-            .iter()
-            .any(|g| g.contains("tools/harness/harness.json")),
-        "{gaps:?}"
-    );
-    let artifacts = brief["approved_artifacts"].as_array().unwrap();
-    for stage in ["intent", "spec", "plan"] {
-        let row = artifacts.iter().find(|a| a["stage"] == stage).unwrap();
-        assert_eq!(row["matches"], true);
-        assert_eq!(row["recorded_digest"], row["current_digest"]);
-        assert_eq!(row["path"], format!(".harness/tasks/A-7/{stage}.md"));
-    }
-    let deviations = artifacts
-        .iter()
-        .find(|a| a["stage"] == "deviations")
+        .find(|f| f["kind"] == "member-added")
         .unwrap();
-    assert_eq!(deviations["path"], ".harness/tasks/A-7/deviations.md");
-    assert!(deviations["current_digest"].is_string());
-    let done = json_out(&r.call(&["complete"]));
-    assert!(done["missing"]
-        .to_string()
-        .contains("changed outside plan edit paths: other/x.txt"));
-    // An approved file edited after approval is reported by the brief, with no contents inlined.
-    fs::write(dir.join("intent.md"), "intent changed\n").unwrap();
-    let brief = json_out(&r.call(&["task-brief"]));
-    let row = brief["approved_artifacts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["stage"] == "intent")
-        .unwrap()
-        .clone();
-    assert_eq!(row["matches"], false);
-    assert!(brief["gaps"]
-        .to_string()
-        .contains("approved artifact changed since approval: intent"));
-    assert!(!brief.to_string().contains("intent changed"));
+    assert_eq!(finding["struct"], "demo_t");
+    assert_eq!(finding["classification"], "BREAK");
 }
 
 #[test]
-fn init_scaffold_points_at_the_approved_spec_and_task_approve() {
-    let mut r = Repo::new();
-    r.config["task_types"] = json!({"sdk":{"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["review-scope-a"]}});
-    r.save();
-    let out = json_out(&r.call(&["task-init", "--kind", "sdk", "--id", "I-1"]));
-    let file = r.root().join(".harness/tasks/I-1/task.json");
-    let doc: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
-    assert_eq!(
-        doc["requirements"][0]["outcome"],
-        "REPLACE: observable behavior from the approved spec"
+fn abi_layout_reads_the_major_from_head_not_from_an_uncommitted_version_edit() {
+    let r = abi_repo("1.0.0", 4, true);
+    // An uncommitted higher major in the working tree does not turn the break into an allowed one.
+    fs::write(
+        r.root().join(".pubnub.yml"),
+        "name: c\nversion: \"2.0.0\"\n",
+    )
+    .unwrap();
+    let Some((code, text)) = abi_run(&r, &["--fail-on-break"]) else {
+        return;
+    };
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("BREAK demo_t member c"), "{text}");
+    assert!(!text.contains("ALLOWED-BY-MAJOR"), "{text}");
+    // Guard: a version given on the command line still decides.
+    let (code, text) = abi_run(&r, &["--fail-on-break", "--current-version", "2.0.0"]).unwrap();
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("ALLOWED-BY-MAJOR demo_t member c"), "{text}");
+}
+
+#[test]
+fn abi_layout_unchanged_tree_has_no_findings() {
+    let r = abi_repo("1.0.0", 2, false);
+    let Some((code, text)) = abi_run(&r, &[]) else {
+        return;
+    };
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("0 findings, 0 breaking"), "{text}");
+    assert!(
+        !text.contains("BREAK") && !text.contains("TOGGLE"),
+        "{text}"
     );
-    assert!(out["next"].to_string().contains("task-approve"));
+    // MSVC writes its object files into the folder it runs in: none is left in the checkout.
+    let objects = fs::read_dir(r.root())
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "obj")
+        })
+        .count();
+    assert_eq!(objects, 0, "{text}");
+    // The report says which data model was compared: the one of this host.
+    let (pointer, long) = (
+        std::mem::size_of::<*const ()>(),
+        std::mem::size_of::<std::ffi::c_long>(),
+    );
+    let model = match (pointer, long) {
+        (8, 8) => "LP64",
+        (8, 4) => "LLP64",
+        _ => "ILP32",
+    };
+    assert!(
+        text.contains(&format!(
+            "abi-layout: data model {model} (sizeof(void *) = {pointer}, sizeof(long) = {long})"
+        )),
+        "{text}"
+    );
+}
+
+/// `--from-task` with a `breaking_changes` that is not a list, or an active task.json that
+/// cannot be read or is not JSON, exits 2 with its message, before any comparison.
+#[test]
+fn abi_layout_from_task_refuses_a_non_list_declaration_and_an_unreadable_task() {
+    let r = abi_repo("9.9.9", 2, false);
+    let run = |r: &Repo| {
+        let o = r.call(&["check", "abi-layout", "--fail-on-break", "--from-task"]);
+        (
+            o.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        )
+    };
+    abi_active_task(
+        &r,
+        json!({"kind":"abi-layout","subject":"demo_t","description":"d","requirements":[]}),
+        None,
+    );
+    let (code, text) = run(&r);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("breaking_changes of"), "{text}");
+    assert!(text.contains("is malformed"), "{text}");
+    let task = r.root().join(".git/harness/tasks/T1/task.json");
+    fs::write(&task, "{").unwrap();
+    let (code, text) = run(&r);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("is not JSON"), "{text}");
+    fs::remove_file(&task).unwrap();
+    fs::create_dir(&task).unwrap();
+    let (code, text) = run(&r);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("cannot read the active task"), "{text}");
 }
 
 #[test]
-fn task_approve_is_discoverable_with_schema_and_field_help() {
+fn abi_layout_missing_tag_is_skipped_with_exit_zero() {
+    let r = abi_repo("9.9.9", 2, false);
+    let o = r.call(&["check", "abi-layout"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("no release tag 9.9.9; comparison skipped"),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+}
+
+#[test]
+fn abi_layout_is_a_registered_check_with_its_options() {
     let r = Repo::new();
-    let help = json_out(&r.call(&["help", "--json", "--command", "task-approve"]));
-    assert_eq!(help["output"]["schema"], "task-approve");
-    let names: Vec<&str> = help["options"]
+    let out = r.call(&["help", "--json", "--command", "check abi-layout"]);
+    assert!(out.status.success());
+    let data = json_out(&out);
+    assert_eq!(data["id"], "check abi-layout");
+    let names: Vec<_> = data["options"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|o| o["required"] == true)
-        .map(|o| o["name"].as_str().unwrap())
+        .map(|o| o["name"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(
         names,
-        ["--input", "--stage", "--approver-ref", "--decision"]
+        [
+            "--report",
+            "--fail-on-break",
+            "--current-version",
+            "--from-task"
+        ]
     );
-    assert!(help["output"]["fields"]
+}
+
+/// Make the task at `.git/harness/tasks/T1/task.json` (id `T1`) the active task of `r`, with
+/// `breaking_changes` as given; `checkout` overrides the pointer's checkout.
+fn abi_active_task(r: &Repo, breaking_changes: Value, checkout: Option<&str>) {
+    let runtime = r.root().join(".git/harness");
+    let folder = runtime.join("tasks/T1");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("task.json"),
+        json!({"breaking_changes": breaking_changes}).to_string(),
+    )
+    .unwrap();
+    let root = r.root().to_str().unwrap().to_owned();
+    fs::write(
+        runtime.join("active-task.json"),
+        json!({"checkout": checkout.unwrap_or(&root), "input": ".git/harness/tasks/T1/task.json"})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+/// One declared `abi-layout` break of `subject`.
+fn abi_declared(subject: &str) -> Value {
+    json!([{"kind": "abi-layout", "subject": subject,
+            "description": "callers must rebuild", "requirements": ["SR-2"]}])
+}
+
+/// The ABI record of task `T1`.
+fn abi_record(r: &Repo) -> Value {
+    let file = r.root().join(".git/harness/records/abi/T1.json");
+    serde_json::from_slice(&fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())))
+        .unwrap()
+}
+
+const UNDECLARED_BREAK: &str = "demo_t: layout break not declared in the task. If it is intended, declare it in the spec's compatibility section and have the plan approved again; otherwise restore the layout.";
+
+#[test]
+fn abi_layout_stage_fails_on_an_undeclared_break() {
+    let r = abi_repo("1.0.0", 4, true);
+    // No active task: nothing is declared, so the break fails.
+    let Some((code, text)) = abi_run(&r, &["--fail-on-break", "--from-task"]) else {
+        return;
+    };
+    assert_eq!(code, 1, "{text}");
+    assert_eq!(text.matches(UNDECLARED_BREAK).count(), 1, "{text}");
+    assert!(!r.root().join(".git/harness/records/abi").exists());
+    // An active task that declares another struct does not cover demo_t.
+    abi_active_task(&r, abi_declared("other_t"), None);
+    let (code, text) = abi_run(&r, &["--fail-on-break", "--from-task"]).unwrap();
+    assert_eq!(code, 1, "{text}");
+    assert_eq!(text.matches(UNDECLARED_BREAK).count(), 1, "{text}");
+    assert!(
+        text.contains("BREAK demo_t member c: member-added"),
+        "{text}"
+    );
+    assert!(!text.contains("CONFIRMED-BREAK demo_t"), "{text}");
+    // Another checkout's pointer declares nothing.
+    abi_active_task(&r, abi_declared("demo_t"), Some("/elsewhere"));
+    let (code, text) = abi_run(&r, &["--fail-on-break", "--from-task"]).unwrap();
+    assert_eq!(code, 1, "{text}");
+    assert_eq!(text.matches(UNDECLARED_BREAK).count(), 1, "{text}");
+}
+
+#[test]
+fn abi_layout_stage_passes_a_declared_break_as_confirmed() {
+    let mut r = abi_repo("1.0.0", 4, true);
+    abi_approved_task(&mut r, Some(abi_declared("demo_t")));
+    let report = r.root().join(".git/harness/out/abi-layout.json");
+    let Some((code, text)) = abi_run(
+        &r,
+        &[
+            "--fail-on-break",
+            "--from-task",
+            "--report",
+            report.to_str().unwrap(),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains(UNDECLARED_BREAK), "{text}");
+    assert!(
+        text.contains(&format!("CONFIRMED-{}", abi_appended_member())),
+        "{text}"
+    );
+    let value: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let classes: Vec<_> = value["findings"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|f| f["key"] == "decision_recorded"));
-    assert!(r
-        .call(&["schema", "--name", "task-approve"])
-        .status
-        .success());
+        .filter(|f| f["struct"] == "demo_t")
+        .map(|f| f["classification"].clone())
+        .collect();
+    assert!(!classes.is_empty(), "{value}");
+    assert!(classes.iter().all(|c| c == "CONFIRMED-BREAK"), "{value}");
+    assert_eq!(
+        value["declared"],
+        json!([{"subject": "demo_t", "status": "confirmed"}])
+    );
+    let record = abi_record(&r);
+    assert_eq!(record["schema_version"], 1, "{record}");
+    assert_eq!(record["task"], "T1", "{record}");
+    assert!(
+        record["run"].is_string() && record["recorded_at"].is_string(),
+        "{record}"
+    );
+    assert_eq!(
+        record["declared"],
+        json!([{"subject": "demo_t", "status": "confirmed",
+                "finding": format!("CONFIRMED-BREAK demo_t: size-changed: old sizeof {} -> new sizeof {}",
+                    std::mem::size_of::<AbiDemoReleased>(), std::mem::size_of::<AbiDemo<4>>())}]),
+        "{record}"
+    );
+}
+
+#[test]
+fn declared_break_that_is_not_observed_is_reported_and_passes() {
+    let mut r = abi_repo("1.0.0", 2, false);
+    abi_approved_task(&mut r, Some(abi_declared("demo_t")));
+    let Some((code, text)) = abi_run(&r, &["--fail-on-break", "--from-task"]) else {
+        return;
+    };
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("DECLARED-NOT-OBSERVED demo_t"), "{text}");
+    assert_eq!(
+        abi_record(&r)["declared"],
+        json!([{"subject": "demo_t", "status": "declared-not-observed", "finding": ""}])
+    );
+}
+
+#[test]
+fn abi_layout_says_plainly_when_the_release_tag_is_absent_and_records_it() {
+    let mut r = abi_repo("9.9.9", 2, false);
+    abi_approved_task(&mut r, Some(abi_declared("demo_t")));
+    let o = r.call(&["check", "abi-layout", "--fail-on-break", "--from-task"]);
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("NOT-COMPARED abi-layout: no release tag 9.9.9"),
+        "{stdout}"
+    );
+    assert_eq!(
+        abi_record(&r)["comparison"],
+        json!({"status": "NOT-COMPARED", "reason": "no release tag 9.9.9"})
+    );
+}
+
+#[test]
+fn abi_layout_stage_passes_when_the_release_tag_is_absent() {
+    let mut r = abi_repo("9.9.9", 2, false);
+    abi_approved_task(&mut r, Some(abi_declared("demo_t")));
+    let report = r.root().join(".git/harness/out/abi-layout.json");
+    let o = r.call(&[
+        "check",
+        "abi-layout",
+        "--fail-on-break",
+        "--from-task",
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains("no release tag 9.9.9; comparison skipped"),
+        "{stdout}"
+    );
+    let value: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    assert_eq!(value["status"], "skipped");
+    assert_eq!(
+        value["declared"],
+        json!([{"subject": "demo_t", "status": "declared-not-observed"}])
+    );
+    assert_eq!(
+        abi_record(&r)["declared"],
+        json!([{"subject": "demo_t", "status": "declared-not-observed", "finding": ""}])
+    );
+    // A malformed declaration is an error, not an empty one.
+    abi_active_task(
+        &r,
+        json!([{"kind": "abi-layout", "subject": "demo_t"}]),
+        None,
+    );
+    let o = r.call(&["check", "abi-layout", "--fail-on-break", "--from-task"]);
+    assert_eq!(
+        o.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// Make `T1` a real draft of `r` (see `tasks_task`) with `breaking_changes` when given, approve
+/// its intent, spec and plan with `task-approve`, and make it the active task. Returns its
+/// task.json.
+fn abi_approved_task(r: &mut Repo, breaking_changes: Option<Value>) -> PathBuf {
+    r.config["task_types"] = json!({"sdk":{"required_decisions":[],"fixed_decisions":{},"required_coverage":[],"required_reviews":["sdk-contract","embedded-compatibility"],"required_approvals":["intent","spec","plan"]}});
+    r.config["review_roles"] = json!({"sdk-contract":"sdk-contract-reviewer","embedded-compatibility":"embedded-arch-reviewer"});
+    r.save();
+    let task = tasks_task(r, "T1");
+    if let Some(changes) = breaking_changes {
+        abi_set_declarations(&task, Some(changes));
+    }
+    approve_all(r, &task);
+    let root = r.root().to_str().unwrap().to_owned();
+    fs::write(
+        r.root().join(".git/harness/active-task.json"),
+        json!({"checkout": root, "input": ".git/harness/tasks/T1/task.json"}).to_string(),
+    )
+    .unwrap();
+    task
+}
+
+/// Set (`Some`) or remove (`None`) `breaking_changes` in the task.json at `task`.
+fn abi_set_declarations(task: &Path, breaking_changes: Option<Value>) {
+    let mut doc: Value = serde_json::from_slice(&fs::read(task).unwrap()).unwrap();
+    match breaking_changes {
+        Some(changes) => doc["breaking_changes"] = changes,
+        None => {
+            doc.as_object_mut().unwrap().remove("breaking_changes");
+        }
+    }
+    fs::write(task, doc.to_string()).unwrap();
+}
+
+const NOT_CURRENT: &str =
+    " The task declares it, but the plan approval is not current: approve the plan again.";
+
+#[test]
+fn declared_break_without_a_plan_approval_is_undeclared() {
+    let r = abi_repo("1.0.0", 4, true);
+    // The declared-break fixture with no approval record at all.
+    abi_active_task(&r, abi_declared("demo_t"), None);
+    let Some((code, text)) = abi_run(&r, &["--fail-on-break", "--from-task"]) else {
+        return;
+    };
+    assert_eq!(code, 1, "{text}");
+    let expected = format!("{UNDECLARED_BREAK}{NOT_CURRENT}");
+    assert_eq!(text.matches(expected.as_str()).count(), 1, "{text}");
+    assert!(!text.contains("CONFIRMED-BREAK"), "{text}");
+    assert!(!r.root().join(".git/harness/records/abi/T1.json").exists());
+}
+
+#[test]
+fn declared_break_added_after_plan_approval_is_undeclared() {
+    let mut r = abi_repo("1.0.0", 4, true);
+    let task = abi_approved_task(&mut r, None);
+    abi_set_declarations(&task, Some(abi_declared("demo_t")));
+    let Some((code, text)) = abi_run(&r, &["--fail-on-break", "--from-task"]) else {
+        return;
+    };
+    assert_eq!(code, 1, "{text}");
+    let expected = format!("{UNDECLARED_BREAK}{NOT_CURRENT}");
+    assert!(text.contains(expected.as_str()), "{text}");
+    assert!(!text.contains("CONFIRMED-BREAK"), "{text}");
+    assert!(!r.root().join(".git/harness/records/abi/T1.json").exists());
+}
+
+#[test]
+fn stale_plan_does_not_rewrite_the_abi_record() {
+    let mut r = abi_repo("1.0.0", 4, true);
+    let task = abi_approved_task(&mut r, Some(abi_declared("demo_t")));
+    abi_write_record(&r, "confirmed");
+    let file = r.root().join(".git/harness/records/abi/T1.json");
+    let before = fs::read(&file).unwrap();
+    abi_set_declarations(&task, None);
+    let Some((_, text)) = abi_run(&r, &["--from-task"]) else {
+        return;
+    };
+    assert_eq!(fs::read(&file).unwrap(), before, "{text}");
+    let (code, err) = commit_message_in(&r, NO_FOOTER);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("breaking-footer"), "{err}");
+}
+
+/// Write the ABI record of task `T1` with one subject `demo_t` at `status`.
+fn abi_write_record(r: &Repo, status: &str) {
+    let folder = r.root().join(".git/harness/records/abi");
+    fs::create_dir_all(&folder).unwrap();
+    let finding = if status == "confirmed" {
+        "CONFIRMED-BREAK demo_t: size-changed: old sizeof 24 -> new sizeof 32"
+    } else {
+        ""
+    };
+    fs::write(
+        folder.join("T1.json"),
+        json!({"schema_version": 1, "task": "T1", "run": "run-1", "recorded_at": "2026-12-17T00:00:00Z",
+               "declared": [{"subject": "demo_t", "status": status, "finding": finding}]})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// Run `check commit-message` on `message` in `r`; exit code and stderr.
+fn commit_message_in(r: &Repo, message: &str) -> (Option<i32>, String) {
+    let file = r.root().join("COMMIT_EDITMSG");
+    fs::write(&file, message).unwrap();
+    let out = r.call(&["check", "commit-message", "--file", file.to_str().unwrap()]);
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+const NO_FOOTER: &str = "feat(core): grow demo\n\nBody sentence.\n";
+const BREAKING_FOOTER_VIOLATION: &str = "line 1: breaking-footer: the task confirmed a breaking change in demo_t; add a `BREAKING CHANGES:` footer to its entry";
+
+#[test]
+fn commit_message_needs_the_breaking_footer_for_a_confirmed_break() {
+    let r = Repo::new();
+    abi_active_task(&r, abi_declared("demo_t"), None);
+    abi_write_record(&r, "confirmed");
+    let (code, err) = commit_message_in(&r, NO_FOOTER);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains(BREAKING_FOOTER_VIOLATION), "{err}");
+    let (code, err) = commit_message_in(
+        &r,
+        "feat(core): grow demo\n\nBody sentence.\n\nBREAKING CHANGES: callers must rebuild\n",
+    );
+    assert_eq!(code, Some(0), "{err}");
+    // A declared break the check did not observe needs no footer.
+    abi_write_record(&r, "declared-not-observed");
+    let (code, err) = commit_message_in(&r, NO_FOOTER);
+    assert_eq!(code, Some(0), "{err}");
+}
+
+#[test]
+fn commit_message_without_an_active_task_adds_no_violation() {
+    let r = Repo::new();
+    abi_write_record(&r, "confirmed");
+    // No active task.
+    let (code, err) = commit_message_in(&r, NO_FOOTER);
+    assert_eq!(code, Some(0), "{err}");
+    // Another checkout's pointer.
+    abi_active_task(&r, abi_declared("demo_t"), Some("/elsewhere"));
+    let (code, err) = commit_message_in(&r, NO_FOOTER);
+    assert_eq!(code, Some(0), "{err}");
+    // An unreadable record.
+    abi_active_task(&r, abi_declared("demo_t"), None);
+    fs::write(
+        r.root().join(".git/harness/records/abi/T1.json"),
+        "not json",
+    )
+    .unwrap();
+    let (code, err) = commit_message_in(&r, NO_FOOTER);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(!err.contains("breaking-footer"), "{err}");
+}
+
+/// Value of `files:` for hook `id` in the repository's pre-commit configuration.
+fn precommit_files(id: &str) -> String {
+    let text = fs::read_to_string(sdk_root().join(".pre-commit-config.yaml")).unwrap();
+    text.split("      - id: ")
+        .find(|b| b.starts_with(id))
+        .unwrap_or_else(|| panic!("hook {id} missing"))
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("files: "))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn abi_layout_commit_note_applies_only_to_public_headers_and_never_fails() {
+    let pattern = regex::Regex::new(&precommit_files("abi-layout-note")).unwrap();
+    for path in [
+        "include/pubnub/client.h",
+        "include/pubnub/config.h.in",
+        "include/pubnub/providers/allocator.h",
+        "include/pubnub/features/files.h",
+    ] {
+        assert!(pattern.is_match(path), "{path} should trigger the note");
+    }
+    for path in [
+        "include/pubnub/cpp/client.hpp",
+        "include/pubnub/cpp/detail/x.h",
+        "src/core/pubnub.c",
+        "tests/include/pubnub/x.h",
+    ] {
+        assert!(
+            !pattern.is_match(path),
+            "{path} should not trigger the note"
+        );
+    }
+    let hook = bash_command()
+        .arg("tools/abi-layout-note.sh")
+        .current_dir(sdk_root())
+        .output()
+        .unwrap();
+    assert_eq!(hook.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&hook.stdout),
+        "public headers changed: run `bash tools/harness.sh check abi-layout` for the ABI layout check (not run on commit)\n"
+    );
+}
+
+/// Write `message` to a file and run `check commit-message --file` on it.
+fn commit_message_run(message: &str) -> (Repo, Output) {
+    let r = Repo::new();
+    let file = r.root().join("COMMIT_EDITMSG");
+    fs::write(&file, message).unwrap();
+    let out = r.call(&["check", "commit-message", "--file", file.to_str().unwrap()]);
+    (r, out)
+}
+/// A rejection names the failing line and the broken rule, and is not an unknown operation.
+fn commit_message_rejected(message: &str, line: u32, rule: &str) {
+    let (_r, out) = commit_message_run(message);
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .to_lowercase();
+    assert!(!out.status.success(), "accepted: {message:?}");
+    assert!(!text.contains("unknown operation"), "{text}");
+    assert!(!text.contains("not registered"), "{text}");
+    assert!(text.contains(&format!("line {line}")), "{text}");
+    assert!(text.contains(rule), "{text}");
+}
+#[test]
+fn commit_message_accepts_valid_single_entry() {
+    let (_r, out) = commit_message_run("feat(cpp): add helper\n\nBody sentence.\n\nCloses #12\n");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+#[test]
+fn commit_message_rejects_unknown_type_with_line() {
+    commit_message_rejected("chore(cpp): tidy up\n", 1, "type");
+}
+#[test]
+fn commit_message_rejects_missing_scope() {
+    commit_message_rejected("feat: add helper\n", 1, "scope");
+}
+#[test]
+fn commit_message_rejects_subject_over_60() {
+    let subject = format!("feat(cpp): {}", "x".repeat(60));
+    commit_message_rejected(&format!("{subject}\n"), 1, "60");
+}
+#[test]
+fn commit_message_rejects_out_of_type_order() {
+    commit_message_rejected("docs(cpp): explain\n\nfeat(cpp): add helper\n", 3, "order");
+}
+#[test]
+fn commit_message_rejects_co_authored_by_trailer() {
+    commit_message_rejected(
+        "feat(cpp): add helper\n\nBody sentence.\n\nCo-Authored-By: Someone <a@example.invalid>\n",
+        5,
+        "co-authored-by",
+    );
+}
+#[test]
+fn commit_message_allows_co_authored_by_quoted_in_body() {
+    let (_r, out) = commit_message_run(
+        "docs(harness): ban trailers\n\nThe check rejects a Co-Authored-By trailer line.\n",
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+#[test]
+fn commit_message_failure_exits_nonzero_for_hook() {
+    let (_r, out) = commit_message_run("chore(cpp): tidy up\n");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+    .to_lowercase();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("line 1"), "{text}");
+}
+
+/// A temporary git repo with one staged new file; never the real checkout's index.
+fn staged_repo() -> Repo {
+    let r = Repo::new();
+    fs::write(r.root().join("a.txt"), "one\n").unwrap();
+    r.git(&["add", "a.txt"]);
+    r
+}
+fn commit_selection_status(r: &Repo) -> (Output, Value) {
+    let out = r.call(&["commit-selection", "verify", "--json"]);
+    let value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    (out, value)
+}
+#[test]
+fn commit_selection_record_then_verify_ok() {
+    let r = staged_repo();
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    let (out, v) = commit_selection_status(&r);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(v["status"], "ok", "{v}");
+}
+#[test]
+fn commit_selection_verify_stale_after_staged_change() {
+    let r = staged_repo();
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    fs::write(r.root().join("b.txt"), "two\n").unwrap();
+    r.git(&["add", "b.txt"]);
+    let (out, v) = commit_selection_status(&r);
+    assert!(!out.status.success());
+    assert_eq!(v["status"], "stale", "{v}");
+}
+#[test]
+fn commit_selection_verify_missing_without_record() {
+    let r = staged_repo();
+    let (out, v) = commit_selection_status(&r);
+    assert!(!out.status.success());
+    assert_eq!(v["status"], "missing", "{v}");
+}
+
+/// A temporary repo with the real hook policy and a staged file.
+fn commit_gate_repo() -> Repo {
+    let mut r = staged_repo();
+    let policy: Value = serde_json::from_str(include_str!("../harness.json")).unwrap();
+    r.config["hooks"] = policy["hooks"].clone();
+    r.save();
+    r
+}
+fn gate_commit(r: &Repo) -> Output {
+    r.hook(
+        "pre-tool",
+        &json!({"tool_name":"Bash","tool_input":{"command":"git commit -m 'feat(cpp): add helper'"}}),
+    )
+}
+#[test]
+fn commit_gate_denies_git_commit_without_selection() {
+    let r = commit_gate_repo();
+    let out = gate_commit(&r);
+    let v = json_out(&out);
+    let h = &v["hookSpecificOutput"];
+    assert_eq!(h["permissionDecision"], "deny", "{v}");
+    let reason = h["permissionDecisionReason"].as_str().unwrap_or_default();
+    assert!(reason.contains("draft-commit-message"), "{reason}");
+}
+#[test]
+fn commit_gate_allows_git_commit_with_ok_selection() {
+    let r = commit_gate_repo();
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    let out = gate_commit(&r);
+    assert!(out.status.success());
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+#[test]
+fn commit_guard_sees_git_global_options() {
+    let r = commit_gate_repo();
+    let bash = |command: &str| {
+        let out = r.hook(
+            "pre-tool",
+            &json!({"tool_name":"Bash","tool_input":{"command":command}}),
+        );
+        assert!(
+            out.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+    let reason = |command: &str| {
+        let v = json_out(&bash(command));
+        let h = &v["hookSpecificOutput"];
+        assert_eq!(h["permissionDecision"], "deny", "{command}: {v}");
+        h["permissionDecisionReason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let plain = reason("git commit -m x");
+    assert!(plain.contains("draft-commit-message"), "{plain}");
+    let spellings = [
+        "git -c user.name=x commit -m x",
+        "git --no-pager commit -m x",
+        "git -C . commit -m x",
+        "git --git-dir=.git commit -m x",
+        "git --work-tree=. commit -m x",
+        "git -c core.editor=true commit --amend",
+        "env GIT_AUTHOR_NAME=x git commit -m x",
+    ];
+    for command in spellings {
+        assert_eq!(reason(command), plain, "{command}");
+    }
+    for command in [
+        "git -c a=b status",
+        "git --no-pager log -1",
+        "git -C . diff",
+    ] {
+        let out = bash(command);
+        assert!(
+            out.stdout.is_empty(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    for command in spellings.iter().chain(&["git commit -m x"]) {
+        let out = bash(command);
+        assert!(
+            out.stdout.is_empty(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
+
+/// A Git global option may take the next word as its value (`--namespace x`). Every Git rule
+/// finds the subcommand behind it and answers as for the plain command.
+#[test]
+fn git_rules_see_the_subcommand_behind_two_word_options() {
+    let r = commit_gate_repo();
+    let bash = |command: &str| {
+        let out = r.hook(
+            "pre-tool",
+            &json!({"tool_name":"Bash","tool_input":{"command":command}}),
+        );
+        assert!(
+            out.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+    let reason = |command: &str| {
+        let out = bash(command);
+        assert!(!out.stdout.is_empty(), "{command}: allowed");
+        let v = json_out(&out);
+        let h = &v["hookSpecificOutput"];
+        assert_eq!(h["permissionDecision"], "deny", "{command}: {v}");
+        h["permissionDecisionReason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    for (plain, part, spellings) in [
+        (
+            "git commit -m x",
+            "draft-commit-message",
+            &[
+                "git --namespace x commit -m x",
+                "git --attr-source HEAD commit -m x",
+                "git --super-prefix x commit -m x",
+                "git --some-later-option x commit -m x",
+            ][..],
+        ),
+        (
+            "git reset --hard",
+            "rewrites working-tree files",
+            &[
+                "git --namespace x reset --hard",
+                "git --attr-source HEAD reset --hard",
+                "git -c a=b reset --hard",
+                "git --namespace reset --hard",
+            ][..],
+        ),
+        (
+            "git push --force",
+            "Force push",
+            &[
+                "git --namespace x push --force",
+                "git -C . push --force",
+                "git --namespace push --force",
+            ][..],
+        ),
+    ] {
+        let expected = reason(plain);
+        assert!(expected.contains(part), "{plain}: {expected}");
+        for command in spellings {
+            assert_eq!(reason(command), expected, "{command}");
+        }
+    }
+    let hooks_path = reason("git -c core.hooksPath=/dev/null status");
+    assert_eq!(
+        reason("git --namespace x -c core.hooksPath=/dev/null status"),
+        hooks_path
+    );
+    for command in [
+        "git --namespace x status",
+        "git --attr-source HEAD log -1",
+        "git -c a=b status",
+        "git --no-pager diff",
+        "git --no-pager log --grep commit",
+    ] {
+        let out = bash(command);
+        assert!(
+            out.stdout.is_empty(),
+            "{command}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    // With the selection recorded the commit guard is silent, and the hook-skip rule answers.
+    let rec = r.call(&["commit-selection", "record"]);
+    assert_eq!(
+        rec.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    let skip = reason("git commit --no-verify -m x");
+    assert!(skip.contains("Skipping commit hooks"), "{skip}");
+    for command in [
+        "git --namespace x commit --no-verify -m x",
+        "git --namespace x -c core.editor=true commit --no-verify -m x",
+        "git --attr-source HEAD commit -n -m x",
+    ] {
+        assert_eq!(reason(command), skip, "{command}");
+    }
+    assert!(bash("git --namespace x commit -m x").stdout.is_empty());
+}
+
+/// `iterate` records the tree state before and after its stages; on an unchanged tree they are
+/// equal and equal to the tree state now.
+#[cfg(unix)]
+#[test]
+fn iterate_report_carries_before_and_after_tree_states() {
+    let r = lane_repo("<testcase name=\"lane_case\"/>");
+    // The fake ctest writes this file into the checkout; keep it out of the tree state.
+    fs::write(r.root().join("ctest-args.txt"), "").unwrap();
+    let ignore = r.root().join(".gitignore");
+    let mut text = fs::read_to_string(&ignore).unwrap_or_default();
+    text.push_str("ctest-args.txt\n");
+    fs::write(&ignore, text).unwrap();
+    let out = lane_iterate(&r);
+    let report = iteration_report(&out);
+    let before = report["tree_before"].as_str().unwrap_or_default();
+    assert_eq!(before.len(), 64, "{report}");
+    assert_eq!(report["tree_after"], before, "{report}");
+    assert_eq!(before, harness_core::tree_state(r.root()).unwrap());
+}
+
+#[test]
+fn model_override_for_the_diagnosis_seat_is_denied() {
+    let mut r = Repo::new();
+    r.config["hooks"]["agent_model_guard"] = json!({"agents_dir":".claude/agents"});
+    r.save();
+    let agents = r.root().join(".claude/agents");
+    fs::create_dir_all(&agents).unwrap();
+    fs::copy(
+        sdk_root().join(".claude/agents/repair-diagnostician.md"),
+        agents.join("repair-diagnostician.md"),
+    )
+    .expect("the real agent file .claude/agents/repair-diagnostician.md");
+    let ask = |model: Option<&str>| -> Value {
+        let mut input = json!({"prompt":"x","subagent_type":"repair-diagnostician"});
+        if let Some(m) = model {
+            input["model"] = json!(m);
+        }
+        let out = r.hook("pre-tool", &json!({"tool_name":"Agent","tool_input":input}));
+        assert!(out.status.success(), "{model:?}");
+        if out.stdout.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&out.stdout).unwrap()
+        }
+    };
+    // Refused first: a model override other than the pin.
+    let denied = ask(Some("sonnet"));
+    assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
+    let reason = denied["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    for needle in ["repair-diagnostician", "opus", "sonnet"] {
+        assert!(reason.contains(needle), "{needle}: {reason}");
+    }
+    // Allowed: no model, or the pinned one.
+    assert!(ask(None).is_null());
+    assert!(ask(Some("opus")).is_null());
+}
+
+#[test]
+fn diagnosis_seat_is_a_known_role_with_a_matching_agent_file() {
+    let policy = sdk_harness_policy();
+    let roles = policy["hooks"]["known_roles"].as_array().unwrap();
+    assert!(
+        roles.iter().any(|role| role == "repair-diagnostician"),
+        "known_roles: {roles:?}"
+    );
+    let text = fs::read_to_string(sdk_root().join(".claude/agents/repair-diagnostician.md"))
+        .expect("the agent file .claude/agents/repair-diagnostician.md");
+    let mut parts = text.split("---\n");
+    assert_eq!(parts.next(), Some(""), "the file starts with ---");
+    let front: Vec<&str> = parts.next().unwrap_or_default().lines().collect();
+    assert!(front.contains(&"name: repair-diagnostician"), "{front:?}");
+    assert!(front.contains(&"model: opus"), "{front:?}");
+}
+
+#[test]
+fn hooks_template_matches_required_matchers() {
+    // The kit's hooks template is this repository's live registration with the launcher path made
+    // a placeholder and the repository-only write guard left out. Compare it with both sources so
+    // that a registration added to the live settings or to `hooks.required_matchers` cannot be
+    // missing from the template.
+    let template: Value = serde_json::from_str(include_str!(
+        "../../harness-cli/docs/claude-hooks.example.json"
+    ))
+    .unwrap();
+    let keys: Vec<&String> = template.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["hooks"], "the template holds only the hooks object");
+
+    // Same comparison as `matcher_gaps`: a registration is found by its command marker, and its
+    // matcher must name every required tool. Here an absent registration is a failure too.
+    let policy = sdk_harness_policy();
+    let required = policy["hooks"]["required_matchers"].as_array().unwrap();
+    assert!(!required.is_empty());
+    for rule in required {
+        let marker = rule["marker"].as_str().unwrap();
+        if marker == "protect-files.sh" {
+            continue;
+        }
+        let event = rule["event"].as_str().unwrap();
+        let mut found = false;
+        let mut names = std::collections::BTreeSet::new();
+        for entry in template["hooks"][event].as_array().into_iter().flatten() {
+            let invokes = entry["hooks"].as_array().is_some_and(|hooks| {
+                hooks.iter().any(|hook| {
+                    hook["command"]
+                        .as_str()
+                        .is_some_and(|command| command.contains(marker))
+                })
+            });
+            if invokes {
+                found = true;
+                names.extend(entry["matcher"].as_str().unwrap_or("").split('|'));
+            }
+        }
+        assert!(found, "template has no {event} registration for {marker}");
+        for tool in rule["tools"].as_array().unwrap() {
+            let tool = tool.as_str().unwrap();
+            assert!(
+                names.contains(tool),
+                "template {event} registration for {marker} does not match {tool}"
+            );
+        }
+    }
+
+    // Every live registration but the repository-only write guard, with the launcher path made a
+    // placeholder: events, matchers, commands, timeouts and onFailure.
+    let settings: Value =
+        serde_json::from_str(include_str!("../../../.claude/settings.json")).unwrap();
+    let mut expected = settings["hooks"].clone();
+    for entries in expected.as_object_mut().unwrap().values_mut() {
+        let entries = entries.as_array_mut().unwrap();
+        for entry in entries.iter_mut() {
+            let hooks = entry["hooks"].as_array_mut().unwrap();
+            hooks.retain(|hook| {
+                !hook["command"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("protect-files.sh")
+            });
+            for hook in hooks.iter_mut() {
+                let command = hook["command"]
+                    .as_str()
+                    .unwrap()
+                    .replace("${CLAUDE_PROJECT_DIR}/tools/harness.sh", "<launcher>");
+                hook["command"] = Value::String(command);
+            }
+        }
+        entries.retain(|entry| !entry["hooks"].as_array().unwrap().is_empty());
+    }
+    for (event, entries) in expected.as_object().unwrap() {
+        for entry in entries.as_array().unwrap() {
+            assert!(
+                template["hooks"][event]
+                    .as_array()
+                    .is_some_and(|have| have.contains(entry)),
+                "template lacks the live {event} registration {entry}"
+            );
+        }
+    }
+    assert_eq!(template["hooks"], expected);
+    for entry in template["hooks"]["PreToolUse"].as_array().unwrap() {
+        for hook in entry["hooks"].as_array().unwrap() {
+            assert_eq!(hook["onFailure"], "block", "{entry}");
+        }
+    }
 }

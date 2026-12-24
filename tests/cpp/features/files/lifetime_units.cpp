@@ -55,80 +55,10 @@ using pubnub::Result;
 using pubnub::SendFileOptions;
 using pubnub::SendFileResult;
 
-#if PN_CPP_HAS_EXCEPTIONS
-/*
- * Allocation failure injection: the Nth operator new call on the arming thread
- * throws. Only the arming thread counts, so the SDK thread is unaffected.
- */
-static thread_local long g_fail_after = -1;
+/* g_fail_after and the failure-injection switch (hooks: support/alloc_hooks.cpp). */
+#include "cpp/support/alloc_hooks.hpp"
 
-static void* counted_alloc(std::size_t size)
-{
-    if (g_fail_after >= 0) {
-        if (g_fail_after == 0) {
-            g_fail_after = -1;
-            throw std::bad_alloc();
-        }
-        --g_fail_after;
-    }
-    void* p = std::malloc(size != 0 ? size : 1);
-    if (p == nullptr) {
-        throw std::bad_alloc();
-    }
-    return p;
-}
-
-void* operator new(std::size_t size)
-{
-    return counted_alloc(size);
-}
-
-void* operator new[](std::size_t size)
-{
-    return counted_alloc(size);
-}
-
-/* Sanitizer runtimes intercept the nothrow forms themselves, so count them here as well. */
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept
-{
-    try {
-        return counted_alloc(size);
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-void* operator new[](std::size_t size, const std::nothrow_t&) noexcept
-{
-    try {
-        return counted_alloc(size);
-    } catch (...) {
-        return nullptr;
-    }
-}
-
-void operator delete(void* p) noexcept
-{
-    std::free(p);
-}
-
-void operator delete[](void* p) noexcept
-{
-    std::free(p);
-}
-
-void operator delete(void* p, std::size_t) noexcept
-{
-    std::free(p);
-}
-
-void operator delete[](void* p, std::size_t) noexcept
-{
-    std::free(p);
-}
-#endif /* PN_CPP_HAS_EXCEPTIONS */
-
-#if PN_CPP_HAS_EXCEPTIONS
+#if PUBNUB_TEST_ALLOC_FAILURE_INJECTION
 /* The mock records requests with C++ containers: injected failures must not unwind through C. */
 static pubnub_transport_handle_t* guarded_send(pubnub_transport_provider_t* self,
                                                pubnub_http_request_t*  request,
@@ -748,7 +678,7 @@ static void drop_inside_a_then_callback_cancels_and_parks_the_copy(void** state)
 static void copy_failure_is_an_immediate_error_and_sends_nothing(void** state)
 {
     (void)state;
-#if PN_CPP_HAS_EXCEPTIONS
+#if PUBNUB_TEST_ALLOC_FAILURE_INJECTION
     FilesFixture fx;
     fx.transport.vtable.send = &guarded_send;
     Client       client      = fx.make();

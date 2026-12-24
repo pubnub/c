@@ -19,7 +19,9 @@ description: Change a C SDK API, provider, lifecycle, concurrency or feature-tog
      consumers, including partial-init and disabled-feature paths.
    - When a public header changes: MUST read docs/engineering/cpp-wrapper.md § Sync rule.
 3. Define behavioral and compile/link acceptance checks. Measure layout/stack claims on the relevant
-   ABI/toolchain; LP64 host results do not establish ILP32 behavior.
+   ABI/toolchain; LP64 host results do not establish ILP32 behavior. A guard or mitigation needs a
+   test that reaches its condition first (owner: docs/development/task-workflow.md § Deviations and
+   test-first changes).
 4. If request or response semantics change, obtain the operation spec (id/path and revision) and
    record it in the task. If it is missing or contradicts current behavior, stop and report the gap.
    Do not infer the wire format from existing code or from behavior scenarios.
@@ -33,7 +35,8 @@ description: Change a C SDK API, provider, lifecycle, concurrency or feature-tog
      hardware-sized access is not a C11 atomic.
    - `PUBNUB_ATOMIC_*` covers `uint8_t` only. A wider shared field uses the context lock, or a new
      portability macro in `pubnub_compat.h`, which is a public header change and a design-choice
-     case (owner: docs/development/agent-routing.md § Deep-tier seats).
+     case: offer the user a deep-tier seat, and proceed at standard tier if they decline (owner:
+     docs/development/agent-routing.md § Deep-tier seats).
    - Cite the `tsan-*` label of each affected transport for every requirement that touches a listed
      field.
 7. Dispatch implementation and use `verify-change`. Add required target evidence; explicitly

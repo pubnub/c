@@ -191,10 +191,10 @@ pub fn entries(root: &Path, build: &str) -> Result<Vec<Entry>> {
         if e.file.is_relative() {
             e.file = e.directory.join(&e.file);
         }
-        e.file = fs::canonicalize(&e.file)?;
+        e.file = harness_core::paths::canonicalize(&e.file)?;
         // Keep directory and file in one path form, so a symlinked checkout path such as
         // macOS /tmp compares equal to the canonical source path.
-        if let Ok(directory) = fs::canonicalize(&e.directory) {
+        if let Ok(directory) = harness_core::paths::canonicalize(&e.directory) {
             e.directory = directory;
         }
     }
@@ -277,6 +277,9 @@ pub fn production(e: &Entry, root: &Path, source_roots: &[String]) -> bool {
 }
 /// Choose production compilation entries and return coverage details, including sources inactive in this configuration.
 ///
+/// A changed header (or `.h.in`) under one of `source_roots`, or a CMake file anywhere, selects
+/// every production entry; other changed files select only their own entries.
+///
 /// # Parameters
 /// - `root`: Repository root used to resolve paths and execute commands.
 /// - `build`: Build directory containing the compilation database.
@@ -294,10 +297,13 @@ pub fn affected(
         .into_iter()
         .filter(|e| production(e, root, source_roots))
         .collect();
+    // A changed header can reach production entries only from a production root; a test header
+    // does not select them all. CMake files can change any entry, wherever they are.
     let broad = all
         || files.iter().any(|p| {
-            HEADER_SUFFIXES.contains(&p.extension().and_then(|s| s.to_str()).unwrap_or(""))
-                || p.to_string_lossy().ends_with(".h.in")
+            ((HEADER_SUFFIXES.contains(&p.extension().and_then(|s| s.to_str()).unwrap_or(""))
+                || p.to_string_lossy().ends_with(".h.in"))
+                && source_roots.iter().any(|r| p.starts_with(root.join(r))))
                 || p.extension().is_some_and(|s| s == "cmake")
                 || p.file_name()
                     .is_some_and(|s| s == "CMakeLists.txt" || s == "CMakePresets.json")
@@ -355,7 +361,7 @@ pub fn syntax_args(e: &Entry, c99: bool) -> Result<Vec<String>> {
         }
         if i > 0 && !arg.starts_with('-') && {
             let joined = e.directory.join(arg);
-            fs::canonicalize(&joined).unwrap_or(joined) == e.file
+            harness_core::paths::canonicalize(&joined).unwrap_or(joined) == e.file
         } {
             continue;
         }
@@ -405,8 +411,7 @@ fn execute(root: &Path, args: &[String]) -> Result<i32> {
         return Ok(130);
     }
     let (program, args) = args.split_first().ok_or("empty command")?;
-    Ok(Command::new(program)
-        .args(args)
+    Ok(harness_core::process::command(program, args)?
         .current_dir(root)
         .status()?
         .code()
@@ -500,7 +505,7 @@ mod tests {
     /// A compilation database that reaches the source through a symlinked directory keeps one source argument.
     fn symlinked_directory_drops_the_source_argument_once() {
         let dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap();
+        let root = harness_core::paths::canonicalize(dir.path()).unwrap();
         let real = root.join("real");
         fs::create_dir(&real).unwrap();
         fs::write(real.join("a.c"), "int a;\n").unwrap();

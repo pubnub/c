@@ -12,6 +12,13 @@ use super::*;
 pub fn value(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
+/// Job budget when `--jobs` is absent: the machine's available parallelism, at least 1, at most 8.
+pub fn default_jobs() -> usize {
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, 8)
+}
 /// Reject unsupported CLI options and missing values; adapter and child argv have separate parsers.
 ///
 /// # Parameters
@@ -55,19 +62,48 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "activity" => &["--limit"],
         "task-history" => &["--limit", "--entry", "--task", "--prune-keep"],
         "task-archive" => &["--id", "--summary"],
+        "task-outcome" => &["--id"],
         "task-open" => &["--input", "--plan", "--reviews-dir"],
         "task-assess" => &["--input"],
         "task-plan" => &["--input", "--output"],
         "task-status" => &["--input", "--plan", "--review"],
-        "task-init" => &["--kind", "--id", "--baseline"],
-        "task-approve" => &["--input", "--stage", "--approver-ref", "--decision"],
+        "task-init" => &["--kind", "--id", "--baseline", "--preexisting"],
+        "task-approve" => &[
+            "--input",
+            "--stage",
+            "--approver-ref",
+            "--decision",
+            "--expected-digest",
+        ],
+        "task-red" => &["--input", "--run", "--case"],
+        "task-deviation" => &["--entry", "--reviewer-report"],
+        "task-attempt" => &[
+            "--input",
+            "--loop",
+            "--item",
+            "--result",
+            "--hypothesis",
+            "--change",
+            "--run",
+            "--stage",
+            "--decision",
+            "--reviewer-report",
+        ],
         "restore" => &["--apply", "--checkpoint"],
         "checkpoint" => &["--id"],
         "task-verify" => &["--jobs"],
         "task-brief" => &["--split"],
         "iterate" => &["--profile", "--target", "--tests", "--jobs"],
         "job" => &["--timeout", "--limit"],
-        "timings" => &["--limit"],
+        "timings" => &["--limit", "--run", "--stage", "--top"],
+        "prune" => &[
+            "--runs-keep",
+            "--jobs-keep",
+            "--iterations-keep",
+            "--edit-calls-days",
+            "--commands-days",
+            "--activity-max-bytes",
+        ],
         "usage-report" => &["--input"],
         "task-review" => &["--scope", "--status", "--findings", "--reviewer-report"],
         "progress" => &["--timeout"],
@@ -103,7 +139,13 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "status" | "review-pack" | "review-record" | "review-status" => &["--staged", "--json"],
         "task-brief" => &["--patch", "--json"],
         "task-history" => &["--apply", "--json"],
+        "task-outcome" => &["--json"],
+        "task-deviation" => &["--apply", "--revoke", "--json"],
+        "task-attempt" => &["--diagnosis", "--extend", "--list", "--json"],
         "version" | "iterate" | "run" | "check" | "adapter" | "hook" => &["--json"],
+        "timings" => &["--steps", "--json"],
+        "prune" => &["--apply", "--json"],
+        "task-open" => &["--replace", "--json"],
         c if JSON_DEFAULT_COMMANDS.contains(&c) => &["--json"],
         _ => &[],
     };
@@ -116,6 +158,7 @@ pub const JSON_DEFAULT_COMMANDS: &[&str] = &[
     "status",
     "task-init",
     "task-approve",
+    "task-red",
     "paths",
     "task-history",
     "task-archive",
@@ -187,7 +230,7 @@ pub fn main_inner() -> Result<i32> {
             root = PathBuf::from(String::from_utf8(bytes)?.trim());
         }
     }
-    let root = fs::canonicalize(root)?;
+    let root = crate::paths::canonicalize(root)?;
     env::set_current_dir(&root)?;
     let mut pos = 0;
     if args.first().is_some_and(|s| s == "--root") {
@@ -205,9 +248,12 @@ pub fn main_inner() -> Result<i32> {
     }
     if command == "paths" && !args[pos + 1..].iter().any(|arg| arg == "--help") {
         validate_options(command, &args[pos + 1..])?;
+        // The output folder is where an agent sends command output, so it exists once named.
+        let output = crate::state::output_directory(&root);
+        std::fs::create_dir_all(&output)?;
         println!(
             "{}",
-            json!({"runtime":crate::state::directory(&root),"drafts":root.join(".harness/tasks"),"shared":operations::shared_dir(&root)})
+            json!({"runtime":crate::paths::shown(&crate::state::directory(&root)),"output":crate::paths::shown(&output),"drafts":crate::paths::shown(&task::drafts_root(&root)),"shared":crate::paths::shown(&operations::shared_dir(&root))})
         );
         return Ok(0);
     }
@@ -234,9 +280,6 @@ pub fn main_inner() -> Result<i32> {
         }
     }
 
-    if command == "portable" {
-        return Err("Use adapter capabilities/init/plan/run and the shared verify/task/complete/job operations; the second portable workflow was removed.".into());
-    }
     if args[pos + 1..].iter().any(|a| a == "--help")
         && args[pos + 1..].iter().any(|a| a == "--json")
     {
@@ -295,8 +338,13 @@ pub fn main_inner() -> Result<i32> {
         );
     }
 
+    // A repository-declared operation owns its own arguments and output; forward them verbatim.
+    if extensions::passthrough(command) {
+        return extensions::run_passthrough(&root, command, args.get(pos + 1..).unwrap_or(&[]));
+    }
     validate_options(command, args.get(pos + 1..).unwrap_or(&[]))?;
-    if JSON_DEFAULT_COMMANDS.contains(&command) {
+    // `timings --steps` prints text unless `--json` is present, so that command keeps the flag.
+    if JSON_DEFAULT_COMMANDS.contains(&command) && command != "timings" {
         strip_json(&mut args, pos + 1);
     }
     if matches!(command, "version" | "--version") {
@@ -338,6 +386,7 @@ pub fn main_inner() -> Result<i32> {
         if argv.is_empty() {
             return Err("missing executable".into());
         }
+        operations::activity(&root, "run", "invoked")?;
         let dir = crate::state::directory(&root)
             .join("commands")
             .join(format!(
@@ -355,6 +404,7 @@ pub fn main_inner() -> Result<i32> {
             env: BTreeMap::new(),
             coverage: vec![],
             report: None,
+            collect: vec![],
         };
         let result = process::run("command", &stage, &root, &dir, 1);
         if json_output {
@@ -388,9 +438,15 @@ pub fn main_inner() -> Result<i32> {
     }
     if command == "hook" && !policy_path(&root).exists() {
         if env::var_os("HARNESS_REQUIRED").is_some() {
+            // Routing needs the policy: a missing file gates tool calls as an invalid one does.
+            if args.get(pos + 1).is_some_and(|e| e == "pre-tool") {
+                return degraded(&root, "pre-tool", "the policy file is missing");
+            }
             let event = match args.get(pos + 1).map(String::as_str).unwrap_or("") {
                 "session-start" => "SessionStart",
-                "prompt-start" | "subagent-start" | "subagent-stop" => return Ok(0),
+                "prompt-start" | "subagent-start" | "subagent-stop" | "plan-approved" => {
+                    return Ok(0)
+                }
                 "pre-tool" => "PreToolUse",
                 "post-edit" => "PostToolUse",
                 "stop" => {
@@ -452,6 +508,9 @@ pub fn main_inner() -> Result<i32> {
     if command == "timings" {
         return jobs::timings(&root, &args[pos + 1..]);
     }
+    if command == "prune" {
+        return retention::prune(&root, &args[pos + 1..]);
+    }
     if command == "job" {
         return jobs::inspect(&root, &args[pos + 1..]);
     }
@@ -483,10 +542,14 @@ pub fn main_inner() -> Result<i32> {
         command,
         "task-init"
             | "task-approve"
+            | "task-red"
+            | "task-deviation"
+            | "task-attempt"
             | "task-verify"
             | "task-brief"
             | "task-review"
             | "task-archive"
+            | "task-outcome"
     ) {
         return task::operate(&root, &c, command, args.get(pos + 1..).unwrap_or(&[]));
     }
@@ -501,15 +564,39 @@ pub fn main_inner() -> Result<i32> {
         "doctor" => {
             let has = |f: &str| args.iter().any(|s| s == f);
             if has("--tools") || has("--fix") {
+                // The shared CLI's own tools are reported for every repository; a missing one
+                // makes the verdict 2 unless the run is an install attempt (nothing here installs).
+                let shared = tool_checks::statuses();
+                let shared_missing = !has("--fix") && shared.iter().any(|t| !t.ok);
+                let combine = |code: i32| if code == 0 && shared_missing { 2 } else { code };
+                let json = has("--json");
+                if !json {
+                    tool_checks::print_report(&shared);
+                }
                 if let Some(repo) =
                     extensions::repository().filter(|repo| repo.handles("doctor", &args[pos + 1..]))
                 {
-                    return repo.doctor_tools(&root, &args[pos + 1..]);
+                    if json {
+                        let (code, report) = repo.doctor_report(&root, &args[pos + 1..])?;
+                        let Some(mut report) = report else {
+                            return Ok(combine(code));
+                        };
+                        if let Some(tools) = report["tools"].as_array_mut() {
+                            tools.extend(tool_checks::json_entries(&shared));
+                        }
+                        if shared_missing {
+                            report["ready"] = json!(false);
+                        }
+                        println!("{}", serde_json::to_string(&report)?);
+                        return Ok(combine(code));
+                    }
+                    return Ok(combine(repo.doctor_tools(&root, &args[pos + 1..])?));
                 }
                 if has("--fix") {
                     return Err("Tool installation requires an explicit repository recipe; doctor --tools reports selected prerequisites.".into());
                 }
-                return doctor(&root, &c, &profile);
+                let code = doctor(&root, &c, &profile)?;
+                return Ok(if json { code } else { combine(code) });
             }
             return doctor(&root, &c, &profile);
         }
@@ -578,9 +665,10 @@ pub fn main_inner() -> Result<i32> {
             );
         }
         "verify" => {
-            let jobs = value(&args, "--jobs")
-                .unwrap_or_else(|| "2".into())
-                .parse::<usize>()?;
+            let jobs = match value(&args, "--jobs") {
+                Some(v) => v.parse::<usize>()?,
+                None => default_jobs(),
+            };
             if jobs == 0 || jobs > 64 {
                 return Err("jobs must be 1..64".into());
             }

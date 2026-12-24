@@ -11,7 +11,6 @@ Reads only; it never changes the harness. Needs PyYAML (installed by the cpp-lin
 Exit status 0 when no conflict, 1 on any conflict or when a lane cannot be mapped.
 """
 
-import json
 import os
 import re
 import subprocess
@@ -19,12 +18,15 @@ import sys
 
 import yaml
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness_policy  # noqa: E402
+
 ROOT = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
 os.chdir(ROOT)
 
 WORKFLOW = ".github/workflows/pr-gate.yml"
 JOB = "cpp-linux"
-POLICY_FILES = ["tools/harness/policy/matrix.json", "tools/harness/policy/sanitizers.json"]
 
 # CI matrix dir -> harness configure stage; lifetime stage for lanes that have one.
 LANE_MAP = {
@@ -43,11 +45,8 @@ notes = []
 
 
 def load_stages():
-    stages = {}
-    for path in POLICY_FILES:
-        with open(path, encoding="utf-8") as handle:
-            stages.update(json.load(handle).get("stages", {}))
-    return stages
+    # The expanded policy: stages of every fragment and every stage template instance.
+    return harness_policy.expand(ROOT)["stages"]
 
 
 def defines(tokens):

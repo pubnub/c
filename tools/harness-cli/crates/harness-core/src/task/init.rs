@@ -6,14 +6,15 @@
 
 use super::{
     assessment::assess,
-    contract::{read, Contract, Requirement, SCHEMA_VERSION},
+    contract::{current_blob, read_for, Contract, Requirement, SCHEMA_VERSION},
+    documents::drafts_root,
     plan::build as plan,
     review::active,
 };
 use crate::{
     blocked::Blocked,
-    cli::value,
-    evidence::{fresh_record, write_json},
+    cli::{default_jobs, value},
+    evidence::{base_commit, changed, fresh_record, write_json},
     model::Config,
     verification::{new_run_id, verify, VerifyOptions},
     Result,
@@ -21,10 +22,90 @@ use crate::{
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
-/// Create `.harness/tasks/ID/task.json` for a registered task kind; never overwrite.
+/// Decide what to do with changes already in the working tree when a task begins.
 ///
-/// `args`: `--kind KIND [--id ID] [--baseline REF]`. Fixed decisions are prefilled; required
-/// decision keys are empty strings and the requirement is a placeholder, all reported as gaps.
+/// Returns the files to carry out of scope (path to blob hash); empty for a clean tree and for
+/// `--preexisting adopt`, where the changes become the task's own and stay scope-checked. A dirty
+/// tree without a choice is refused with reason `dirty_tree` and the argv that adopts it. `carry`
+/// needs the HEAD baseline and prints a warning that names the carried files.
+fn preexisting_files(
+    root: &Path,
+    kind: &str,
+    id: &str,
+    baseline: &str,
+    args: &[String],
+) -> Result<BTreeMap<String, String>> {
+    let choice = value(args, "--preexisting");
+    if let Some(other) = choice
+        .as_deref()
+        .filter(|choice| !matches!(*choice, "adopt" | "carry"))
+    {
+        return Err(format!("--preexisting must be adopt or carry, not {other}").into());
+    }
+    let files = changed(root, Some(baseline), false)?;
+    if files.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    match choice.as_deref() {
+        None => Err(Blocked::new(
+            "dirty_tree",
+            format!(
+                "the working tree has uncommitted changes that the task does not own: {}; \
+                 pass --preexisting adopt to make them task changes, or --preexisting carry to \
+                 keep them out of scope",
+                files.join(", ")
+            ),
+        )
+        .detail("files", files)
+        .next([
+            "task-init",
+            "--kind",
+            kind,
+            "--id",
+            id,
+            "--preexisting",
+            "adopt",
+        ])
+        .into()),
+        Some("adopt") => Ok(BTreeMap::new()),
+        _ => {
+            if base_commit(root, None)? != baseline {
+                return Err(
+                    "--preexisting carry requires the HEAD baseline; omit --baseline".into(),
+                );
+            }
+            let carried: BTreeMap<String, String> = files
+                .iter()
+                .map(|path| (path.clone(), current_blob(root, path)))
+                .collect();
+            warn_carried(&files);
+            Ok(carried)
+        }
+    }
+}
+
+/// Print the carry warning to stderr; bold yellow only on a terminal when `NO_COLOR` is unset.
+fn warn_carried(files: &[String]) {
+    use std::io::IsTerminal;
+    let text = format!(
+        "WARNING: --preexisting carry keeps {} file(s) out of this task's scope: {}. They are \
+         excluded from the scope check only while their bytes stay as they are now; any edit \
+         counts as a task change.",
+        files.len(),
+        files.join(", ")
+    );
+    if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        eprintln!("\x1b[1;33m{text}\x1b[0m");
+    } else {
+        eprintln!("{text}");
+    }
+}
+
+/// Create `<drafts root>/ID/task.json` for a registered task kind; never overwrite.
+///
+/// `args`: `--kind KIND [--id ID] [--baseline REF] [--preexisting adopt|carry]`. Fixed decisions
+/// are prefilled; required decision keys are empty strings and the requirement is a placeholder,
+/// all reported as gaps. A dirty working tree is refused unless `--preexisting` says what to do.
 pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     let kind = value(args, "--kind").ok_or("task-init requires --kind")?;
     let id = match value(args, "--id") {
@@ -63,7 +144,7 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         }
         scopes = policy.required_reviews.clone();
     }
-    let file = root.join(".harness/tasks").join(&id).join("task.json");
+    let file = drafts_root(root).join(&id).join("task.json");
     if file.exists() {
         return Err(format!(
             "{} already exists; edit it or choose another id",
@@ -71,11 +152,14 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         )
         .into());
     }
+    let baseline = crate::evidence::base_commit(root, value(args, "--baseline").as_deref())?;
+    let preexisting = preexisting_files(root, &kind, &id, &baseline, args)?;
+    let completion_profile = c.completion_profile_for(&kind).to_owned();
     let task = Contract {
         schema_version: SCHEMA_VERSION,
         kind,
-        baseline: crate::evidence::base_commit(root, value(args, "--baseline").as_deref())?,
-        profiles: vec![c.completion_profile.clone()],
+        baseline,
+        profiles: vec![completion_profile],
         requirements: vec![Requirement {
             id: "R1".into(),
             outcome: "REPLACE: observable behavior from the approved spec".into(),
@@ -87,8 +171,24 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         unresolved: vec!["Replace placeholder requirement R1 and fill every empty decision".into()],
         review_scopes: scopes,
         approvals: None,
+        approvals_in_task_json: false,
+        invalid_approval_records: false,
+        preexisting,
+        breaking_changes: vec![],
     };
+    // A new draft never inherits the approval records of an earlier task with the same id.
+    let removed_records = super::contract::remove_approvals(root, &file.to_string_lossy())?;
+    super::red::remove(root, &file.to_string_lossy())?;
+    let removed_records =
+        super::deviation::remove(root, &file.to_string_lossy())? || removed_records;
+    let removed_records =
+        super::amendment::remove(root, &file.to_string_lossy())? || removed_records;
+    let removed_records = super::attempt::remove(root, &file.to_string_lossy())? || removed_records;
+    let removed_records =
+        super::history::remove_record(root, &file.to_string_lossy(), super::history::ABI)?
+            || removed_records;
     write_json(&file, &task)?;
+    let file = crate::paths::canonicalize(&file).unwrap_or(file);
     let assessment = assess(root, c, &task, &file.to_string_lossy())?;
     // Snapshot the whole working tree before any worker edits it. Failure is reported, not fatal.
     let checkpoint = crate::safeguard::checkpoint(root, c, &crate::safeguard::name_from(&id))
@@ -96,7 +196,7 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     println!(
         "{}",
         serde_json::to_string_pretty(
-            &json!({"id":id,"created":file,"assessment":assessment,"checkpoint":checkpoint,"next":["Write intent.md, spec.md (one '### Rn' section per requirement under '## Requirements', prose only) and plan.md (sections '## Edit paths', '## Red targets' with one CTest name per row, '## Reviewed-only exceptions' with a reason per waived requirement) beside task.json; after the human approves each in order, record it with task-approve --input FILE --stage intent|spec|plan --approver-ref REF --decision TEXT","Edit task.json: requirement id and outcome (copied from the approved spec), evidence_required labels, decisions, extra profiles; verification and tests come from plan.md; a REPLACE placeholder is a gap","task-assess --input FILE","delegate or start implementation only once the contract is ready, so the worker gets the acceptance criteria","give every worker the checkpoint.dirty_protected_files list: those files hold uncommitted work that Git cannot restore; recover one with checkpoint.restore","after the final change: task-plan, task-open, task-verify, task-brief (save the patch for the reviewers, who have no shell), task-review, complete"]})
+            &json!({"id":id,"removed_approval_records":removed_records,"created":file,"task_dir":file.parent(),"drafts_dir":drafts_root(root),"preexisting":task.preexisting,"assessment":assessment,"checkpoint":checkpoint,"next":["Write intent.md now (problem, origin, affected users, desired outcome, scope, constraints; no requirement IDs, test names or file plans), then present it to the user with targeted questions.","Stop for the user's approval only after intent.md is written; if you cannot write it, report BLOCKED and the reason.","After the user approves intent.md: task-approve --input FILE --stage intent --approver-ref REF --decision TEXT","In the same turn as each approval, run task-assess --input FILE and write its next_artifact.","delegate or start implementation only once the contract is ready, so the worker gets the acceptance criteria","give every worker the checkpoint.dirty_protected_files list: those files hold uncommitted work that Git cannot restore; recover one with checkpoint.restore","after the final change: task-plan, task-open, task-verify, task-brief (save the patch for the reviewers, who have no shell), task-review, complete"]})
         )?
     );
     Ok(0)
@@ -106,39 +206,50 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
 ///
 /// Requires the stored plan to match the current one. Exit 0 only if every profile passed.
 pub(super) fn verify_all(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
-    let jobs = value(args, "--jobs")
-        .unwrap_or_else(|| "2".into())
-        .parse::<usize>()?;
+    let jobs = match value(args, "--jobs") {
+        Some(v) => v.parse::<usize>()?,
+        None => default_jobs(),
+    };
     if jobs == 0 || jobs > 64 {
         return Err("jobs must be 1..64".into());
     }
     let active = active(root)?;
-    let task = read(
+    let task = read_for(
+        root,
         active["input"]
             .as_str()
             .ok_or("active task missing input")?,
+        c,
     )?;
-    let stored: Value = serde_json::from_slice(&fs::read(
-        active["plan"].as_str().ok_or("active task missing plan")?,
-    )?)?;
-    if stored != plan(root, c, &task, active["input"].as_str().unwrap_or_default())? {
-        let paths = (
-            active["input"].as_str().filter(|p| !p.is_empty()),
-            active["plan"].as_str().filter(|p| !p.is_empty()),
-        );
-        return Err(match paths {
-            (Some(input), Some(plan_path)) => Blocked::new(
-                "plan_stale",
-                "plan is stale; replan and task-open before task-verify",
-            )
-            .next(["task-plan", "--input", input, "--output", plan_path]),
-            _ => Blocked::new(
-                "plan_stale",
-                "plan is stale; regenerate with task-plan --input TASK_JSON --output PLAN_JSON, \
-                 then task-open before task-verify",
-            ),
-        }
+    let plan_path = active["plan"].as_str().ok_or("active task missing plan")?;
+    let stored: Value = serde_json::from_slice(&fs::read(plan_path)?)?;
+    if !super::activation_matches(&active, &stored["plan_hash"]) {
+        return Err(Blocked::new(
+            "activation_stale",
+            "active task is bound to another plan hash; run task-open",
+        )
         .into());
+    }
+    let input = active["input"]
+        .as_str()
+        .ok_or("active task missing input")?;
+    let current = plan(root, c, &task, input)?;
+    if stored != current {
+        // Both paths were read above, so the next command names real files.
+        return Err(Blocked::new(
+            "plan_stale",
+            "plan is stale; replan and task-open before task-verify",
+        )
+        .detail(
+            "plan_comparison",
+            super::plan::comparison(&stored, &current),
+        )
+        .next(["task-plan", "--input", input, "--output", plan_path])
+        .into());
+    }
+    let red_gaps = super::assessment::red_run_gaps(root, c, &task, input);
+    if !red_gaps.is_empty() {
+        return Err(Blocked::new("red_baseline_invalid", red_gaps.join("; ")).into());
     }
     let mut results = vec![];
     let mut all_passed = true;
@@ -148,7 +259,9 @@ pub(super) fn verify_all(root: &Path, c: &Config, args: &[String]) -> Result<i32
             break;
         }
         if args.iter().any(|a| a == "--reuse-fresh") {
-            if let Some(record) = fresh_record(root, c, profile, Some(&task.baseline), false)? {
+            if let Some(record) = fresh_record(root, c, profile, Some(&task.baseline), false)?
+                .filter(|record| stored["source_fingerprint"] == record.fingerprint)
+            {
                 println!("REUSED profile={profile}; run={}", record.run_id);
                 results.push(json!({"profile":profile,"exit_code":0,"run_id":record.run_id,"fresh_run_id":record.run_id,"reused":true}));
                 crate::jobs::update(root, &results)?;
@@ -179,14 +292,22 @@ pub(super) fn verify_all(root: &Path, c: &Config, args: &[String]) -> Result<i32
             .is_file()
             .then_some(chosen);
         let fresh_run_id = fresh_record(root, c, profile, Some(&task.baseline), false)?
+            .filter(|record| stored["source_fingerprint"] == record.fingerprint)
             .map(|record| record.run_id);
-        all_passed &= code == 0;
+        all_passed &= code == 0 && fresh_run_id.is_some();
         let mut row = json!({"profile":profile,"exit_code":code,"run_id":run_id,"fresh_run_id":fresh_run_id,"reused":false});
         if let (true, Some(run)) = (code != 0, &run_id) {
             row["next_argv"] = json!(["explain", run, "--json"]);
         }
         results.push(row);
         crate::jobs::update(root, &results)?;
+    }
+    if all_passed && stored != plan(root, c, &task, input)? {
+        return Err(Blocked::new(
+            "plan_stale",
+            "verification inputs changed during task-verify; regenerate the execution plan",
+        )
+        .into());
     }
     println!(
         "{}",

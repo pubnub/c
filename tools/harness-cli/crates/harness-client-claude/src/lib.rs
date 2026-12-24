@@ -11,6 +11,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod hooks;
+#[doc(hidden)]
+pub use hooks::{pre_tool_decision, PreToolVerdict};
 mod installation;
 pub struct Claude;
 pub static CLAUDE: Claude = Claude;

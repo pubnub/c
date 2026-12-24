@@ -11,21 +11,24 @@ frontmatter (owner: .claude/agents/\*.md § model). One small lookup or trivial 
 in the coordinator, because worker startup costs more than it saves.
 
 Fast/standard/deep are role concepts; Claude frontmatter uses real model aliases haiku/sonnet, and a
-deep-tier seat is the built-in `Plan` agent with `model: opus`. Other agent hosts map those concepts
-using their own configuration. The Rust CLI does not select models or launch agents. Host/provider
+deep-tier seat is the built-in `Plan` agent with `model: opus` for design-choice drafting, or the
+pinned `repair-diagnostician` agent for repair diagnosis. Other agent hosts map those concepts using
+their own configuration. The Rust CLI does not select models or launch agents. Host/provider
 availability and effective managed/local settings can override or restrict requested models. Do not
 promise a particular bill.
 
 The coordinator runs on the main session's model, which the engineer picks at session start (Claude
-Code: `/model`); no document requires a tier for it. The coordinator dispatches a deep-tier seat on
-its own in the cases listed in § Deep-tier seats, and in no other case. When a host denies the deep
-tier, report that limitation and continue at the standard tier.
+Code: `/model`); no document requires a tier for it. The coordinator dispatches a deep-tier seat
+only when the user explicitly asks for Opus or deep-tier analysis in the prompt, or for the repair
+diagnosis in § Deep-tier seats. Otherwise § Deep-tier seats lists where one is offered. The
+coordinator never picks Opus by itself. When a host denies the deep tier, report that limitation and
+continue at the standard tier.
 
 The pre-tool hook enforces this for Claude Code: an Agent call whose `model` differs from the
 `model:` pinned in `.claude/agents/<subagent_type>.md` is denied (`hooks.agent_model_guard` in
-`harness.json` names the directory). Omit `model`, or return the limitation to the maintainer, who
-decides explicitly; there is no in-prompt bypass. Agents without a pin or definition file (built-in
-and plugin agents) are not restricted, and an unreadable definition only produces a warning.
+`harness.json` names the directory). Omit `model`; there is no in-prompt bypass. Agents without a
+pin or definition file (built-in and plugin agents) are not restricted, and an unreadable definition
+only produces a warning.
 
 Markdown, JSON, Rust and agent configuration are not inherently mechanical. Defining what a rule,
 acceptance criterion, fingerprint or review gate means is semantic work. Applying its already
@@ -93,16 +96,20 @@ unexpected "shrank" warning at once. The checkpoint (`restore FILE --checkpoint 
 per-edit backups (`restore FILE --list`) are the recovery path. The coordinator checks
 `git diff --numstat` for unexpected large deletions before review.
 
-The scope the worker may change is the `## Edit paths` section of the approved `plan.md`; pass those
-paths and the `## Red targets` rows (requirement, CTest target, expected failure), not the whole
-plan. `task-brief` and `complete` report any changed path outside them. When the work needs another
-path or a new CTest target, return `BLOCKED` so the coordinator can revise and re-approve the plan.
+The scope the worker may change is the P2 Edit paths section of the approved `plan.md`; pass those
+paths and the P5 Red tests rows (test ID, requirement, exact registered test name, expected
+failure), not the whole plan. `task-brief` and `complete` report any changed path outside them. When
+the work needs another path or a new CTest target, return `BLOCKED` so the coordinator can revise
+and re-approve the plan.
 
 For a repair round, pass each review that returned REVISE as its own input: `embedded_review` for
 embedded-arch-reviewer and `sdk_contract_review` for sdk-contract-reviewer, each holding the stored
 envelope's `status` and `findings`. The worker handles `sdk_contract_review` findings like
 `embedded_review` findings and reports each unresolved finding ID in `open_risks`. A worker that
 changes behavior beyond the finding returns `BLOCKED`.
+
+A worker receives the shell rules at start from the harness (owner: tools/harness/harness.json §
+hooks.shell_rules). Do not repeat them in the brief.
 
 Tell workers with a shell to read harness facts with `schema --name NAME` and `help --json`, not
 from schema or source files (owner: AGENTS.md § Validation). State the validation moment and
@@ -130,13 +137,14 @@ provides it or delegates the investigation separately. Do not infer a policy dec
 For test-first SDK tasks, the coordinator can dispatch Sonnet `c-sdk-test-designer` on the approved
 baseline. Give it the approved spec, plan, test source paths, requirements and existing test
 patterns. Keep the candidate implementation out of the initial test handoff. The tests role can edit
-test source and header files only and returns a table of requirement ID, test name and expected
-failure; the target name is the registered CTest name. The coordinator owns shared fixtures and
-registration, writes the table into `plan.md` `## Red targets` before plan approval, runs the red
-case into `red-baseline.md`, and keeps the accepted assertions fixed during implementation. A target
-that needs a new or different CTest name is returned as `BLOCKED`; the coordinator edits `plan.md`
-and gets plan review. Before changing them: MUST read docs/development/task-workflow.md § Deviations
-and test-first changes.
+test source and header files only and returns the handoff table (owner:
+docs/development/task-workflow.md § Project binding). The plan names the tests. After approval the
+test designer writes them and the architect makes fixture and registration edits. The handoff table
+is `requirement | T id | registered test | file | expected failure`. The coordinator runs the named
+red tests and records the results. Keep accepted assertions fixed across repairs unless the approved
+deviation process permits a change. A target that needs a different CTest name is a class 3d
+deviation when the approved intent allows it; otherwise it is returned as `BLOCKED`. Before changing
+them: MUST read docs/development/task-workflow.md § Deviations and test-first changes.
 
 Use separate writing worktrees only for parts with a stable interface and disjoint write paths. Give
 workers the same frozen revision, requirement IDs, owned paths, shared interface assumptions,
@@ -183,37 +191,30 @@ or any command, so the coordinator supplies everything they would otherwise coll
 a review, after verification passes on the final state:
 
 1. Run `bash tools/harness.sh task-brief --patch` after the last edit; the coordinator is the single
-   owner. It prints the brief and writes `.harness/tasks/ID/changes.diff` and `changes.json`
-   (sha256, byte counts, source fingerprint) in the task directory. The diff runs from the task
-   baseline to the worktree through a private git index, so the real index stays untouched, and it
-   includes untracked files that are not ignored. `task-review` records the patch sha256 as
-   `patch_sha256` and `complete` reports a mismatch with the current patch or fingerprint; after any
-   later edit, rerun `task-brief --patch` and review again. When the patch is too large for one
-   seat, add `--split top-level`: it also writes `changes-GROUP.diff` per top-level directory (root
-   files are `_root`), listed in `changes.json`, so each reviewer seat gets one group.
+   owner. It prints the brief and writes `<drafts>/ID/changes.diff` and `changes.json` (sha256, byte
+   counts, source fingerprint) in the task directory. The diff runs from the task baseline to the
+   worktree through a private git index, so the real index stays untouched, and it includes
+   untracked files that are not ignored. `task-review` records the patch sha256 as `patch_sha256`
+   and `complete` reports a mismatch with the current patch or fingerprint; after any later edit,
+   rerun `task-brief --patch` and review again. When the patch is too large for one seat, add
+   `--split top-level`: it also writes `changes-GROUP.diff` per top-level directory (root files are
+   `_root`), listed in `changes.json`, so each reviewer seat gets one group.
 
-   Manual fallback when the runner cannot write the patch: build the same file through a temporary
-   git index. From the repository root, with BASELINE the commit hash recorded by `task-init`:
-
-   ```sh
-   GIT_INDEX_FILE=.harness/tasks/ID/review.index git read-tree HEAD
-   GIT_INDEX_FILE=.harness/tasks/ID/review.index git add -A
-   GIT_INDEX_FILE=.harness/tasks/ID/review.index git diff --cached --binary BASELINE \
-     > .harness/tasks/ID/changes.diff
-   rm .harness/tasks/ID/review.index
-   ```
-
-   `git add -A` skips ignored files, so the patch lists exactly the tracked and untracked
-   non-ignored changes. This route records no checksum: any later edit makes the patch stale, so
-   write it again.
+   `task-brief --patch` is the only route to the patch: the hook denies a hand-built patch or index
+   file in the drafts folder. When it cannot write the patch, report BLOCKED with its output.
 
 2. Give each reviewer the path of that patch (or its group patch), the `task-brief` output
    (requirements with verification and tests derived from `plan.md`, run IDs, evidence paths,
    changed paths) and the reference revisions. The brief carries `approved_artifacts` (paths and
    digests of the approved intent, spec, plan, `plan.md` and `deviations.md`), `edit_paths` and
-   `gaps`. Reviewers get paths, not contents: they read the files with Read when judging intent.
-   Resolve each gap before review, or hand it over as an open item. A `matches=false` artifact
-   changed after approval; stop and get it approved again.
+   `gaps`. Reviewers open the patch and approved artifacts with Read. Follow affected call paths and
+   check argument ownership, callback lifetimes and relevant surrounding contracts. Output format:
+   never set the reviewer's output format. Do not ask for a prose verdict. The reviewer's final
+   message must be the review envelope in its agent definition (one fenced `json` block, nothing
+   after it). Paste the brief's `run_id`, `task_hash`, `plan_hash`, `source_fingerprint` and
+   `patch_sha256` into the prompt verbatim. A prose verdict is not a review: `task-review` refuses
+   it, so re-dispatch that reviewer. Resolve each gap before review, or hand it over as an open
+   item. A `matches=false` artifact changed after approval; stop and get it approved again.
 3. Treat a review that says it could not see the diff as incomplete; resend with the patch.
 
 Record the verdict with `task-review` only after the reviewer ran on the current state. The envelope
@@ -223,19 +224,35 @@ coordinator does not pass text. Pass `--reviewer-report AGENT_ID` only to choose
 receipts.
 
 Review seats: the pinned reviewers are the standard tier. For an ownership or concurrency diff the
-coordinator may add a deep-tier review seat (§ Deep-tier seats, given the reviewer's brief) and
-reports it as an extra seat, never as the pinned reviewer. The Agent model guard above still denies
-a `model` that differs from a pinned definition.
+coordinator may add a deep-tier seat only when the engineer asks for Opus (§ Deep-tier seats).
+Report it as an extra seat and preserve the pinned review scopes. The Agent model guard above still
+denies a `model` that differs from a pinned definition.
+
+## Deviation handoff
+
+The coordinator passes the architect's proposed `deviations.md` entry, approved artifact paths,
+affected requirements, proposed test or path changes, and focused evidence to
+`harness-deviation-reviewer`. The coordinator sends the reviewer the current `## D-n rK` block and
+the approved intent, spec and plan. The reviewer replies with one JSON block. The coordinator
+records it with `bash tools/harness.sh task-deviation --entry D-n`; only a recorded APPROVE of the
+current revision lets the entry be applied. The coordinator relays the verdict to the architect and
+follows the revision loop and stop conditions (owner: docs/development/task-workflow.md § Deviations
+and test-first changes). Use the final review seats only after full verification and patch
+generation.
 
 ## Deep-tier seats
 
-A deep-tier seat designs or diagnoses; it never edits. Dispatch it as the built-in `Plan` agent with
-`model: opus`; never pass a deep `model` to a pinned agent, because the guard denies it. `Plan` has
-no Edit or Write tool but keeps Bash, so the brief states that it writes nothing. It returns text,
-and the coordinator writes the file. Do not forward the transcript (§ Decide whether to delegate).
+A deep-tier seat designs or diagnoses; it never edits. For a design choice dispatch the built-in
+`Plan` agent with `model: opus`; for a repair diagnosis dispatch `repair-diagnostician`, whose
+frontmatter pins the model; never pass a deep `model` to a pinned agent, because the guard denies
+it. `Plan` has no Edit or Write tool but keeps Bash, so the brief states that it writes nothing. It
+returns text, and the coordinator writes the file. Do not forward the transcript (§ Decide whether
+to delegate).
 
-Detecting a breach of a stated rule is standard-tier review work. The coordinator dispatches a
-deep-tier seat in these cases only, without asking the user:
+Detecting a breach of a stated rule is standard-tier review work. A deep-tier seat runs only when
+the user explicitly requests it in the prompt, or for the repair diagnosis below. Otherwise the
+coordinator works at standard tier and offers the seat to the user, with the options, in these
+cases:
 
 - **Design-choice case.** While drafting `spec.md` or `plan.md`, an ownership, ABI, public-API,
   lifecycle or synchronization decision has two or more viable options and no `docs/engineering/`
@@ -243,15 +260,30 @@ deep-tier seat in these cases only, without asking the user:
   affected rule (file and heading) and the caller list from a repo-investigator pass. Output: the
   options with trade-offs and a recommendation. The coordinator writes the draft from it, and the
   engineer approves the draft as usual.
-- **Repair diagnosis.** A failure is still open after the second repair cycle (owner:
-  docs/development/task-workflow.md § Feedback and repair loops). Input: the attempt record with run
-  IDs, `explain RUN --stage ID --json` diagnostics and the test diff. Output: one ranked hypothesis,
-  the evidence that would confirm it and the fix scope. The implementer applies it in the third and
-  last cycle.
+- **Repair diagnosis (runs without asking, after two failed approaches).** Dispatch
+  `repair-diagnostician` once per problem, when `task-attempt` reports the state `diagnosis_due`.
+  Input: the `loop` and `item` of the problem, the two recorded approaches,
+  `explain RUN --stage ID --json` diagnostics, the test diff and the paths. Output: the JSON block
+  of its agent file. Record it with `task-attempt --diagnosis`; the implementer applies the
+  recommendation in the final attempt. Report it as an extra seat in the final summary. Its result
+  is not a user-approved decision.
 
 A pinned editor applies the result: main-codegen-architect for SDK code and harness Rust, the
 coordinator for policy JSON and Markdown (§ Reserved control files). `complete` exiting 0 is the
 final acceptance; no deep-tier seat decides it.
+
+## Host plan mode
+
+Plan mode is a session mode of the host. It is not the built-in `Plan` agent, not a model choice,
+and not `plan.md`.
+
+- The authoring skills use it for drafting and review, as § Host plan mode of each skill says:
+  [intent-authoring](../../.claude/skills/intent-authoring/SKILL.md),
+  [spec-authoring](../../.claude/skills/spec-authoring/SKILL.md) and
+  [plan-authoring](../../.claude/skills/plan-authoring/SKILL.md).
+- Accepting a plan in the host approves only the document that was presented. `task-approve` records
+  the stage approval. What may be written next is decided by the task gates.
+- Do not use it without a person present.
 
 ## Local memory and public decisions
 

@@ -98,15 +98,16 @@ SUMMARY.md
 # Harness CLI
 tools/harness/target/
 # Local harness and agent state (definitions, rules and skills remain shared)
-.harness/
 .claude/agent-memory/
 .claude/agent-memory-local/
 .claude/settings.local.json
 .claude/worktrees/
 
+# Python bytecode caches
+__pycache__/
+
 # Portable adapter fixture outputs (keep the intentional shared Xcode project).
 tools/harness-cli/fixtures/portable/**/target/
-tools/harness-cli/fixtures/portable/**/__pycache__/
 tools/harness-cli/fixtures/portable/**/.pytest_cache/
 tools/harness-cli/fixtures/portable/**/.mypy_cache/
 tools/harness-cli/fixtures/portable/**/.ruff_cache/

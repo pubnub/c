@@ -1,7 +1,7 @@
 //! C/C++ command adapters using compilation databases and project policy.
 //!
 //! Language is determined from compiler arguments as well as suffixes; C99 checks must not
-//! force C++ units into C. Header/build changes conservatively broaden analysis.
+//! force C++ units into C. Production header and build changes conservatively broaden analysis.
 //!
 //! # Usage
 //! ```sh
@@ -34,12 +34,26 @@ fn execute(root: &Path, args: &[String]) -> Result<i32> {
         return Ok(130);
     }
     let (program, args) = args.split_first().ok_or("empty command")?;
-    Ok(Command::new(program)
-        .args(args)
+    Ok(harness_core::process::command(program, args)?
         .current_dir(root)
         .status()?
         .code()
         .unwrap_or(1))
+}
+/// Run adapter argv like `execute`, with captured output; return the exit code (1 for signal
+/// termination), stdout and stderr, or the error when the program cannot start.
+///
+/// # Parameters
+/// - `root`: Repository root used to resolve paths and execute commands.
+/// - `args`: Arguments for this operation; passed as separate strings.
+fn execute_captured(root: &Path, args: &[String]) -> std::io::Result<(i32, Vec<u8>, Vec<u8>)> {
+    let (program, args) = args
+        .split_first()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty command"))?;
+    let out = harness_core::process::command(program, args)?
+        .current_dir(root)
+        .output()?;
+    Ok((out.status.code().unwrap_or(1), out.stdout, out.stderr))
 }
 /// Write structured adapter output when a report path was requested; otherwise do nothing.
 ///
@@ -82,6 +96,12 @@ pub struct Options {
     pub extra_args: Vec<String>,
     /// `cpp-tidy`: run only `clang-analyzer-*` over every wrapper unit, one compile entry each.
     pub analyzer: bool,
+    /// `abi-layout`: exit 1 when a same-major break exists.
+    pub fail_on_break: bool,
+    /// `abi-layout`: version whose major judges the findings, instead of the `.pubnub.yml` one.
+    pub current_version: Option<String>,
+    /// `abi-layout`: breaks the active task declares pass as confirmed; write its ABI record.
+    pub from_task: bool,
     pub before: Option<PathBuf>,
     pub base: String,
     /// `--base` was given; otherwise `coverage` falls back to HARNESS_BASE, then HEAD.
@@ -161,11 +181,18 @@ pub(crate) fn validate_extra_args(args: &[String]) -> Result<()> {
 /// Accepted options used by both execution and machine-readable repository discovery.
 pub fn action_options(action: &str) -> Result<&'static [&'static str]> {
     Ok(match action {
-        "format" | "lint" | "cmake-format" => &["--file"],
+        "format" | "lint" | "cmake-format" | "commit-message" => &["--file"],
         "rustfmt" => &["--write"],
         "markdown" => &["--file", "--write"],
-        "tidy" | "ast" | "c99" => &["--build", "--all", "--report", "--file"],
+        "tidy" => &["--build", "--all", "--report", "--file", "--jobs"],
+        "ast" | "c99" => &["--build", "--all", "--report", "--file"],
         "cpp-drift" => &["--build", "--report"],
+        "abi-layout" => &[
+            "--report",
+            "--fail-on-break",
+            "--current-version",
+            "--from-task",
+        ],
         "cpp-tidy" => &[
             "--build",
             "--all",
@@ -212,6 +239,7 @@ pub fn action_options(action: &str) -> Result<&'static [&'static str]> {
             "--compiler",
             "--base",
             "--timeout",
+            "--from-task",
         ],
         "junit" | "index" => &[],
         _ => return Err("unknown check action".into()),
@@ -219,8 +247,8 @@ pub fn action_options(action: &str) -> Result<&'static [&'static str]> {
 }
 /// Repository-specific check descriptions. Command validation shares this option table.
 pub fn capabilities() -> Vec<Value> {
-    ["format","lint","cmake-format","tidy","ast","c99","cpp-drift","cpp-tidy","effective","test","comment-only","coverage"]
-    .iter().map(|action|json!({"id":format!("check {action}"),"argv":["check",action],"options":action_options(action).expect("registered action").iter().map(|name|json!({"name":name,"takes_value":!matches!(*name,"--all"|"--integration"|"--time-checks"|"--analyzer"|"--require-optimized"),"repeatable":matches!(*name,"--file"|"--extra-arg"|"--requirement"|"--lcov"|"--coverage-json"|"--go-profile"|"--pytest"|"--go-test"|"--lang-report"|"--lang-test"|"--coverage-path"),"required":(*name=="--build"&&matches!(*action,"tidy"|"ast"|"c99"|"cpp-tidy"|"effective"|"test"))||(*name=="--report"&&matches!(*action,"test"|"coverage"))})).collect::<Vec<_>>(),"scope":"repository","discovery_only":false})).collect()
+    ["format","lint","cmake-format","tidy","ast","c99","cpp-drift","abi-layout","cpp-tidy","effective","test","comment-only","coverage","commit-message"]
+    .iter().map(|action|json!({"id":format!("check {action}"),"argv":["check",action],"options":action_options(action).expect("registered action").iter().map(|name|json!({"name":name,"takes_value":!matches!(*name,"--all"|"--integration"|"--time-checks"|"--analyzer"|"--require-optimized"|"--fail-on-break"|"--from-task"),"repeatable":matches!(*name,"--file"|"--extra-arg"|"--requirement"|"--lcov"|"--coverage-json"|"--go-profile"|"--pytest"|"--go-test"|"--lang-report"|"--lang-test"|"--coverage-path"),"required":(*name=="--build"&&matches!(*action,"tidy"|"ast"|"c99"|"cpp-tidy"|"effective"|"test"))||(*name=="--report"&&matches!(*action,"test"|"coverage"))})).collect::<Vec<_>>(),"scope":"repository","discovery_only":false})).collect()
 }
 /// Parse and validate adapter options, rejecting unsupported flags and zero jobs/timeouts.
 ///
@@ -254,6 +282,8 @@ fn parse(args: &[String]) -> Result<Options> {
             "--integration" => o.integration = true,
             "--time-checks" => o.time_checks = true,
             "--analyzer" => o.analyzer = true,
+            "--fail-on-break" => o.fail_on_break = true,
+            "--from-task" => o.from_task = true,
             "--checks" | "--extra-arg" => {
                 i += 1;
                 let v = args.get(i).ok_or("missing check option value")?.clone();
@@ -286,6 +316,7 @@ fn parse(args: &[String]) -> Result<Options> {
             | "--lang-test"
             | "--coverage-path"
             | "--compiler"
+            | "--current-version"
             | "--base" => {
                 i += 1;
                 let v = args.get(i).ok_or("missing check option value")?.clone();
@@ -319,6 +350,7 @@ fn parse(args: &[String]) -> Result<Options> {
                     "--lang-test" => o.lang_test.push(v),
                     "--coverage-path" => o.coverage_path.push(v),
                     "--compiler" => o.compiler = Some(v),
+                    "--current-version" => o.current_version = Some(v),
                     _ => {}
                 }
             }
@@ -363,6 +395,18 @@ pub fn dispatch(root: &Path, args: &[String], source_roots: &[String]) -> Result
     // reports once so the writer and reader agree even when --root differs from caller cwd.
     if let Some(report) = &o.report {
         o.report = Some(root.join(report).to_string_lossy().into_owned());
+    }
+    if o.action == "commit-message" {
+        return crate::commit_message::run(root, &o.file);
+    }
+    if o.action == "abi-layout" {
+        return crate::abi::analyze(
+            root,
+            o.report.as_deref(),
+            o.fail_on_break,
+            o.current_version.as_deref(),
+            o.from_task,
+        );
     }
     if o.action == "comment-only" {
         return comment_only(root, &o);
@@ -444,25 +488,90 @@ pub fn dispatch(root: &Path, args: &[String], source_roots: &[String]) -> Result
             if o.action == "ast" {
                 return crate::ast::analyze(root, &selected, &files);
             }
-            let tool = tidy_tool()?;
-            let mut failed = false;
-            let files: BTreeSet<_> = selected.iter().map(|e| e.file.clone()).collect();
-            for file in files {
-                failed |= execute(
+            c_tidy(root, build, &selected, o.jobs)
+        }
+        _ => Err(format!("unknown check action {}", o.action).into()),
+    }
+}
+/// Run clang-tidy over the selected C translation units with a bounded pool of `jobs` workers.
+///
+/// Each unit is one process with the same arguments as a sequential run. Output is captured and
+/// printed after all units finish, each unit's stdout then its stderr, in sorted file order, so
+/// the stage log reads as a sequential run. A unit that exits non-zero or cannot start fails the
+/// stage. No new unit starts once cancellation is requested. A cancelled run prints the output
+/// of the units that finished, in the same order, then `tidy: cancelled after N of M units`, and
+/// returns 130.
+///
+/// # Parameters
+/// - `root`: Repository root used to resolve paths and execute commands.
+/// - `build`: Build directory holding the compilation database.
+/// - `selected`: Affected production compilation entries.
+/// - `jobs`: Most clang-tidy processes at once.
+fn c_tidy(root: &Path, build: &str, selected: &[Entry], jobs: usize) -> Result<i32> {
+    use std::io::Write;
+    let tool = tidy_tool()?;
+    let database = root.join(build).to_string_lossy().into_owned();
+    let queue: Vec<PathBuf> = selected
+        .iter()
+        .map(|e| e.file.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(
+        (0..queue.len())
+            .map(|_| None)
+            .collect::<Vec<Option<std::io::Result<(i32, Vec<u8>, Vec<u8>)>>>>(),
+    );
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.min(queue.len()) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                if i >= queue.len() || crate::process::CANCELLED.load(Ordering::SeqCst) {
+                    return;
+                }
+                let out = execute_captured(
                     root,
                     &[
                         tool.clone(),
                         "-p".into(),
-                        root.join(build).to_string_lossy().into(),
+                        database.clone(),
                         "--warnings-as-errors=*".into(),
-                        file.to_string_lossy().into_owned(),
+                        queue[i].to_string_lossy().into_owned(),
                     ],
-                )? != 0;
-            }
-            Ok(i32::from(failed))
+                );
+                results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(out);
+            });
         }
-        _ => Err(format!("unknown check action {}", o.action).into()),
+    });
+    let cancelled = crate::process::CANCELLED.load(Ordering::SeqCst);
+    let mut failed = false;
+    let mut finished = 0;
+    let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    for (file, out) in queue.iter().zip(results) {
+        match out {
+            Some(Ok((code, stdout, stderr))) => {
+                finished += 1;
+                std::io::stdout().write_all(&stdout)?;
+                std::io::stdout().flush()?;
+                std::io::stderr().write_all(&stderr)?;
+                failed |= code != 0;
+            }
+            Some(Err(_)) => {
+                finished += 1;
+                println!("{}: clang-tidy could not start", file.display());
+                failed = true;
+            }
+            // Every unit runs unless cancelled.
+            None => failed = true,
+        }
     }
+    if cancelled {
+        // The diagnostics of the units that finished are above; the rest were not analysed.
+        println!("tidy: cancelled after {finished} of {} units", queue.len());
+        return Ok(130);
+    }
+    Ok(i32::from(failed))
 }
 /// Repository-relative trees that hold the C++ wrapper; the nested `.clang-tidy` files live here.
 const WRAPPER_TIDY_ROOTS: &[&str] = &["include/pubnub/cpp", "src/cpp", "tests/cpp"];
@@ -1281,7 +1390,7 @@ fn comment_only(root: &Path, o: &Options) -> Result<i32> {
     let mut failed = false;
     let mut checked = BTreeSet::new();
     for name in &o.positional {
-        let file = fs::canonicalize(root.join(name))?;
+        let file = harness_core::paths::canonicalize(root.join(name))?;
         let rel = file.strip_prefix(root)?;
         if !comment_only_supported(&file) {
             return Err(
@@ -1320,9 +1429,9 @@ fn comment_only(root: &Path, o: &Options) -> Result<i32> {
         );
     }
     if let Some(dir) = &o.before {
-        let actual = fs::canonicalize(dir)?;
+        let actual = harness_core::paths::canonicalize(dir)?;
         let edits = harness_core::state::directory(root).join("edits");
-        if actual.starts_with(fs::canonicalize(&edits).unwrap_or(edits)) {
+        if actual.starts_with(harness_core::paths::canonicalize(&edits).unwrap_or(edits)) {
             let mut saved = vec![];
             walk(dir, &mut saved)?;
             if saved.iter().any(|p| {

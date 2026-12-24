@@ -12,12 +12,15 @@ cargo build --locked --release -p harness-cli --bin harness
 ./target/release/harness capabilities --adapter python
 ```
 
-For another project install/pin this executable, generate and review repository policy with adapter
-init, and use --config if the file is not tools/harness/harness.json. No client, external tool or
-package is installed implicitly. Native operations require their own tools and suitable OS.
+To install the harness in another project, follow [Install the harness](docs/install.md). No client,
+external tool or package is installed implicitly. Native operations require their own tools and
+suitable OS.
 
 ## Guides
 
+- [Install the harness](docs/install.md): setting up the harness in another repository.
+- [Agent guide](docs/agent-guide.md): discovery, work and acceptance for a coding agent.
+- [Command reference](docs/reference.md): command semantics, measurement and legacy commands.
 - [Machine discovery](docs/machine-interface.md): JSON fields, focused requests and success meaning.
 - [Language adapters](docs/adapters.md): available native tools and report formats.
 - [Architecture](docs/ARCHITECTURE.md): reusable source ownership and executable extension protocol.

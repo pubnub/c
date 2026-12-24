@@ -60,6 +60,7 @@ inventing a replacement command or editing the CLI without authorization.
 | options[].required      | Required workflow option when known; delegated schemas may add conditions             |
 | options[].repeatable    | Whether the documented interface permits multiple occurrences                         |
 | options[].available     | Host availability when declared; detach requires Unix                                 |
+| options[].note          | For a flag, what it does, when declared                                               |
 | positionals             | Required positional arguments and any named action choices                            |
 | delegated_options       | Native operations, checks or child argv have a separate contract                      |
 | examples_argv           | Illustrations; replace explicitly named placeholders                                  |
@@ -142,7 +143,9 @@ Read a result's keys from help --json --command NAME: output.schema names a docu
 --name, and output.fields lists the keys an agent reads with a type and one-line meaning, so no
 probing with jq keys is needed. output.schema_argv is the argv that reads the schema. Every command
 that prints JSON declares output.schema or output.fields; a contract test enforces it. Result
-schemas are open (additional properties allowed) and require only the stable core keys:
+schemas require only the stable core keys. Their roots are open (additional properties allowed),
+except four whose root forbids keys it does not name (`additionalProperties: false`):
+`task-deviation`, `assessment`, `plan` and `completion`.
 
 | schema --name                                                         | Result of                                        |
 | --------------------------------------------------------------------- | ------------------------------------------------ |
@@ -150,12 +153,21 @@ schemas are open (additional properties allowed) and require only the stable cor
 | task-policy                                                           | inspect --section tasks                          |
 | status, progress, job, explain, timings, activity, self-check, doctor | the command of that name                         |
 | task-brief                                                            | task-brief, with or without --patch              |
+| task-red                                                              | task-red                                         |
+| task-deviation                                                        | task-deviation --json                            |
+| task-attempt                                                          | task-attempt --json                              |
 | assessment, plan, completion                                          | task-assess, task-plan, complete and task-status |
 | job-list                                                              | job list                                         |
+| prune                                                                 | prune --json                                     |
 | error                                                                 | any command that fails under --json              |
 | bootstrap                                                             | tools/harness.sh bootstrap --json                |
 
 doctor --tools, doctor --fix and the other inspect sections print other shapes and have no schema.
+
+self-check reports the state of the local host settings file in local_settings: missing, ok,
+unreadable or invalid (not JSON). In a linked worktree it is the worse of the worktree's file and
+the main checkout's. unreadable and invalid make ready false, because the host skips such a file and
+the deny and ask rules in it with it.
 
 explain reads a failed stage in two steps. stages[].diagnostics holds the parsed failure excerpts;
 read them before the log. Text mode prints them first as diagnostic lines, right after the stage
@@ -167,19 +179,49 @@ offset is then the index of its first line). The end of a log is therefore expla
 --tail 40, never a pipe through tail.
 
 When the Bash guard denies filtered or redirected harness output, the message names the structured
-option of the command it saw, for example plan --all --summary --json piped to jq for profile names.
-Every pre-tool denial also appends a receipt to the activity log with operation hook-decision,
-status pre-tool, decision deny, the rule that fired (tool-guard, output-filter, state-discovery,
-shell, control-path, git-metadata, protected-route, write-shrink or agent-model) and the tool. The
-receipt never holds command text or the denial explanation, so denial counts can be read from
-activity without exposing commands.
+option of the command it saw, for example plan --all --summary --json piped to jq for profile names,
+and the output folder that a redirect may target: the output field of paths --json, `<runtime>/out`,
+which paths creates when it is missing. paths --json prints runtime, output, drafts and shared
+(absolute paths); help --json --command paths lists them in output.fields. The rest of the runtime
+folder holds what the harness writes and its gates read: a shell write there is denied with rule
+git-metadata and the message "Harness records are written by the harness. Send command output to the
+output folder that `paths --json` reports (field output)." Every pre-tool denial also appends a
+receipt to the activity log with operation hook-decision, status pre-tool, decision deny, the rule
+that fired (tool-guard, output-filter, state-discovery, shell, control-path, git-metadata,
+protected-route, protected-read, read-only-role, test-write-scope, contract-gate, red-gate,
+repair-limit, repair-extend, write-shrink, document-order, agent-model, ratchet-ack, cli-command,
+harness-override, or policy-invalid when the policy cannot be loaded) and the tool. A denial of rule
+`shell` also carries `reason_id`, one of: git-hook-bypass, git-hooks-path, git-no-verify,
+git-force-push, git-broad-push, git-implicit-push, git-forced-refspec, git-redirected-context,
+git-detached-push, git-ambiguous-push, git-protected-branch, patch-apply, git-tree-rewrite,
+git-tree-restore, git-tree-delete, interpreter-write, dynamic-cd, git-alias (a command that defines
+a Git alias), git-metadata-write, control-path-write, sdk-source-write, hook-forgery (a Bash command
+that sends a hook event), opaque-command (program text the checks cannot parse names a protected
+target), unresolved-parent-step (a written path that steps up with `..` out of a folder that does
+not exist) or nested-too-deep. For every other rule `reason_id` is the rule name. The receipt also
+holds session (the first 16 hex characters of the SHA-256 of the session id), role (the reported
+role: a configured role, unattributed or other) and program. For Bash, program is the file name of
+the program of the first clause, after assignments and wrappers, and the empty string when the
+command does not split; for other tools it is empty. When that clause runs the harness program,
+harness_command is its command word if it is a command of help --json or bootstrap, and other for
+any other word; it is absent without a command word. Both describe the first clause only, so a
+denial caused by a later clause is counted under the first. Every hook call also leaves a receipt
+with operation hook:EVENT and status received: for pre-tool it holds tool (empty when the event
+names none) and session, so allowed calls can be counted too; for session-start it holds
+policy_hash, the hash of the expanded policy that task-plan binds, when the policy loads. No receipt
+holds command text, an argument, a path, the denial explanation or a session id, so denial counts
+can be read from activity without exposing commands. `task-open` refuses while another unarchived
+task is active in the checkout unless `--replace` is given, and `task-archive --id` must name the
+active task when its `task.json` is in the drafts folder. An archive entry also holds `documents`,
+`deviations`, `amendments`, `red`, `attempts`, `breaking_changes`, `reviews` and `commit` (null or
+`[]` when the task has none).
 
 ## Markdown check and prettier lookup
 
 check markdown finds prettier in this order: the HARNESS_PRETTIER environment variable, prettier on
-PATH, then .harness/tools/node_modules/.bin/prettier under the root. The first candidate that exists
-is used and must print the pinned version 3.6.2. Otherwise the check is blocked without running
-anything and exits 2. The message starts with a reason code in brackets, prettier-missing or
+PATH, then .git/harness/tools/node_modules/.bin/prettier under the root. The first candidate that
+exists is used and must print the pinned version 3.6.2. Otherwise the check is blocked without
+running anything and exits 2. The message starts with a reason code in brackets, prettier-missing or
 prettier-version, names the lookup order and says to run doctor --tools. check markdown --json
 reports status blocked and the same code as reason; reason is null otherwise. The shared engine
 never installs prettier. A repository helper can report it from doctor --tools, with the path and
@@ -200,14 +242,38 @@ task-assess names the supplying profiles: "missing configured task coverage: X (
 P2)", or "(no configured profile supplies it: policy error)". check config fails when a task type
 requires an unsupplied label.
 
+task-assess --json also returns transition, derived and never stored: phase (the first that applies
+of archived, blocked, intent, spec, plan, red, implementation, frozen, verified, reviewed,
+accepted), next_action (none, await_engineer_decision, write_intent, await_intent_approval,
+write_spec, await_spec_approval, write_plan, await_plan_approval, record_red, record_diagnosis,
+record_deviation_verdict, repair_record (the attempt record or deviations.md cannot be read; the
+engineer repairs or removes it), implement_then_freeze, verify, review, resolve_gaps,
+outcome_and_archive), freeze (current when the active-task pointer names this task, its plan file
+equals the plan as task-plan would write it now and that plan is ready; stale when the pointer names
+this task otherwise; none without such a pointer), requirements (id; red: valid, missing, invalid,
+exception or not-required; production_edits_allowed, as the Red gate and the repair limit decide,
+and false for every requirement while more than one draft is ready, as the edit gate then grants no
+task's paths), deviations (entry, status, verdict of the newest record, current), amendments (the
+number of active ones), repair (loop, item, state of every problem with an attempt) and missing (the
+same strings as gaps, and with more than one ready draft a line that names them). The plan stages
+come from stage, so a selection change after plan approval reads as phase plan. Phase archived means
+the shared history holds a completion of the task id and the task is not live again: it is live
+again when the active-task pointer of this checkout names its task.json, when an approval record of
+the id exists (task-archive removes them), or when task.json or a stage document beside it changed
+after the newest completion of the id, as a draft that task-init made again. prune reads the same
+definition for open tasks.
+
 ## Review patch handoff
 
 task-brief is read-only. task-brief --patch writes the handoff for reviewers, who have no shell:
-changes.diff and changes.json in the task directory, which is .harness/tasks/ID when the task file
-lives there, otherwise .harness/tasks/adhoc-HASH. The diff runs from the task baseline to the
-worktree through a private Git index, so the checkout's index is never touched. Untracked files that
-are not ignored are included; .harness is excluded. The brief gains a patch object: written,
-sidecar, sha256, bytes, path_count, source_fingerprint and fresh_verification.
+changes.diff and changes.json in the task directory, which is <drafts>/ID when the task file lives
+there, otherwise <drafts>/adhoc-HASH. The diff runs from the task baseline to the worktree through a
+private Git index, so the checkout's index is never touched. Untracked files that are not ignored
+are included; the runtime directory is excluded. The brief gains a patch object: written, sidecar,
+sha256, bytes, path_count, source_fingerprint and fresh_verification. The brief's coverage list
+holds one item per requirement that a fresh coverage report of the task's profiles names: id, result
+(covered by test, reason not covered or unavailable), uncovered (file:line of each changed line the
+tests did not execute) and reason (for unavailable); it is empty without a coverage run.
 
 changes.json holds schema_version, task_hash, plan_hash, baseline, source_fingerprint (null without
 a fresh completion-profile record), sha256, bytes, paths ([{path, bytes}]) and split. --split

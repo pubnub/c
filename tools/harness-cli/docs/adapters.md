@@ -1,5 +1,15 @@
 # Language adapters
 
+## How a host repository uses an adapter
+
+Discover what an adapter offers with `capabilities --adapter LANGUAGE`, which lists its typed
+operations and the request fields of each. Preview a request with `adapter plan --request FILE`: it
+prints the native commands without running them. Typed operations sit beside the policy's profiles
+and do not replace them: a profile's stage may call `adapter run`, and verification evidence comes
+from `verify` and the task workflow. A result of a direct `adapter run` is not task evidence (its
+JSON says `"task_completion": false`). A host policy can deny `adapter run` to agents by listing it
+in `hooks.denied_cli_commands`.
+
 ## Selected tools
 
 These are established ecosystems with useful native reporting, not a measured popularity ranking.

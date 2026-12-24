@@ -6,7 +6,7 @@
   "properties": {
     "ready": {
       "type": "boolean",
-      "description": "Whether the installation, Git baseline and required hooks look usable; it is not build or test verification."
+      "description": "Whether the installation, Git baseline, required hooks and project permission rules look usable and the local settings hold no broad allow rule; it is not build or test verification."
     },
     "client": {
       "type": "string",
@@ -110,7 +110,38 @@
     },
     "broad_local_bash_allow_count": {
       "type": "integer",
-      "description": "Advisory count of broad local Bash allow rules."
+      "description": "Count of broad local Bash allow rules: always the shell count of broad_local_allow_categories (0 when absent), so in a linked worktree it includes the main checkout's file."
+    },
+    "local_settings": {
+      "enum": ["missing", "ok", "unreadable", "invalid"],
+      "description": "State of the local host settings file; in a linked worktree the worse of its own file and the main checkout's. unreadable or invalid (not JSON) makes ready false: the host skips such a file, with the rules added to it."
+    },
+    "broad_local_allow_categories": {
+      "type": "object",
+      "description": "Broad allow rules in the local host settings, counted by category (shell: every Bash command, a shell, interpreter or other broad program, by basename, before the wildcard, alone or behind wrappers such as env, sudo, xargs or timeout with their known options, or such a wrapper alone; a rule that runs one fixed program behind a wrapper is not counted; home-read and edit: every path, or a whole home folder as ~/**, //Users/NAME/** or //home/NAME/**); in a linked worktree also those of the main checkout's file, which the host applies there. Never the rule text. Not empty makes ready false.",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Number of local allow rules in this category."
+      }
+    },
+    "missing_permission_rules": {
+      "type": "array",
+      "description": "Host permission rules that policy requires and the project host settings lack, counted by kind; never the rule text. Not empty makes ready false.",
+      "items": {
+        "type": "object",
+        "description": "One kind of permission rule with missing entries.",
+        "properties": {
+          "kind": {"type": "string", "enum": ["allow", "ask", "deny"], "description": "Permission list of the host settings."},
+          "count": {"type": "integer", "minimum": 1, "description": "Number of required rules absent from that list."}
+        },
+        "required": ["kind", "count"],
+        "additionalProperties": false
+      }
+    },
+    "repair_extensions": {
+      "oneOf": [{"enum": ["ask", "never"], "description": "Policy word in force."}, {"type": "integer", "minimum": 0, "description": "Most extensions per problem."}],
+      "description": "Policy value in force for task-attempt --extend: ask (the CLI grants it, the host asks), never, or the most extensions per problem."
     },
     "profiles": {
       "type": "array",

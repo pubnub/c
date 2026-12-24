@@ -6,6 +6,8 @@ mod fingerprint;
 mod records;
 mod review;
 
-pub use fingerprint::{base_commit, changed, fingerprint, git, ignored, lower_hex, paths};
+pub use fingerprint::{
+    base_commit, changed, fingerprint, git, ignored, lower_hex, paths, tree_state,
+};
 pub use records::{fresh, fresh_record, latest, note_profile_run, profile_last_run, write_json};
 pub use review::{validate_review, validate_review_scope};

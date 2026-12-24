@@ -19,6 +19,7 @@ fn execute(root: &Path, argv: Vec<String>) -> Result<i32> {
             env: BTreeMap::new(),
             coverage: vec![],
             report: None,
+            collect: vec![],
         },
         root,
         &dir,
@@ -108,7 +109,7 @@ pub fn locate_prettier(root: &Path, pinned: &str) -> Result<Prettier> {
     let lookup = format!("HARNESS_PRETTIER, then PATH, then {}", local.display());
     let Some((program, source)) = prettier_candidates(root).into_iter().next() else {
         return Err(format!(
-            "[{REASON_PRETTIER_MISSING}] markdown requires prettier {pinned}, which was not found (lookup order: {lookup}). Run {} doctor --tools, install it, or set HARNESS_PRETTIER; no implicit install",
+            "[{REASON_PRETTIER_MISSING}] markdown requires prettier {pinned}, which was not found (lookup order: {lookup}). Run {} doctor --tools or install it; no implicit install (the engineer may set HARNESS_PRETTIER in their own terminal)",
             launcher_label()
         )
         .into());
@@ -272,7 +273,7 @@ pub fn dispatch(root: &Path, args: &[String], roots: &[String]) -> Option<Result
             },
         ];
         for name in files {
-            let path = root.join(name).canonicalize()?;
+            let path = crate::paths::canonicalize(root.join(name))?;
             if !path.starts_with(root)
                 || !path.is_file()
                 || path.extension().is_none_or(|e| e != "md")

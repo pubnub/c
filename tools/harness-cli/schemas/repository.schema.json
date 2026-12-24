@@ -14,6 +14,12 @@
       },
       "description": "Repository-relative production source trees used to scope applicable checks."
     },
+    "max_parallel_stages": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8,
+      "description": "Most stages verification starts at once, 1 to 8; default 2. The job budget is divided among the stages of a batch."
+    },
     "completion_profile": {
       "type": "string",
       "description": "Default profile for profile-based commands; task assessment also requires it in the task profile list."
@@ -117,6 +123,13 @@
     "require_review_provenance": {
       "type": "boolean",
       "description": "Require matching reviewer receipts where a review role is configured; receipts are local, not authenticated identity. The reviewer text is read from the host transcript and digest-bound; receipt existence alone does not bind a verdict to its text."
+    },
+    "repair_extensions": {
+      "oneOf": [
+        {"enum": ["ask", "never"], "description": "ask leaves the decision to the host's prompt; never refuses every extension."},
+        {"type": "integer", "minimum": 0, "description": "Most extensions per problem; 0 is the same as never."}
+      ],
+      "description": "Who grants task-attempt --extend for a blocked repair problem. ask (default): the CLI grants it, and the host's permission rule asks the engineer. never: the CLI refuses every extension. A whole number N: the CLI grants at most N extensions per problem (loop and item) over the life of the task, counted from the attempt record; 0 is the same as never. Read at every call, so a changed value applies to open tasks at once."
     },
     "coverage_gate_toolchains": {
       "type": "array",
@@ -330,6 +343,14 @@
           ],
           "description": "Optional stage report location or value supplied with execution evidence."
         },
+        "collect": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. Path (placeholders expand) of a file the stage's tool writes outside the run directory."
+          },
+          "description": "Files copied to {run}/{stage}-{file name} after the stage, whatever its exit status; a missing file fails an otherwise passing stage."
+        },
         "description": {
           "type": "string",
           "description": "Optional purpose and usage guidance for this stage; does not affect scheduling."
@@ -421,6 +442,11 @@
         "reason": {
           "type": "string",
           "description": "Explanation returned when the recommendation matches."
+        },
+        "required": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, complete refuses a task whose changed paths match this rule's prefixes, suffixes or names unless every profile of the rule is selected; declared intents do not count."
         }
       },
       "required": [
@@ -473,6 +499,10 @@
             "description": "One approval stage that task.json must record for this task kind."
           },
           "description": "Approval stages whose human approval must be recorded in task.json (run task-approve); a missing stage is an assessment gap whether or not task.json has an approvals block. Optional: omitted means none required, and an approvals block that is present is still checked."
+        },
+        "completion_profile": {
+          "type": "string",
+          "description": "Profile that task completion requires for tasks of this kind; absent means the global completion_profile."
         }
       },
       "required": [
@@ -496,6 +526,30 @@
         "agents_dir"
       ],
       "description": "Agent-definition location for model-routing checks."
+    },
+    "ContractGate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "implementation_agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One implementation agent type that the contract gate denies before a task is ready."
+          },
+          "description": "Agent types (subagent_type) whose dispatch is denied before ready."
+        },
+        "comment_only_agents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One agent type exempt from the contract gate for comment-only edits."
+          },
+          "description": "Roles exempt from the edit gate for comment-only changes."
+        }
+      },
+      "required": [],
+      "description": "Contract gate role lists."
     },
     "ToolRule": {
       "type": "object",
@@ -532,6 +586,36 @@
             "description": "One entry. Exact argument tokens that exempt a matching command from this tool rule."
           },
           "description": "Exact argument tokens that exempt a matching command from this tool rule."
+        },
+        "unless": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "type": "string",
+              "description": "Repository-declared operation to run when the rule matches."
+            },
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "One argument passed to the operation."
+              },
+              "description": "Arguments passed to the operation."
+            },
+            "json_key": {
+              "type": "string",
+              "description": "Top-level key of the JSON object on the operation's stdout that must equal json_equals; omit to use the exit code alone."
+            },
+            "json_equals": {
+              "type": "string",
+              "description": "Required string value of json_key."
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "description": "Condition that lifts the denial: the operation must exit 0 and, when json_key is set, report json_equals under it. The rule denies when the condition fails, cannot run or the repository executable is unavailable."
         },
         "message": {
           "type": "string",
@@ -574,6 +658,38 @@
       },
       "required": [],
       "description": "Configured wrapper allowances and rules for direct-tool commands."
+    },
+    "RequiredPermissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One exact host permission rule, for example Bash(bash tools/harness.sh *)."
+          },
+          "description": "Rules that must appear in the allow list of the host settings."
+        },
+        "ask": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One exact host permission rule, for example Bash(git commit *)."
+          },
+          "description": "Rules that must appear in the ask list of the host settings."
+        },
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One exact host permission rule, for example Read(/.env)."
+          },
+          "description": "Rules that must appear in the deny list of the host settings."
+        }
+      },
+      "required": [],
+      "description": "Host permission rules by kind, each compared as a set of exact strings with the host settings; an empty list means no check."
     },
     "DeletionGuard": {
       "type": "object",
@@ -649,6 +765,14 @@
           },
           "description": "Harness control files or directory prefixes reserved for control-editing roles."
         },
+        "denied_cli_commands": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. One or two harness command words, for example adapter run."
+          },
+          "description": "Harness CLI commands that the Bash hook denies to agents."
+        },
         "control_editing_roles": {
           "type": "array",
           "items": {
@@ -684,6 +808,10 @@
           },
           "description": "Host hook registrations the repository expects in its host settings; checked by self-check."
         },
+        "required_permissions": {
+          "$ref": "#/$defs/RequiredPermissions",
+          "description": "Host permission rules the repository expects in its host settings; checked by self-check."
+        },
         "protected_prefixes": {
           "type": "array",
           "items": {
@@ -707,6 +835,22 @@
             "description": "One entry. Exact filenames participating in functional-source protection."
           },
           "description": "Exact filenames participating in functional-source protection."
+        },
+        "unprotected_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. A repository path prefix of a folder that holds no SDK sources."
+          },
+          "description": "Folders that hold no SDK sources. When not empty, a path with a protected suffix is protected in every folder except these; when empty, only under protected_prefixes."
+        },
+        "read_only_roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "One entry. A client-reported role that changes no file."
+          },
+          "description": "Roles that change no file: Edit, Write, MultiEdit and NotebookEdit are denied for them everywhere, and a shell write outside the output folder."
         },
         "editing_roles": {
           "type": "array",
@@ -799,6 +943,19 @@
             }
           ],
           "description": "Optional agent-definition check for model routing; null disables this configured guard."
+        },
+        "contract_gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContractGate",
+              "description": "Configured gate settings."
+            },
+            {
+              "type": "null",
+              "description": "No configured gate."
+            }
+          ],
+          "description": "Optional gate that denies protected edits and implementation dispatch until a draft or the active task is at ready; null or absent disables the gate."
         }
       },
       "required": [],

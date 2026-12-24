@@ -87,7 +87,8 @@ fn contract_scopes_read_only_the_matching_active_task() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     assert!(contract_scopes(root).is_empty());
-    std::fs::create_dir_all(root.join(".harness")).unwrap();
+    let runtime = harness_core::state::directory(root);
+    std::fs::create_dir_all(&runtime).unwrap();
     std::fs::write(
         root.join("task.json"),
         json!({"requirements":[{"id":"r1","coverage_paths":["src/a.c"]},{"id":"r2"},{"id":"r3","coverage_paths":[]}]})
@@ -95,7 +96,7 @@ fn contract_scopes_read_only_the_matching_active_task() {
     )
     .unwrap();
     std::fs::write(
-        root.join(".harness/active-task.json"),
+        runtime.join("active-task.json"),
         json!({"checkout":root.to_str().unwrap(),"input":"task.json"}).to_string(),
     )
     .unwrap();
@@ -104,7 +105,7 @@ fn contract_scopes_read_only_the_matching_active_task() {
     assert_eq!(scopes["r1"], vec!["src/a.c".to_owned()]);
     // Another checkout's pointer yields no scopes.
     std::fs::write(
-        root.join(".harness/active-task.json"),
+        runtime.join("active-task.json"),
         json!({"checkout":"/elsewhere","input":"task.json"}).to_string(),
     )
     .unwrap();
@@ -112,7 +113,7 @@ fn contract_scopes_read_only_the_matching_active_task() {
     // A malformed contract yields no scopes.
     std::fs::write(root.join("task.json"), "not json").unwrap();
     std::fs::write(
-        root.join(".harness/active-task.json"),
+        runtime.join("active-task.json"),
         json!({"checkout":root.to_str().unwrap(),"input":"task.json"}).to_string(),
     )
     .unwrap();

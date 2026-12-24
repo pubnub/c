@@ -22,9 +22,10 @@ pub fn iterate(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         return Err("target must be a literal CMake target name".into());
     }
     regex::Regex::new(&tests)?;
-    let jobs = value(args, "--jobs")
-        .unwrap_or_else(|| "2".into())
-        .parse::<usize>()?;
+    let jobs = match value(args, "--jobs") {
+        Some(v) => v.parse::<usize>()?,
+        None => default_jobs(),
+    };
     if jobs == 0 || jobs > 64 {
         return Err("jobs must be 1..64".into());
     }
@@ -73,6 +74,8 @@ pub fn iterate(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         test.argv.drain(at..(at + 2).min(test.argv.len()));
     }
     test.argv.extend(["--tests".into(), tests.clone()]);
+    // The tree before and after the stages; Red evidence binds the run to it (`task-red`).
+    let tree_before = harness_core::tree_state(root)?;
     let mut results = vec![];
     for (name, stage) in [("configure", configure), ("build", build), ("test", test)] {
         let result = process::run(name, &stage, root, &dir, jobs);
@@ -88,7 +91,8 @@ pub fn iterate(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         }
     }
     let passed = results.len() == 3 && results.iter().all(|s| s.status == "passed");
-    let report = json!({"iteration":id,"profile":profile,"target":target,"tests":tests,"passed":passed,"completion_evidence":false,"coverage":[],"stages":results});
+    let tree_after = harness_core::tree_state(root)?;
+    let report = json!({"iteration":id,"profile":profile,"target":target,"tests":tests,"passed":passed,"completion_evidence":false,"coverage":[],"stages":results,"tree_before":tree_before,"tree_after":tree_after});
     write_json(&dir.join("iteration.json"), &report)?;
     println!(
         "{} iteration={id}; completion_evidence=false; report={}",

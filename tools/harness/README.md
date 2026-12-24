@@ -39,20 +39,21 @@ Read [verification](../../docs/development/verification.md) for edit, focused it
 milestone, checkpoint commit and final acceptance. Read
 [task workflow](../../docs/development/task-workflow.md) for contract authoring and review order. A
 commit is not a request to rerun the final matrix. A read-only question needs no implementation
-contract. Long runs use the returned ID and one host-managed waiter, not model polling.
+contract. Long runs use the returned ID and one host-managed waiter, not model polling (owner:
+docs/development/verification.md § Long profiles and final task jobs).
 
 ## What belongs where
 
-| Location         | Owner and purpose                                                            |
-| ---------------- | ---------------------------------------------------------------------------- |
-| harness.json     | SDK policy entry point and selected repository executable                    |
-| policy/          | Native, sanitizer, matrix, integration and harness stage families            |
-| checks/          | Rust implementation of SDK rules, AST checks and wrapper mapping consistency |
-| checks.sh        | Low-level utility launcher; ordinary agents use tools/harness.sh             |
-| tests/           | Integration tests against the reusable runner plus SDK check utility         |
-| docs/coverage.md | Detailed SDK lane coverage; retrieve when needed                             |
-| ../harness-cli/  | Reusable software; inspect only for an authorized harness task               |
-| ../../.harness/  | Local generated state is at repository-root .harness/, not this directory    |
+| Location            | Owner and purpose                                                                                          |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| harness.json        | SDK policy entry point and selected repository executable                                                  |
+| policy/             | Eight stage fragments: native, sanitizers, matrix, compilers, integration, harness, dependencies, coverage |
+| checks/             | Rust implementation of SDK rules, AST checks and wrapper mapping consistency                               |
+| checks.sh           | Low-level utility launcher; ordinary agents use tools/harness.sh                                           |
+| tests/              | Integration tests against the reusable runner plus SDK check utility                                       |
+| docs/coverage.md    | Detailed SDK lane coverage; retrieve when needed                                                           |
+| ../harness-cli/     | Reusable software; inspect only for an authorized harness task                                             |
+| ../../.git/harness/ | Local generated state is in the Git directory (.git/harness/), not this directory                          |
 
 SDK policy selects the C++ mapping check for local or CI runs. Bootstrap builds `pubnub-checks`
 separately; the shared runner invokes it when the selected stage requires it.

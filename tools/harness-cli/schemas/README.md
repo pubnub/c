@@ -4,14 +4,16 @@
 
 The source of truth for the available names is the `--name` enum in `help --json --command schema`.
 Use `schema --name repository --json` to inspect repository configuration, or select `task`, `plan`,
-`assessment`, `review`, `evidence`, `completion`, `request`, `discovery` or `repository-tool`.
-Result schemas for commands that print JSON are `status`, `progress`, `job`, `explain`, `timings`,
-`activity`, `self-check`, `doctor`, `task-brief`, `task-approve`, `profiles`, `task-policy`,
-`job-list`, `error` and `bootstrap` (the launcher's `bootstrap --json` result); they require only
-the stable core keys and allow additional properties. Read harness facts with `schema --name` rather
-than from the JSON files (owner: AGENTS.md § Validation). In the PubNub checkout, prefix the command
-with `bash tools/harness.sh`. Retrieve only the schema needed for the current operation; ordinary
-coding tasks do not need the whole catalog in context.
+`assessment`, `review`, `evidence`, `completion`, `request`, `discovery`, `repository-tool` or
+`approval-records` (the record file that `task-approve` writes). Result schemas for commands that
+print JSON are `status`, `progress`, `job`, `explain`, `timings`, `activity`, `self-check`,
+`doctor`, `task-brief`, `task-approve`, `task-red`, `task-deviation`, `task-attempt`, `profiles`,
+`task-policy`, `job-list`, `prune`, `error` and `bootstrap` (the launcher's `bootstrap --json`
+result); they require only the stable core keys and allow additional properties, except
+`task-deviation`, whose root forbids keys it does not name (`additionalProperties: false`). Read
+harness facts with `schema --name` rather than from the JSON files (owner: AGENTS.md § Validation).
+In the PubNub checkout, prefix the command with `bash tools/harness.sh`. Retrieve only the schema
+needed for the current operation; ordinary coding tasks do not need the whole catalog in context.
 
 Each schema object has a short `description`: the root explains the document, properties explain
 their purpose, and nested items/definitions explain their role. These are JSON Schema annotations,

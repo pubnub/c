@@ -3,31 +3,46 @@
 //! Contract input belongs to `contract`, readiness to `assessment`, plan binding to `plan`,
 //! and result/review evaluation to `completion`. `open` selects a task; `completion` reads
 //! that pointer and calls the same evaluator as explicit `task-status`.
+mod amendment;
 mod approve;
 mod assessment;
+mod attempt;
 mod completion;
 mod contract;
+mod deviation;
 mod documents;
 mod history;
 mod init;
+mod outcome;
 mod patch;
 mod plan;
 mod proof;
+mod red;
 mod review;
+mod status;
+mod transition;
+mod waiver;
 
-use self::{contract::read, plan::build as plan};
+use self::{contract::read_for, plan::build as plan};
 use crate::{
     blocked::Blocked, cli::value, evidence::write_json, model::Config, operations, Result,
 };
+pub use attempt::repairs_clause;
 pub use completion::evaluate;
+pub use contract::{plan_receipt_file, text_digest};
+pub use documents::declared_draft_kind;
+pub(crate) use documents::drafts_root;
 pub(crate) use history::list as history;
+pub use red::{plan_current, RULES_VERSION};
 use serde_json::{json, Value};
+pub use status::{drafts, ApprovalState, DraftState};
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::Duration,
 };
+pub use waiver::{approved_edit_paths, red_gate, repair_limit, requirements_covering, RedGate};
 
 /// Shared receipts and final texts older than this are pruned when a task is opened.
 const SHARED_RETENTION: Duration = Duration::from_secs(2 * 24 * 60 * 60);
@@ -69,7 +84,7 @@ fn active_reviewers(root: &Path) -> BTreeSet<String> {
         let Ok(active) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
-        let here = fs::canonicalize(&checkout).ok();
+        let here = crate::paths::canonicalize(&checkout).ok();
         if active["checkout"].as_str().map(PathBuf::from) != here {
             continue;
         }
@@ -92,14 +107,12 @@ fn active_reviewers(root: &Path) -> BTreeSet<String> {
 /// Task plans must be regenerated after edits, then verified/reviewed against that final plan.
 pub fn dispatch(root: &Path, c: &Config, command: &str, args: &[String]) -> Result<i32> {
     let input = value(args, "--input").ok_or("task command requires --input TASK.json")?;
-    let task = read(&input)?;
+    let task = read_for(root, &input, c)?;
     if command == "task-assess" {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&assessment::assess_with_evidence(
-                root, c, &task, &input
-            )?)?
-        );
+        let mut assessed = assessment::assess_with_evidence(root, c, &task, &input)?;
+        // Derived from run evidence and the records, so never part of the frozen `assess`.
+        assessed["transition"] = transition::transition(root, c, &task, &input, &assessed);
+        println!("{}", serde_json::to_string_pretty(&assessed)?);
         return Ok(0);
     }
     let current = plan(root, c, &task, &input)?;
@@ -135,8 +148,12 @@ pub fn dispatch(root: &Path, c: &Config, command: &str, args: &[String]) -> Resu
 pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Result<i32> {
     match command {
         "task-init" => init::init(root, c, args),
-        "task-approve" => approve::run(root, args),
+        "task-approve" => approve::run(root, c, args),
+        "task-red" => red::run(root, c, args),
+        "task-deviation" => deviation::run(root, c, args),
+        "task-attempt" => attempt::run(root, c, args),
         "task-archive" => history::archive(root, c, args),
+        "task-outcome" => outcome::run(root, c, args),
         "task-verify" => init::verify_all(root, c, args),
         "task-brief" => review::brief(root, c, args),
         "task-review" => review::write(root, c, args),
@@ -147,13 +164,20 @@ pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Resul
 /// Select one task per checkout. Use separate Git worktrees for independent concurrent tasks.
 /// `--input`, `--plan`, and `--reviews-dir` are resolved once to absolute paths.
 pub fn open(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
-    let input = fs::canonicalize(value(args, "--input").ok_or("task-open requires --input")?)?;
-    let plan_path = fs::canonicalize(value(args, "--plan").ok_or("task-open requires --plan")?)?;
+    let input =
+        crate::paths::canonicalize(value(args, "--input").ok_or("task-open requires --input")?)?;
+    let plan_path =
+        crate::paths::canonicalize(value(args, "--plan").ok_or("task-open requires --plan")?)?;
+    if !args.iter().any(|a| a == "--replace") {
+        if let Some(refusal) = other_active_task(root, &input) {
+            return Err(refusal.into());
+        }
+    }
     let dir =
         PathBuf::from(value(args, "--reviews-dir").ok_or("task-open requires --reviews-dir")?);
     fs::create_dir_all(&dir)?;
-    let dir = fs::canonicalize(dir)?;
-    let task = read(input.to_str().ok_or("invalid task path")?)?;
+    let dir = crate::paths::canonicalize(dir)?;
+    let task = read_for(root, input.to_str().ok_or("invalid task path")?, c)?;
     let input_text = input.to_string_lossy().into_owned();
     let expected = plan(root, c, &task, &input_text)?;
     let stored: Value = serde_json::from_slice(&fs::read(&plan_path)?)?;
@@ -172,7 +196,15 @@ pub fn open(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     for (key, file) in [
         ("task_json", input_text.clone()),
         ("plan_md", plan_file),
-        ("approvals", "approvals block of task.json".into()),
+        ("approvals", "approval records".into()),
+        ("red_baseline", "red-baseline.md".into()),
+        ("deviations", "deviations.md".into()),
+        (
+            "amendments",
+            contract::record_file(root, &input_text, amendment::KIND)
+                .map(|f| f.display().to_string())
+                .unwrap_or_else(|| "amendment record".into()),
+        ),
     ] {
         let recorded = &stored["documents"][key];
         if !recorded.is_null() && *recorded != expected["documents"][key] {
@@ -232,10 +264,40 @@ pub fn open(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     }
     write_json(
         &crate::state::directory(root).join("active-task.json"),
-        &json!({"checkout":root,"input":input,"plan":plan_path,"reviews":reviews,"activation":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos().to_string()}),
+        &json!({"checkout":root,"input":input,"plan":plan_path,"plan_hash":expected["plan_hash"],"reviews":reviews,"activation":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos().to_string()}),
     )?;
     println!("{}", json!({"active":true,"task":input,"reviews":reviews}));
     Ok(0)
+}
+
+/// Refusal of `task-open` when another task is active in this checkout: a readable pointer of
+/// this checkout whose input is not `input`. A pointer whose input is gone names its task unless
+/// that id is archived. An unparsable pointer or one of another checkout names none.
+fn other_active_task(root: &Path, input: &Path) -> Option<String> {
+    let bytes = fs::read(crate::state::directory(root).join("active-task.json")).ok()?;
+    let active: Value = serde_json::from_slice(&bytes).ok()?;
+    let here = crate::paths::canonicalize(root).ok()?;
+    let checkout = crate::paths::canonicalize(active["checkout"].as_str()?).ok()?;
+    if checkout != here {
+        return None;
+    }
+    let named = active["input"].as_str()?;
+    let Ok(other) = crate::paths::canonicalize(named) else {
+        let id = Path::new(named).parent()?.file_name()?.to_str()?.to_owned();
+        if status::archived_ids(root).contains(&id) {
+            return None;
+        }
+        return Some(format!(
+            "task {id} is active in this checkout but its task.json is gone and it is not archived; pass --replace, or use a separate worktree"
+        ));
+    };
+    if other == input {
+        return None;
+    }
+    let other = documents::task_id(root, other.to_str()?)?;
+    Some(format!(
+        "task {other} is active in this checkout; archive it, use a separate worktree, or pass --replace"
+    ))
 }
 
 /// Evaluate the active checkout task. Missing task selection is explicit incomplete evidence.
@@ -251,7 +313,7 @@ pub fn completion(root: &Path, c: &Config) -> Result<Value> {
         return Err("active task belongs to another checkout".into());
     }
     let reviews: Vec<String> = serde_json::from_value(active["reviews"].clone())?;
-    evaluate(
+    let mut result = evaluate(
         root,
         c,
         active["input"]
@@ -259,7 +321,23 @@ pub fn completion(root: &Path, c: &Config) -> Result<Value> {
             .ok_or("active task missing input")?,
         active["plan"].as_str().ok_or("active task missing plan")?,
         &reviews,
-    )
+    )?;
+    if !activation_matches(&active, &result["plan_comparison"]["saved_hash"]) {
+        result["complete"] = json!(false);
+        if let Some(missing) = result["missing"].as_array_mut() {
+            missing.push(json!(
+                "active task is bound to another plan hash; run task-open"
+            ));
+        }
+    }
+    Ok(result)
+}
+
+/// Older pointers have no pinned hash and remain readable until the next task-open.
+pub(super) fn activation_matches(active: &Value, saved_hash: &Value) -> bool {
+    active
+        .get("plan_hash")
+        .is_none_or(|hash| hash == saved_hash)
 }
 
 #[cfg(test)]
@@ -302,8 +380,8 @@ mod keep_tests {
             &main,
             &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "wt"],
         );
-        let main = fs::canonicalize(&main).unwrap();
-        let wt_canonical = fs::canonicalize(&wt).unwrap();
+        let main = crate::paths::canonicalize(&main).unwrap();
+        let wt_canonical = crate::paths::canonicalize(&wt).unwrap();
 
         // The worktree has an active task whose review names reviewer "open-agent".
         let review = wt.join("reviews-sdk.json");
@@ -312,16 +390,18 @@ mod keep_tests {
             json!({"reviewer_agent_id":"open-agent"}).to_string(),
         )
         .unwrap();
-        fs::create_dir_all(wt.join(".harness")).unwrap();
+        let wt_state = crate::state::directory(&wt);
+        fs::create_dir_all(&wt_state).unwrap();
         fs::write(
-            wt.join(".harness/active-task.json"),
+            wt_state.join("active-task.json"),
             json!({"checkout":wt_canonical,"reviews":[review]}).to_string(),
         )
         .unwrap();
         // A stale pointer in the main checkout names some other directory: it keeps nothing.
-        fs::create_dir_all(main.join(".harness")).unwrap();
+        let main_state = crate::state::directory(&main);
+        fs::create_dir_all(&main_state).unwrap();
         fs::write(
-            main.join(".harness/active-task.json"),
+            main_state.join("active-task.json"),
             json!({"checkout":"/nonexistent/elsewhere","reviews":[review]}).to_string(),
         )
         .unwrap();

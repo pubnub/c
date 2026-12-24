@@ -124,6 +124,8 @@ Within a group of peers at the same dependency level, use alphabetical order as 
   transport's TLS stack in or out. Payload crypto and signing belong to the crypto provider.
 - Multiple ordered serialization fallbacks are allowed and must resolve deterministically.
 - Hosted profiles prefer an OpenSSL-backed crypto provider when available.
+- `PUBNUB_PROVIDER_CRYPTO=none` requires `PUBNUB_ENABLE_CRYPTO=OFF`; CMake rejects the other
+  combination at configure time.
 
 ## Formatter selection
 

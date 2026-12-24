@@ -35,38 +35,14 @@
         "build/harness-coverage-gcc",
         "--report",
         "{run}/coverage-gcc.json",
-        "--requirement",
-        "pilot-core-units=^(test_core_pn_string_units|test_core_timer_list_units)$"
+        "--from-task"
       ],
       "needs": [
         "coverage-gcc-build"
       ],
       "coverage": [],
       "report": "{run}/coverage-gcc.json",
-      "description": "Advisory: run the pilot unit tests under gcov, reduce gcov JSON to LCOV and report per changed line whether the test executed it. Always exits 0; supplies no coverage label."
-    },
-    "coverage-configure": {
-      "argv": [
-        "cmake",
-        "--preset",
-        "dev",
-        "-B",
-        "build/harness-coverage",
-        "-DPUBNUB_PROVIDER_TRANSPORT=socket",
-        "-DPUBNUB_ENABLE_ASAN=OFF",
-        "-DPUBNUB_ENABLE_UBSAN=OFF",
-        "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
-        "-DCMAKE_BUILD_TYPE=Debug",
-        "-DCMAKE_C_FLAGS=-fprofile-instr-generate -fcoverage-mapping",
-        "-DCMAKE_EXE_LINKER_FLAGS=-fprofile-instr-generate"
-      ],
-      "needs": [
-        "format",
-        "lint",
-        "cmake-format"
-      ],
-      "coverage": [],
-      "description": "Configure the socket lane with LLVM source-based coverage instrumentation in its own build directory."
+      "description": "Advisory: run the active task's planned tests under gcov, reduce gcov JSON to LCOV and report per changed line whether the test executed it. Always exits 0; supplies no coverage label."
     },
     "coverage-report": {
       "argv": [
@@ -77,15 +53,14 @@
         "build/harness-coverage",
         "--report",
         "{run}/coverage.json",
-        "--requirement",
-        "pilot-core-units=^(test_core_pn_string_units|test_core_timer_list_units)$"
+        "--from-task"
       ],
       "needs": [
         "coverage-build"
       ],
       "coverage": [],
       "report": "{run}/coverage.json",
-      "description": "Advisory: run the pilot unit tests (pn_string, timer_list) under profiling, write LCOV and report per changed line whether the test executed it. Always exits 0; supplies no coverage label."
+      "description": "Advisory: run the active task's planned tests under profiling, write LCOV and report per changed line whether the test executed it. Always exits 0; supplies no coverage label."
     }
   },
   "stage_instances": {
@@ -104,6 +79,23 @@
         "coverage": []
       },
       "description": "Compile and link the gcov-instrumented socket lane after configuration."
+    },
+    "coverage-configure": {
+      "template": "cmake-configure",
+      "bindings": {
+        "lane": "coverage",
+        "preset": "dev",
+        "defines": [
+          "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+          "-DPUBNUB_ENABLE_ASAN=OFF",
+          "-DPUBNUB_ENABLE_UBSAN=OFF",
+          "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+          "-DCMAKE_BUILD_TYPE=Debug",
+          "-DCMAKE_C_FLAGS=-fprofile-instr-generate -fcoverage-mapping",
+          "-DCMAKE_EXE_LINKER_FLAGS=-fprofile-instr-generate"
+        ]
+      },
+      "description": "Configure the socket lane with LLVM source-based coverage instrumentation in its own build directory."
     }
   }
 }

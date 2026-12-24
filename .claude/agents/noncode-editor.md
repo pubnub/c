@@ -44,7 +44,10 @@ preserving repository-relative paths before the first edit; report that director
 the immediate-edit baseline when functional changes already exist. The lexical check preserves
 preprocessing structure and literal bytes. It does not validate Doxygen meaning, formatting-control
 comments or generated documentation. Review those comment effects separately. If the check fails,
-undo your own hunks only and return ESCALATE; preserve pre-existing user changes.
+undo your own hunks only and return ESCALATE; preserve pre-existing user changes. Run the check
+before you stop. The stop hook blocks the first stop of an unverified batch once with a reminder; a
+later stop passes. While the batch is unverified, each stop receipt records
+`comment_only_verified: false`, so the coordinator sees it.
 
 The coordinator owns broader phase verification and review; report your actual local check results.
 

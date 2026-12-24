@@ -1490,3 +1490,43 @@ fn csharp_warning_gate_fails_only_critical_warnings_on_changed_lines() {
         .any(|line| line.starts_with("warning CS0168: src/A.cs:2")));
     assert!(failing.markdown.contains("**critical**"));
 }
+
+#[test]
+fn changed_header_outside_source_roots_is_not_broad() {
+    let dir = tempfile::tempdir().unwrap();
+    // `entries` canonicalizes each entry's file and `production` compares it with `root/src`, so
+    // the root must be canonical too (macOS temp folders sit behind a symlink).
+    let root = harness_core::paths::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("build")).unwrap();
+    let file = root.join("src/a.c");
+    std::fs::write(&file, "int a;\n").unwrap();
+    std::fs::write(
+        root.join("build/compile_commands.json"),
+        json!([{"directory": root, "file": file, "arguments": ["cc", "-c", file]}]).to_string(),
+    )
+    .unwrap();
+    let roots = ["src".to_string()];
+    let fallback = |changed: &str| {
+        let (_, report) = harness_adapters::c_family::affected(
+            &root,
+            "build",
+            &[root.join(changed)],
+            false,
+            &roots,
+        )
+        .unwrap();
+        report["header_fallback"].as_str().unwrap().to_string()
+    };
+    // A test header outside the production roots does not select every production entry.
+    assert_eq!(fallback("tests/x.h"), "changed translation units");
+    // A production header, or a CMake file wherever it is, still does.
+    assert_eq!(
+        fallback("src/a.h"),
+        "all production entries in this configuration"
+    );
+    assert_eq!(
+        fallback("CMakeLists.txt"),
+        "all production entries in this configuration"
+    );
+}

@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   sanitizers:
-    name: "ASan + UBSan / curl / ${{ matrix.os }}"
+    name: "ASan + UBSan / curl / ${{ matrix.os == 'macos-gh' && 'macOS' || 'Linux' }}"
     runs-on:
       group: ${{ matrix.os }}
     strategy:
@@ -96,7 +96,7 @@ jobs:
         run: ctest --test-dir build/tsan --output-on-failure
 
   tsan-socket:
-    name: "TSan / socket / ${{ matrix.os }}"
+    name: "TSan / socket / ${{ matrix.os == 'macos-gh' && 'macOS' || 'Linux' }}"
     runs-on:
       group: ${{ matrix.os }}
     strategy:
@@ -169,6 +169,12 @@ jobs:
         run: cmake --build build/valgrind -j$(nproc)
 
       - name: Test (Valgrind)
+        env:
+          # Without PCLMULQDQ: under Valgrind, the amd64v3 build of OpenSSL 3.5 reports an
+          # uninitialised value from its own stack at the AES-GCM tag check, for any input. A
+          # suppression at that branch would also hide an uninitialised key, nonce or tag byte
+          # that comes from the SDK, so the instruction set is masked instead.
+          OPENSSL_ia32cap: "~0x200000000"
         run: |
           VFLAGS="--error-exitcode=1 --leak-check=full --show-reachable=no"
           find build/valgrind/tests -type f -executable -name 'test_*' | sort | \
@@ -178,7 +184,7 @@ jobs:
             done
 
   integration-curl:
-    name: "Integration / curl / ${{ matrix.os }}"
+    name: "Integration / curl / ${{ matrix.os == 'macos-gh' && 'macOS' || 'Linux' }}"
     runs-on:
       group: ${{ matrix.os }}
     strategy:
@@ -228,7 +234,7 @@ jobs:
             --output-on-failure --timeout 300 --parallel 2
 
   integration-socket:
-    name: "Integration / socket / ${{ matrix.os }}"
+    name: "Integration / socket / ${{ matrix.os == 'macos-gh' && 'macOS' || 'Linux' }}"
     runs-on:
       group: ${{ matrix.os }}
     strategy:

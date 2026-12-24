@@ -40,7 +40,31 @@
           },
           "tool": {
             "type": "string",
-            "description": "Only on hook-decision receipts: the host tool the decision applied to."
+            "description": "hook-decision and hook:pre-tool receipts: the host tool the call named; empty when the event names none."
+          },
+          "session": {
+            "type": "string",
+            "description": "hook-decision and hook:pre-tool receipts: the first 16 hex characters of the SHA-256 of the session id (of unknown when the event has none); never the id itself."
+          },
+          "role": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: the reported role, a configured role, unattributed or other."
+          },
+          "program": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: for Bash, the file name of the program of the first clause; empty for other tools and for a command that does not split. Never an argument or a path."
+          },
+          "harness_command": {
+            "type": "string",
+            "description": "Only on hook-decision receipts whose first clause runs the harness program: its command word when it is a CLI command or bootstrap, other for any other word; absent without a command word."
+          },
+          "reason_id": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: a stable id of the reason. For rule shell one of the ids listed in machine-interface.md; for every other rule the rule name."
+          },
+          "policy_hash": {
+            "type": "string",
+            "description": "Only on hook:session-start receipts: the hash of the expanded policy, the policy_hash that task-plan binds; absent when the policy does not load."
           }
         },
         "required": ["time_unix_ms", "operation", "status"],

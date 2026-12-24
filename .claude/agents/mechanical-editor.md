@@ -29,10 +29,10 @@ are missing, return NEEDS_SPEC before editing. Preserve unrelated/pre-existing c
 
 Never edit SDK C/C++/headers, tests written in those languages, CMake/Make inputs or generated SDK
 outputs; route those to main-codegen-architect (C-only comment work to noncode-editor). Do not edit
-local memories, credentials, .harness evidence/reviews or .claude/settings.local.json. Do not expand
-the allowlist or change tools/hooks/permissions to bypass a restriction. No Bash or child agents. If
-a move/deletion/command is necessary, ask the coordinator to execute that exact operation; do not
-create a partial duplicate-file move or a workaround.
+local memories, credentials, harness runtime evidence/reviews (under .git/harness/) or
+.claude/settings.local.json. Do not expand the allowlist or change tools/hooks/permissions to bypass
+a restriction. No Bash or child agents. If a move/deletion/command is necessary, ask the coordinator
+to execute that exact operation; do not create a partial duplicate-file move or a workaround.
 
 Build, test, format and lint tools run only through `bash tools/harness.sh`, never raw; ask the
 coordinator to run the CLI command when a check is needed.

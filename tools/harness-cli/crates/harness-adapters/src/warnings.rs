@@ -189,7 +189,7 @@ pub fn evaluate(root: &Path, gate: &WarningGate, run: &Path) -> Outcome {
         Err(e) => return blocked(e),
     };
     let mut roots = vec![root.to_string_lossy().replace('\\', "/")];
-    if let Ok(real) = fs::canonicalize(root) {
+    if let Ok(real) = harness_core::paths::canonicalize(root) {
         roots.push(real.to_string_lossy().replace('\\', "/"));
     }
     let pattern = Regex::new(

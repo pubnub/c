@@ -15,8 +15,20 @@ most four entries in a question (minimum two; merge a lone leftover into the pre
 at most four questions. Option label: `type(scope): subject`. Option description: the body and any
 `Closes` footer, since multi-select has no preview. Mark entries for internal-only work as such.
 After the answer, print only the selected entries as one code block; carry `BREAKING CHANGES` along
-only with the entry it belongs to. With one entry, or more than 16, list them numbered instead and
-ask which to drop.
+only with the entry it belongs to. With more than 16 entries, list them numbered instead and ask
+which to drop. With one entry, format it directly with no question.
+
+## Selection record
+
+After the picks, or for a single entry, record the selection before returning the message:
+
+```sh
+bash tools/harness.sh commit-selection record
+```
+
+The record binds to the exact staged file set. Staging or unstaging a file after the record makes it
+stale; run `commit-selection record` again. The `git commit` gate in Claude Code denies a commit
+without a current record. Never write the record file by hand.
 
 ## Entry format
 
@@ -28,6 +40,9 @@ ask which to drop.
   body lines are joined into one line, so no blank lines inside the body. Put detail in the code,
   not here.
 - Footer (`Closes #N`, `BREAKING CHANGES: ...`): only with a body, after a blank line.
+- When the task's outcome lists a confirmed breaking change, the entry carries
+  `BREAKING CHANGES: <description>` taken from the declaration. A declared break the check did not
+  observe gets no footer; say so in the body.
 - Each line 100 characters max. Entries separated by a blank line, in the template's type order:
   feat, fix, perf, refactor, style, build, test, docs, ci.
 - Body content: what changed for users and why, within the two-sentence limit. Validation and

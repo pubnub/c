@@ -22,6 +22,8 @@ endif()
 set(_errors "")
 
 file(STRINGS "${PN_BUILD_DIR}/CMakeCache.txt" _cxx_cache REGEX "^CMAKE_CXX_COMPILER[:_]")
+# The ccache launcher entry (PUBNUB_CCACHE=1) is not a C++ compiler signal.
+list(FILTER _cxx_cache EXCLUDE REGEX "^CMAKE_CXX_COMPILER_LAUNCHER:")
 if(_cxx_cache)
     string(APPEND _errors "CMakeCache.txt has a CMAKE_CXX_COMPILER entry: ${_cxx_cache}\n")
 endif()
@@ -55,6 +57,7 @@ endif()
 
 # The graph run re-configures; C++ must still be absent afterwards.
 file(STRINGS "${PN_BUILD_DIR}/CMakeCache.txt" _cxx_cache_after REGEX "^CMAKE_CXX_COMPILER[:_]")
+list(FILTER _cxx_cache_after EXCLUDE REGEX "^CMAKE_CXX_COMPILER_LAUNCHER:")
 if(_cxx_cache_after)
     string(APPEND _errors "CMakeCache.txt gained a CMAKE_CXX_COMPILER entry\n")
 endif()

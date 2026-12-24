@@ -7,8 +7,9 @@ fn run() -> Result<i32> {
         harness_core::process::CANCELLED.store(true, std::sync::atomic::Ordering::SeqCst)
     });
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let root =
-        std::fs::canonicalize(value(&args, "--root").ok_or("repository check requires --root")?)?;
+    let root = harness_core::paths::canonicalize(
+        value(&args, "--root").ok_or("repository check requires --root")?,
+    )?;
     std::env::set_current_dir(&root)?;
     let c = load(&root)?;
     if let Some(value) = c
@@ -35,7 +36,7 @@ fn run() -> Result<i32> {
         }
         let result = match query.as_str() {
             "describe" => {
-                json!({"protocol_version":1,"name":PUBNUB.name(),"help":PUBNUB.help(),"commands":pubnub_checks::checks::capabilities(),"operations":["check","doctor","iterate"],"queries":["prerequisites","focused"],"environment":PUBNUB.stage_environment(),"extra_inputs":PUBNUB.extra_inputs(&root)})
+                json!({"protocol_version":1,"name":PUBNUB.name(),"help":PUBNUB.help(),"commands":pubnub_checks::checks::capabilities(),"operations":["check","doctor","iterate","commit-selection"],"queries":["prerequisites","focused"],"environment":PUBNUB.stage_environment(),"configure_environment":PUBNUB.configure_environment(),"configure_directories":PUBNUB.configure_directories(),"extra_inputs":PUBNUB.extra_inputs(&root)})
             }
             "prerequisites" => {
                 let stage: Stage = serde_json::from_value(payload["stage"].clone())?;
@@ -68,6 +69,7 @@ fn run() -> Result<i32> {
         }
         Some("doctor") => PUBNUB.doctor_tools(&root, &rest[1..]),
         Some("iterate") => PUBNUB.iterate(&root, &c, &rest[1..]),
+        Some("commit-selection") => pubnub_checks::commit_selection::dispatch(&root, &rest[1..]),
         _ => Err(
             "repository utility supports check, doctor, iterate and protocol metadata only".into(),
         ),

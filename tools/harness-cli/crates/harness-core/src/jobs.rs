@@ -19,14 +19,130 @@ fn snapshot(root: &Path, id: &str) -> Result<Value> {
 }
 /// Probe process existence, without claiming authenticated process identity.
 #[cfg(unix)]
-fn alive(pid: i64) -> bool {
+pub(crate) fn alive(pid: i64) -> bool {
     pid > 0
         && (unsafe { libc::kill(pid as i32, 0) } == 0
             || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
-#[cfg(not(unix))]
-fn alive(_: i64) -> bool {
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn alive(_: i64) -> bool {
     true
+}
+/// Probe process existence on Windows through `tasklist`, which every Windows has: the standard
+/// library cannot open another process. The full list is read (`tasklist /NH /FO CSV`), because
+/// the filtered form answers "no match" with an information line in the system's language. A
+/// process is gone only when the program exits 0 within [`TASKLIST_LIMIT`] and its output is a
+/// non-empty list of well-formed rows none of which has the PID. Anything else (no
+/// `%SystemRoot%\System32\tasklist.exe`, a start failure, a non-zero exit, a time-out, output
+/// that is not such a list) counts as alive, the answer that never takes a running owner's
+/// records away. The program is named by its full path, never looked up by name.
+#[cfg(windows)]
+pub(crate) fn alive(pid: i64) -> bool {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    if pid <= 0 {
+        return false;
+    }
+    let Some(program) = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("tasklist.exe"))
+        .filter(|program| program.is_file())
+    else {
+        return true;
+    };
+    let Ok(mut child) = Command::new(program)
+        .args(["/NH", "/FO", "CSV"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return true;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return true;
+    };
+    // The list outgrows a pipe buffer, so it is read while the program runs.
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        stdout.read_to_end(&mut text).map(|_| text)
+    });
+    let deadline = Instant::now() + TASKLIST_LIMIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return true;
+            }
+        }
+    };
+    let Ok(Ok(text)) = reader.join() else {
+        return true;
+    };
+    !status.success() || listed(&String::from_utf8_lossy(&text), pid) != Some(false)
+}
+
+/// How long [`alive`] waits for `tasklist` on Windows before it gives up and answers alive. It
+/// guards against a hang, not a slow answer: on a loaded machine starting any program can take
+/// over ten seconds, and giving up then would leave a dead owner's records running.
+#[cfg(windows)]
+const TASKLIST_LIMIT: Duration = Duration::from_secs(30);
+
+/// Whether the CSV rows of `tasklist /NH /FO CSV` list `pid`: `Some(true)` when a row has it as
+/// its PID (second field), `Some(false)` when the text holds at least one row, every non-empty
+/// line is a well-formed row (five quoted fields, a decimal PID) and none has the PID, `None` for
+/// anything else: empty text, an information or warning line in any language, a broken row.
+#[cfg(any(windows, test))]
+fn listed(output: &str, pid: i64) -> Option<bool> {
+    let wanted = pid.to_string();
+    let mut rows = 0;
+    let mut found = false;
+    for line in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let fields = csv_row(line)?;
+        let [_, row_pid, _, _, _] = fields.as_slice() else {
+            return None;
+        };
+        if row_pid.is_empty() || !row_pid.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        rows += 1;
+        found |= *row_pid == wanted;
+    }
+    (rows > 0).then_some(found)
+}
+
+/// The fields of one CSV line in which every field is quoted (`"a","b,c","d""e"`), or `None` when
+/// the line is not of that form.
+#[cfg(any(windows, test))]
+fn csv_row(line: &str) -> Option<Vec<String>> {
+    let mut fields = Vec::new();
+    let mut chars = line.chars().peekable();
+    loop {
+        if chars.next() != Some('"') {
+            return None;
+        }
+        let mut field = String::new();
+        loop {
+            match chars.next()? {
+                '"' if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    field.push('"');
+                }
+                '"' => break,
+                c => field.push(c),
+            }
+        }
+        fields.push(field);
+        match chars.next() {
+            None => return Some(fields),
+            Some(',') => continue,
+            Some(_) => return None,
+        }
+    }
 }
 
 /// Reserve one task job, detach it, and print its explicit wait command. Unix only.
@@ -177,6 +293,34 @@ pub fn worker(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     write_json(&dir.join("status.json"), &state)?;
     Ok(code)
 }
+/// Return the live verification job for the currently selected task, if one is observable.
+pub fn running_for_active_task(root: &Path) -> Option<String> {
+    let runtime = crate::state::directory(root);
+    let active: Value =
+        serde_json::from_slice(&fs::read(runtime.join("jobs/active.json")).ok()?).ok()?;
+    let id = active["job_id"].as_str()?;
+    let job = directory(root, id).ok()?;
+    let state = snapshot(root, id).ok()?;
+    if state["status"] != "running" || !alive(active["owner_pid"].as_i64()?) {
+        return None;
+    }
+    if state["owner_context"]
+        .as_str()
+        .is_some_and(|context| process::owner_context().as_deref() != Some(context))
+    {
+        return None;
+    }
+    let pointer = fs::read(runtime.join("active-task.json")).ok()?;
+    let task: Value = serde_json::from_slice(&pointer).ok()?;
+    let saved = fs::read(task["plan"].as_str()?).ok()?;
+    if fs::read(job.join("active-task.json")).ok()? != pointer
+        || fs::read(job.join("plan.json")).ok()? != saved
+    {
+        return None;
+    }
+    (snapshot(root, id).ok()?["status"] == "running").then(|| id.to_owned())
+}
+
 /// Publish profile results only when running inside a task job.
 pub fn update(root: &Path, profiles: &[Value]) -> Result<()> {
     if let Ok(id) = env::var("HARNESS_TASK_JOB_ID") {
@@ -186,7 +330,7 @@ pub fn update(root: &Path, profiles: &[Value]) -> Result<()> {
     }
     Ok(())
 }
-/// List task jobs of this checkout, newest first, so an ID never has to be found in `.harness/`.
+/// List task jobs of this checkout, newest first, so an ID never has to be found in the runtime directory.
 ///
 /// Read-only; exit 0. A job whose worker died reads `orphaned`, exactly as `job status` reports it.
 /// `active_job_id` names the job that `active.json` points at when that job is still running.
@@ -328,13 +472,15 @@ pub fn inspect(root: &Path, args: &[String]) -> Result<i32> {
                 state["owner_observable"] = json!(observable);
             } else if action == "cancel" {
                 #[cfg(unix)]
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGINT);
+                {
+                    unsafe {
+                        libc::kill(pid as i32, libc::SIGINT);
+                    }
+                    println!("CANCEL_REQUESTED job={id}; await job wait {id}");
+                    return Ok(0);
                 }
                 #[cfg(not(unix))]
                 return Err("job cancel requires Unix".into());
-                println!("CANCEL_REQUESTED job={id}; await job wait {id}");
-                return Ok(0);
             }
         }
         if action != "wait"
@@ -355,6 +501,187 @@ pub fn inspect(root: &Path, args: &[String]) -> Result<i32> {
 }
 /// Report recorded stage seconds, separately from wall time (parallel stage times cannot be added).
 pub fn timings(root: &Path, args: &[String]) -> Result<i32> {
+    if !args.iter().any(|a| a == "--steps") {
+        for name in ["--run", "--stage", "--top"] {
+            if args.iter().any(|a| a == name) {
+                return Err(format!("{name} requires --steps").into());
+            }
+        }
+        println!("{}", timing_payload(root, args)?);
+        return Ok(0);
+    }
+    let steps = timing_steps(root, args)?;
+    if !args.iter().any(|a| a == "--json") {
+        print_steps(&steps);
+        return Ok(0);
+    }
+    let mut payload = timing_payload(root, args)?;
+    payload["steps"] = steps;
+    println!("{payload}");
+    Ok(0)
+}
+/// Parse the `YYYY-MM-DDTHH:MM:SS.mmmZ<TAB>` prefix of a stage log line into epoch milliseconds
+/// and the text after the prefix. Returns None for a line without that prefix.
+fn parse_stamp(line: &str) -> Option<(i64, &str)> {
+    let b = line.as_bytes();
+    if b.len() < 25 {
+        return None;
+    }
+    let shape = b"0000-00-00T00:00:00.000Z\t";
+    for (i, want) in shape.iter().enumerate() {
+        let ok = *want == b[i] || (*want == b'0' && b[i].is_ascii_digit());
+        if !ok {
+            return None;
+        }
+    }
+    let n = |a: usize, z: usize| line[a..z].parse::<i64>().unwrap_or(0);
+    let (month, day) = (n(5, 7), n(8, 10));
+    let y = n(0, 4) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + n(11, 13) * 3600 + n(14, 16) * 60 + n(17, 19);
+    Some((secs * 1000 + n(20, 23), &line[25..]))
+}
+/// Round milliseconds to seconds with one decimal.
+fn tenths(ms: i64) -> f64 {
+    (ms as f64 / 100.0).round() / 10.0
+}
+/// Largest gaps between timestamped lines of one stage, with the stage's first and last stamps.
+fn stage_steps(stage: &StageResult, top: usize) -> Value {
+    let mut gaps: Vec<(i64, &str, String)> = vec![];
+    let mut first: Option<(i64, String)> = None;
+    let mut last: Option<(i64, String)> = None;
+    for (stream, path) in [("stdout", &stage.stdout), ("stderr", &stage.stderr)] {
+        if path.is_empty() {
+            continue;
+        }
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let mut previous: Option<(i64, &str)> = None;
+        for line in text.lines() {
+            let Some((ms, rest)) = parse_stamp(line) else {
+                continue;
+            };
+            if let Some((before, opened)) = previous {
+                gaps.push((ms - before, stream, opened.chars().take(100).collect()));
+            }
+            if first.as_ref().is_none_or(|f| ms < f.0) {
+                first = Some((ms, line[..24].to_string()));
+            }
+            if last.as_ref().is_none_or(|l| ms >= l.0) {
+                last = Some((ms, line[..24].to_string()));
+            }
+            previous = Some((ms, rest));
+        }
+    }
+    let (Some(first), Some(last)) = (first, last) else {
+        return json!({
+            "stage":stage.id,
+            "timestamps":false,
+            "first":null,
+            "last":null,
+            "span_seconds":null,
+            "gaps":[]
+        });
+    };
+    gaps.sort_by_key(|gap| std::cmp::Reverse(gap.0));
+    let rows = gaps
+        .iter()
+        .take(top)
+        .map(|(ms, stream, after)| {
+            json!({
+                "gap_seconds":tenths(*ms),
+                "stage":stage.id,
+                "stream":stream,
+                "after":after
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "stage":stage.id,
+        "timestamps":true,
+        "first":first.1,
+        "last":last.1,
+        "span_seconds":tenths(last.0 - first.0),
+        "gaps":rows
+    })
+}
+/// Per-step view of one run: stage log gaps, from the explicit run or the latest finished one.
+fn timing_steps(root: &Path, args: &[String]) -> Result<Value> {
+    let top = cli::value(args, "--top")
+        .unwrap_or_else(|| "10".into())
+        .parse::<usize>()?
+        .clamp(1, 200);
+    let runs = crate::state::directory(root).join("runs");
+    let record = match cli::value(args, "--run") {
+        Some(id) => {
+            if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err("invalid run id".into());
+            }
+            let bytes = fs::read(runs.join(&id).join("verify.json"))?;
+            serde_json::from_slice::<Record>(&bytes)?
+        }
+        None => {
+            let mut paths = fs::read_dir(&runs)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .collect::<Vec<_>>();
+            paths.sort();
+            paths.reverse();
+            let mut found = None;
+            for path in paths {
+                let Ok(bytes) = fs::read(path.join("verify.json")) else {
+                    continue;
+                };
+                if let Ok(record) = serde_json::from_slice::<Record>(&bytes) {
+                    found = Some(record);
+                    break;
+                }
+            }
+            found.ok_or("no finished run recorded")?
+        }
+    };
+    let wanted = cli::value(args, "--stage");
+    let stages = record
+        .stages
+        .iter()
+        .filter(|s| wanted.as_ref().is_none_or(|id| id == &s.id))
+        .map(|s| stage_steps(s, top))
+        .collect::<Vec<_>>();
+    if wanted.is_some() && stages.is_empty() {
+        return Err("unknown stage for run".into());
+    }
+    Ok(json!({"run_id":record.run_id,"top":top,"stages":stages}))
+}
+/// Print the `steps` data as plain text, one block per stage.
+fn print_steps(steps: &Value) {
+    println!("run {}", steps["run_id"].as_str().unwrap_or(""));
+    for stage in steps["stages"].as_array().into_iter().flatten() {
+        let id = stage["stage"].as_str().unwrap_or("");
+        if stage["timestamps"] != true {
+            println!("stage {id}: no timestamps (run predates per-step logs)");
+            continue;
+        }
+        let span = stage["span_seconds"].as_f64().unwrap_or(0.0);
+        println!("stage {id}: span {span:.1} s");
+        println!(
+            "  window {} .. {}",
+            stage["first"].as_str().unwrap_or(""),
+            stage["last"].as_str().unwrap_or("")
+        );
+        for gap in stage["gaps"].as_array().into_iter().flatten() {
+            println!(
+                "  {:.1} s  {}  after: {}",
+                gap["gap_seconds"].as_f64().unwrap_or(0.0),
+                gap["stream"].as_str().unwrap_or(""),
+                gap["after"].as_str().unwrap_or("")
+            );
+        }
+    }
+}
+/// The recorded run and stage seconds, newest run first.
+fn timing_payload(root: &Path, args: &[String]) -> Result<Value> {
     let limit = cli::value(args, "--limit")
         .unwrap_or_else(|| "20".into())
         .parse::<usize>()?
@@ -377,11 +704,10 @@ pub fn timings(root: &Path, args: &[String]) -> Result<i32> {
             break;
         }
     }
-    println!(
-        "{}",
-        json!({"runs":rows,"note":"Stage sums are not elapsed wall time. Cold/warm state, CPU/memory and provider cost are not recorded here."})
-    );
-    Ok(0)
+    Ok(json!({
+        "runs": rows,
+        "note": "Stage sums are not elapsed wall time. Cold/warm state, CPU/memory and provider cost are not recorded here."
+    }))
 }
 
 /// Test-only hook between a job snapshot read and the liveness probe, so a test can make the
@@ -401,7 +727,7 @@ mod seam {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -435,5 +761,67 @@ mod tests {
         });
         let args = ["wait", id, "--timeout", "5"].map(String::from);
         assert_eq!(inspect(root, &args).unwrap(), 0);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// The running process is alive; a child that has exited is not; a bad PID is not.
+    #[test]
+    fn alive_tells_a_running_process_from_an_exited_one() {
+        assert!(alive(i64::from(std::process::id())));
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = i64::from(child.id());
+        child.wait().unwrap();
+        assert!(!alive(pid));
+        assert!(!alive(0));
+        assert!(!alive(2_147_483_646));
+    }
+}
+
+#[cfg(test)]
+mod tasklist_tests {
+    use super::*;
+
+    /// Only a well-formed list says that a process is gone: rows without the PID. A row that has
+    /// it, empty output, and any line that is not a row (an information line in any language, a
+    /// broken row) leave the process alive.
+    #[test]
+    fn tasklist_output_is_read_strictly() {
+        let rows = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\
+                    \"harness.exe\",\"4242\",\"Console\",\"1\",\"10,000 K\"\r\n";
+        assert_eq!(listed(rows, 4242), Some(true));
+        assert_eq!(listed(rows, 4243), Some(false));
+        // A PID that is a prefix or an extension of a listed one is another process.
+        assert_eq!(listed(rows, 424), Some(false));
+        assert_eq!(listed(rows, 42420), Some(false));
+        // A comma inside a quoted image name does not shift the PID field.
+        let comma = "\"a,4242.exe\",\"77\",\"Console\",\"1\",\"1,024 K\"\r\n";
+        assert_eq!(listed(comma, 77), Some(true));
+        assert_eq!(listed(comma, 4242), Some(false));
+        assert_eq!(listed("", 4242), None);
+        assert_eq!(listed("\r\n\r\n", 4242), None);
+        let english = "INFO: No tasks are running which match the specified criteria.\r\n";
+        assert_eq!(listed(english, 4242), None);
+        let german = "INFORMATION: Es werden keine Aufgaben mit den angegebenen Kriterien ausgef\u{fc}hrt.\r\n";
+        assert_eq!(listed(german, 4242), None);
+        // A note among rows makes the whole answer unreadable.
+        assert_eq!(listed(&format!("{rows}{english}"), 4243), None);
+        // Broken rows: unterminated quote, wrong field count, a PID that is not a number.
+        assert_eq!(listed("\"harness.exe\",\"4242\r\n", 1), None);
+        assert_eq!(listed("\"harness.exe\",\"4242\"\r\n", 1), None);
+        assert_eq!(
+            listed("\"x.exe\",\"n/a\",\"Console\",\"1\",\"8 K\"\r\n", 1),
+            None
+        );
+        assert_eq!(
+            listed("\"x.exe\",\"7\",\"Console\",\"1\",\"8 K\" trailing\r\n", 1),
+            None
+        );
     }
 }

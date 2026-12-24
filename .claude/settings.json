@@ -2,6 +2,47 @@
   "enabledPlugins": {
     "clangd-lsp@claude-plugins-official": true
   },
+  "permissions": {
+    "deny": [
+      "Read(/.env)",
+      "Read(/.env.*)",
+      "Read(/**/*.pem)",
+      "Read(/**/*.key)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/gh/**)",
+      "Edit(/CHANGELOG.md)",
+      "Edit(/.pubnub.yml)",
+      "Bash(tools/public-surface.sh --update*)",
+      "Bash(bash tools/public-surface.sh --update*)"
+    ],
+    "ask": [
+      "Edit(/tools/harness.sh)",
+      "Edit(/tools/harness/harness.json)",
+      "Edit(/tools/harness/policy/**)",
+      "Edit(/tools/check-harness-ratchet.py)",
+      "Edit(/.pre-commit-config.yaml)",
+      "Edit(/.github/workflows/**)",
+      "Bash(ssh *)",
+      "Bash(scp *)",
+      "Bash(nrfutil device *)",
+      "Bash(west flash *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh repo *)",
+      "Bash(gh api *)",
+      "Bash(git commit)",
+      "Bash(git commit *)",
+      "Bash(git * commit)",
+      "Bash(git * commit *)",
+      "Bash(bash tools/harness.sh task-archive *)",
+      "Bash(bash tools/harness.sh task-attempt *--extend*)",
+      "Bash(bash tools/harness.sh task-open *--replace*)",
+      "Bash(bash tools/harness.sh prune *--apply*)"
+    ],
+    "allow": [
+      "Bash(bash tools/harness.sh *)"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {
@@ -21,7 +62,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/protect-files.sh\""
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/protect-files.sh\"",
+            "onFailure": "block"
           }
         ]
       },
@@ -31,19 +73,30 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR}/tools/harness.sh\" hook pre-tool",
-            "timeout": 15
+            "timeout": 15,
+            "onFailure": "block"
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write",
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PROJECT_DIR}/tools/harness.sh\" hook post-edit",
             "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/tools/harness.sh\" hook plan-approved",
+            "timeout": 10
           }
         ]
       }

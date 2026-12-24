@@ -21,7 +21,7 @@ pub fn reviewer_text_path(agent_id: &str) -> Option<String> {
 ///
 /// Hook receipts for reviewers and their final texts go here because the hook runs in the session's
 /// project root, which is not necessarily the worktree whose task is being reviewed. Outside Git the
-/// store falls back to `<root>/.harness/shared`.
+/// store falls back to `harness-shared` beside the runtime directory.
 pub fn shared_dir(root: &Path) -> PathBuf {
     let common = std::process::Command::new("git")
         .arg("-C")
@@ -34,7 +34,7 @@ pub fn shared_dir(root: &Path) -> PathBuf {
         .map(|text| PathBuf::from(text.trim()));
     match common {
         Some(git_dir) => git_dir.join("harness-shared"),
-        None => root.join(".harness/shared"),
+        None => root.join(".git").join("harness-shared"),
     }
 }
 /// Append one non-sensitive receipt under the checkout lock. Never record prompts, argv or env values.
@@ -138,57 +138,6 @@ pub fn prune_shared(
     }
     Ok(removed)
 }
-#[cfg(test)]
-mod prune_tests {
-    use super::*;
-    use std::time::Duration;
-
-    fn backdate(path: &Path) {
-        let file = OpenOptions::new().write(true).open(path).unwrap();
-        file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
-            .unwrap();
-    }
-
-    #[test]
-    fn prune_drops_only_old_unkept_rows_and_texts() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let store = shared_dir(root);
-        fs::create_dir_all(store.join("reviews")).unwrap();
-        let kept_row =
-            json!({"time_unix_ms": 1, "operation": "hook-stop:r", "agent_id": "old-kept"});
-        let gone_row =
-            json!({"time_unix_ms": 1, "operation": "hook-stop:r", "agent_id": "old-gone"});
-        fs::write(
-            store.join("receipts.jsonl"),
-            format!("{kept_row}\n{gone_row}\n"),
-        )
-        .unwrap();
-        shared_receipt(root, "hook-role:r", "reported", json!({})).unwrap();
-        for agent in ["old-kept", "old-gone"] {
-            let file = store.join(format!("reviews/{agent}.final.txt"));
-            fs::write(&file, "text").unwrap();
-            backdate(&file);
-        }
-        fs::write(store.join("reviews/new.final.txt"), "text").unwrap();
-        fs::write(store.join("reviews/stray.tmp"), "not a text").unwrap();
-        backdate(&store.join("reviews/stray.tmp"));
-
-        let keep: BTreeSet<String> = ["old-kept".to_owned()].into();
-        let removed = prune_shared(root, &keep, Duration::from_secs(24 * 60 * 60)).unwrap();
-
-        assert_eq!(removed, 2, "one old row and one old text");
-        let rows = fs::read_to_string(store.join("receipts.jsonl")).unwrap();
-        assert!(rows.contains("old-kept"));
-        assert!(!rows.contains("old-gone"));
-        assert!(rows.contains("hook-role:r"));
-        assert!(store.join("reviews/old-kept.final.txt").is_file());
-        assert!(!store.join("reviews/old-gone.final.txt").exists());
-        assert!(store.join("reviews/new.final.txt").is_file());
-        assert!(store.join("reviews/stray.tmp").is_file());
-    }
-}
-
 /// Parse the shared receipt store, skipping malformed lines; empty when nothing was recorded yet.
 pub fn shared_receipts(root: &Path) -> Vec<Value> {
     fs::read_to_string(shared_dir(root).join("receipts.jsonl"))
@@ -212,7 +161,12 @@ fn receipt_row(operation: &str, status: &str, extra: Value) -> Result<Value> {
 /// Append one JSON line to `path` while holding its exclusive lock.
 fn append_row(path: &Path, row: Value) -> Result<()> {
     use std::io::Write;
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    // Windows grants the lock only to a handle with read or write access, and append is neither.
+    #[cfg(windows)]
+    options.read(true);
+    let mut file = options.open(path)?;
     file.lock_exclusive()?;
     writeln!(file, "{row}")?;
     FileExt::unlock(&file)?;
@@ -280,7 +234,7 @@ fn compact_progress(root: &Path, snapshot: &Value) -> String {
         "{status} profile={profile} run={id} stages={}/{}; evidence={}",
         snapshot["finished_stages"],
         snapshot["total_stages"],
-        evidence.display()
+        crate::paths::shown(&evidence).display()
     );
     if let Some(error) = snapshot["error"].as_str() {
         out.push_str(&format!("\nerror: {error}"));
@@ -340,6 +294,7 @@ fn compare(root: &Path, input: &str) -> Result<Value> {
                 env: BTreeMap::new(),
                 coverage: vec![],
                 report: None,
+                collect: vec![],
             };
             let result = process::run(&format!("case-{index}-{kind}"), &stage, root, &dir, 1);
             let mut bytes = fs::read(&result.stdout).unwrap_or_default();
@@ -466,10 +421,10 @@ pub fn dispatch(root: &Path, c: &Config, command: &str, args: &[String]) -> Resu
                 }
                 // A crashed runner leaves a running snapshot; stop waiting for a dead owner.
                 let owner = snapshot["owner_pid"].as_i64().unwrap_or(0) as i32;
-                // SAFETY: signal 0 only probes process existence; it delivers no signal.
-                let alive = owner > 0
-                    && (unsafe { libc::kill(owner, 0) } == 0
-                        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM));
+                // The probe answers alive whenever it cannot tell (on Windows: `tasklist` missing,
+                // failing, slow or unreadable), so the wait then runs to its timeout and never
+                // calls a live run orphaned.
+                let alive = crate::jobs::alive(i64::from(owner));
                 let observable = snapshot["owner_context"]
                     .as_str()
                     .is_none_or(|context| process::owner_context().as_deref() == Some(context));
@@ -517,4 +472,66 @@ pub fn dispatch(root: &Path, c: &Config, command: &str, args: &[String]) -> Resu
             0
         },
     )
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn backdate(path: &Path) {
+        let file = OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+    }
+
+    /// Each append takes the file's exclusive lock. Windows refuses that lock on a handle opened
+    /// for appending only, so every command that logs its activity failed there.
+    #[test]
+    fn append_row_locks_and_appends_one_line_per_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.jsonl");
+        append_row(&path, json!({"n": 1})).unwrap();
+        append_row(&path, json!({"n": 2})).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"n\":1}\n{\"n\":2}\n");
+    }
+
+    #[test]
+    fn prune_drops_only_old_unkept_rows_and_texts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let store = shared_dir(root);
+        fs::create_dir_all(store.join("reviews")).unwrap();
+        let kept_row =
+            json!({"time_unix_ms": 1, "operation": "hook-stop:r", "agent_id": "old-kept"});
+        let gone_row =
+            json!({"time_unix_ms": 1, "operation": "hook-stop:r", "agent_id": "old-gone"});
+        fs::write(
+            store.join("receipts.jsonl"),
+            format!("{kept_row}\n{gone_row}\n"),
+        )
+        .unwrap();
+        shared_receipt(root, "hook-role:r", "reported", json!({})).unwrap();
+        for agent in ["old-kept", "old-gone"] {
+            let file = store.join(format!("reviews/{agent}.final.txt"));
+            fs::write(&file, "text").unwrap();
+            backdate(&file);
+        }
+        fs::write(store.join("reviews/new.final.txt"), "text").unwrap();
+        fs::write(store.join("reviews/stray.tmp"), "not a text").unwrap();
+        backdate(&store.join("reviews/stray.tmp"));
+
+        let keep: BTreeSet<String> = ["old-kept".to_owned()].into();
+        let removed = prune_shared(root, &keep, Duration::from_secs(24 * 60 * 60)).unwrap();
+
+        assert_eq!(removed, 2, "one old row and one old text");
+        let rows = fs::read_to_string(store.join("receipts.jsonl")).unwrap();
+        assert!(rows.contains("old-kept"));
+        assert!(!rows.contains("old-gone"));
+        assert!(rows.contains("hook-role:r"));
+        assert!(store.join("reviews/old-kept.final.txt").is_file());
+        assert!(!store.join("reviews/old-gone.final.txt").exists());
+        assert!(store.join("reviews/new.final.txt").is_file());
+        assert!(store.join("reviews/stray.tmp").is_file());
+    }
 }

@@ -64,6 +64,8 @@ Verified from source unless marked inference.
   (`cmake/profiles.cmake`).
 - Embedded profile with `ARENA_POOL_OWNER=user` and crypto on needs a caller-provided allocator
   (`cmake/profiles.cmake`).
+- `PUBNUB_CFG_CRYPTO_MAX_FALLBACK_CRYPTORS` must be at least 2: the built-in modules carry the
+  legacy or AES-CBC cryptor plus AES-GCM (`src/core/pn_crypto_module.h`).
 - The `cjson` serialization provider requires the `stdlib` allocator (`cmake/providers.cmake`).
 - Feature tick and cleanup run through `src/core/pn_feature_registry.c`; a new feature registers
   there. Lock order, cancel versus complete and free paths in `pipeline.c` and `future.c`: not

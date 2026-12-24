@@ -14,8 +14,10 @@
 //! # Usage
 //! ```sh
 //! bash tools/harness.sh check coverage --build build/harness-coverage \
-//!   --report .harness/runs/RUN/coverage.json --requirement ID=CTEST_REGEX
+//!   --report RUNTIME/runs/RUN/coverage.json --requirement ID=CTEST_REGEX
 //! bash tools/harness.sh check coverage --report coverage.json --lcov ID=report.lcov
+//! bash tools/harness.sh check coverage --build build/harness-coverage \
+//!   --report RUNTIME/runs/RUN/coverage.json --from-task
 //! ```
 //!
 //! Measurement follows the build's compiler, read from `--compiler` or the build directory's
@@ -31,6 +33,7 @@
 
 use crate::{checks::Options, Result};
 use harness_adapters::coverage::{self as shared, files_with_ext, parse_gcov_json, Lcov};
+use harness_core::coverage_lines::REPORT_KIND;
 use regex::Regex;
 use serde_json::Value;
 use std::{
@@ -542,6 +545,80 @@ fn measure(
     ))
 }
 
+/// `ID=^(name1|name2)$` items for the active task's tested requirements, from its saved plan.
+///
+/// The active-task pointer is read as `contract_scopes` of the shared adapter reads it; its `plan`
+/// key names the saved task-plan JSON, whose `requirements[]` carry each requirement's derived
+/// `verification` and `tests`. A requirement that is not `tested` or has no tests emits nothing.
+///
+/// # Returns
+/// `None` without an active task of this checkout or without a `plan` key.
+///
+/// # Errors
+/// The plan file cannot be read or is not JSON.
+fn task_requirements(root: &Path) -> Result<Option<Vec<String>>> {
+    let pointer = harness_core::state::directory(root).join("active-task.json");
+    let Some(active) = fs::read(pointer)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return Ok(None);
+    };
+    let same_checkout = active["checkout"].as_str().is_some_and(|c| {
+        Path::new(c) == root
+            || matches!((harness_core::paths::canonicalize(c), harness_core::paths::canonicalize(root)), (Ok(a), Ok(b)) if a == b)
+    });
+    let Some(plan) = active["plan"]
+        .as_str()
+        .filter(|p| same_checkout && !p.is_empty())
+    else {
+        return Ok(None);
+    };
+    let path = root.join(plan);
+    let plan: Value = fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        .map_err(|e| {
+            format!(
+                "coverage --from-task: cannot read plan {}: {e}",
+                path.display()
+            )
+        })?;
+    let mut items = vec![];
+    for r in plan["requirements"].as_array().into_iter().flatten() {
+        let tests: Vec<String> = r["tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(regex::escape)
+            .collect();
+        match r["id"].as_str() {
+            Some(id) if r["verification"] == "tested" && !tests.is_empty() => {
+                items.push(format!("{id}=^({})$", tests.join("|")));
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(items))
+}
+
+/// Write a report that claims nothing, with the keys of a normal report, and return 0.
+fn empty_report(o: &Options, message: &str) -> Result<i32> {
+    let report = o.report.as_deref().ok_or("coverage requires --report")?;
+    let base = if o.base_given {
+        o.base.clone()
+    } else {
+        env::var("HARNESS_BASE").unwrap_or_else(|_| o.base.clone())
+    };
+    println!("coverage: {message}");
+    crate::write_json(
+        Path::new(report),
+        &serde_json::json!({"kind":REPORT_KIND,"advisory":true,"base":base,"requirements":[]}),
+    )?;
+    Ok(0)
+}
+
 /// Run the advisory coverage check and write its report. Returns 0 once options are valid.
 ///
 /// Hands the parsed options to the shared check and supplies the C measurement for
@@ -549,11 +626,25 @@ fn measure(
 ///
 /// # Parameters
 /// - `root`: Repository root.
-/// - `o`: Parsed options: `--requirement ID=REGEX`, `--lcov ID=FILE`, `--build`, `--report`, `--base`.
+/// - `o`: Parsed options: `--requirement ID=REGEX`, `--lcov ID=FILE`, `--from-task`, `--build`,
+///   `--report`, `--base`. `--from-task` adds one `--requirement` per tested requirement of the
+///   active task's plan; with no task, or no tested requirement, it writes a report that claims
+///   nothing.
 /// - `source_roots`: Repository-relative production roots limiting the changed-line set.
 pub fn run(root: &Path, o: &Options, source_roots: &[String]) -> Result<i32> {
+    let mut requirement = o.requirement.clone();
+    if o.from_task {
+        let claimed = match task_requirements(root)? {
+            None => return empty_report(o, "no task: nothing claimed"),
+            Some(items) => items,
+        };
+        if claimed.is_empty() {
+            return empty_report(o, "no tested requirement: nothing claimed");
+        }
+        requirement.extend(claimed);
+    }
     let request = shared::Request {
-        requirement: o.requirement.clone(),
+        requirement,
         lcov: o.lcov.clone(),
         coverage_json: o.coverage_json.clone(),
         go_profile: o.go_profile.clone(),

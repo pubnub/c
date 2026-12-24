@@ -289,16 +289,37 @@ static void variant_array_publish_should_fold_failure(void** state)
     fixture_teardown(&fix);
 }
 
+/* The default provider is a process-wide singleton: the case clears its
+ * value_as_string hook, and the teardown restores it even when an assertion
+ * fails, so the NULL hook cannot leak into later cases. */
+typedef const char* (*string_hook_fn)(const pubnub_json_value_t* value,
+                                      size_t*                    out_len);
+
+static string_hook_fn s_saved_string_hook;
+static int            s_string_hook_saved;
+
+static int string_hook_teardown(void** state)
+{
+    (void)state;
+    if (0 != s_string_hook_saved) {
+        pn_serialization_default()->value_as_string = s_saved_string_hook;
+        s_string_hook_saved                         = 0;
+    }
+    return 0;
+}
+
 static void array_publish_without_string_hook_should_flag_error(void** state)
 {
     (void)state;
     /* Provider lacking the optional value_as_string hook: the failure must
      * still be flagged, with an empty message and no NULL call. */
-    pubnub_serialization_provider_t serial = *pn_serialization_default();
-    serial.value_as_string                 = NULL;
+    pubnub_serialization_provider_t* serial = pn_serialization_default();
+    s_saved_string_hook                     = serial->value_as_string;
+    s_string_hook_saved                     = 1;
+    serial->value_as_string                 = NULL;
 
     fixture_t fix;
-    fixture_init_with_serial(&fix, &serial);
+    fixture_init_with_serial(&fix, serial);
     fixture_set_body(&fix, "[0,\"Invalid\",\"123\"]", 400);
 
     pubnub_service_error_t err;
@@ -643,7 +664,8 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(variant_array_publish_should_fold_failure),
-        cmocka_unit_test(array_publish_without_string_hook_should_flag_error),
+        cmocka_unit_test_teardown(array_publish_without_string_hook_should_flag_error,
+                                  string_hook_teardown),
         cmocka_unit_test(variant_array_publish_success_should_not_classify_as_error),
         cmocka_unit_test(variant_push_string_should_fold_message),
         cmocka_unit_test(variant_history_flat_should_fold_message_and_status),

@@ -1,24 +1,15 @@
 //! Task documents beside task.json: plan.md sections, red-baseline.md, digests and CMake names.
 //!
-//! plan.md carries three machine-read sections and is the only source of proof decisions.
-//! `## Edit paths` lists the checkout-relative files or `DIR/` prefixes the task may change.
-//! `## Red targets` is a table `Requirement | CTest test | Expected failure`, one row per
-//! requirement-test pair; the test cell is exactly one registered CTest name. `## Reviewed-only
-//! exceptions` is a table `Requirement | Reason`, one row per waived requirement. A requirement
-//! named in Red targets is `tested`; one named in the exceptions is `reviewed_only`. Result data
-//! never goes in plan.md: observed red results live in `red-baseline.md` (`requirement ID | test
-//! name | observed result | run ID or iteration report path | failing case`), which is evidence,
-//! not an approval artifact, so recording it never stales the plan approval. `task-assess` reads
-//! the named run's JUnit report and refuses a row whose run does not show the test failed.
+//! The shared authoring templates are canonical: spec S2 supplies requirement outcomes, and
+//! plan P2/P4/P5/P6 supply scope and proof. Observed results remain in red-baseline.md and runs.
 //!
-//! spec.md owns each requirement's ID (`### ID` under `## Requirements`) and outcome (the body).
-//!
-//! plan.md is located at `approvals.plan.path` when recorded, else `<task dir>/plan.md`, where the
-//! task dir is the directory of task.json (`.harness/tasks/ID` for a task kept there). Evaluating
+//! plan.md is located at the plan approval record's `path` when recorded, else `<task dir>/plan.md`, where the
+//! task dir is the directory of task.json (`<drafts root>/ID` for a task kept there; the drafts
+//! root is `<runtime dir>/tasks`, see `drafts_root`, and approval paths are relative to it). Evaluating
 //! a task contract requires it; operations that read no contract never look for it. spec.md is
-//! located the same way from `approvals.spec.path`.
+//! located the same way from the spec approval record.
 
-use super::contract::{file_digest, Contract};
+use super::contract::{current_blob, file_digest, Contract};
 use crate::evidence::lower_hex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -28,32 +19,74 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Directory of `input` when it is `.harness/tasks/ID/task.json`; None for any other location.
-pub(super) fn task_directory(root: &Path, input: &str) -> Option<PathBuf> {
-    let tasks = root.join(".harness/tasks");
-    let tasks = fs::canonicalize(&tasks).unwrap_or(tasks);
-    let input = fs::canonicalize(input).ok()?;
-    let parent = input.parent()?;
-    (parent.parent() == Some(tasks.as_path())).then(|| parent.to_path_buf())
+/// Where task drafts live: `<runtime dir>/tasks`, which is `<git-dir>/harness/tasks` (one folder
+/// per worktree).
+pub(crate) fn drafts_root(root: &Path) -> PathBuf {
+    crate::state::directory(root).join("tasks")
 }
 
-/// Directory that holds the task's documents: the `.harness/tasks/ID` directory, else the
+/// Absolute path of a draft stored relative to the drafts root, as approvals record it.
+pub(super) fn draft_path(root: &Path, stored: &str) -> PathBuf {
+    drafts_root(root).join(stored)
+}
+
+/// Form of `path` relative to the drafts root with `/` separators; the checkout-relative form
+/// when `path` lies elsewhere.
+pub(super) fn drafts_relative(root: &Path, path: &Path) -> String {
+    let drafts = drafts_root(root);
+    let drafts = crate::paths::canonicalize(&drafts).unwrap_or(drafts);
+    let path = crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    match crate::paths::below(&path, &drafts) {
+        Some(inside) => inside.to_string_lossy().replace('\\', "/"),
+        None => relative(root, &path),
+    }
+}
+
+/// Directory of `input` when it is `<drafts root>/ID/task.json`; None for any other location.
+pub(super) fn task_directory(root: &Path, input: &str) -> Option<PathBuf> {
+    let tasks = drafts_root(root);
+    let tasks = crate::paths::canonicalize(&tasks).unwrap_or(tasks);
+    let input = crate::paths::canonicalize(input).ok()?;
+    let parent = input.parent()?;
+    crate::paths::directly_in(parent, &tasks).then(|| parent.to_path_buf())
+}
+
+/// [`task_directory`] of `input`, or the refusal that `task-approve` and `task-red` share for a
+/// task.json that is not a draft's. `root` is the canonical checkout root.
+pub(super) fn draft_directory(root: &Path, input: &str) -> crate::Result<PathBuf> {
+    task_directory(root, input).ok_or_else(|| {
+        format!(
+            "task-approve needs task.json at {}/ID/task.json",
+            drafts_root(root).display()
+        )
+        .into()
+    })
+}
+
+/// Directory that holds the task's documents: the drafts-root `ID` directory, else the
 /// directory of `input` itself, so a task.json kept elsewhere finds plan.md and spec.md beside it.
-fn document_directory(root: &Path, input: &str) -> Option<PathBuf> {
+pub(super) fn document_directory(root: &Path, input: &str) -> Option<PathBuf> {
     task_directory(root, input).or_else(|| {
-        fs::canonicalize(input)
+        crate::paths::canonicalize(input)
             .ok()?
             .parent()
             .map(Path::to_path_buf)
     })
 }
 
+/// Task id of the task at `input`: the draft folder name under the drafts root, else the name of
+/// the folder that holds `input`, as record files are named.
+pub(super) fn task_id(root: &Path, input: &str) -> Option<String> {
+    let folder = document_directory(root, input)?;
+    folder.file_name()?.to_str().map(str::to_owned)
+}
+
 /// Checkout-relative form of `path` with `/` separators; the input unchanged when outside.
 pub(super) fn relative(root: &Path, path: &Path) -> String {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    path.strip_prefix(&root)
-        .unwrap_or(&path)
+    let root = crate::paths::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let path = crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    crate::paths::below(&path, &root)
+        .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
 }
@@ -61,7 +94,7 @@ pub(super) fn relative(root: &Path, path: &Path) -> String {
 /// Existing plan.md of the task: the approved path when recorded, else `<task dir>/plan.md`.
 pub(super) fn plan_file(root: &Path, task: &Contract, input: &str) -> Option<PathBuf> {
     if let Some(approval) = task.approvals.as_ref().and_then(|a| a.plan.as_ref()) {
-        let path = root.join(&approval.path);
+        let path = draft_path(root, &approval.path);
         if path.is_file() {
             return Some(path);
         }
@@ -73,7 +106,7 @@ pub(super) fn plan_file(root: &Path, task: &Contract, input: &str) -> Option<Pat
 /// Existing spec.md of the task: the approved path when recorded, else `<task dir>/spec.md`.
 pub(super) fn spec_file(root: &Path, task: &Contract, input: &str) -> Option<PathBuf> {
     if let Some(approval) = task.approvals.as_ref().and_then(|a| a.spec.as_ref()) {
-        let path = root.join(&approval.path);
+        let path = draft_path(root, &approval.path);
         if path.is_file() {
             return Some(path);
         }
@@ -82,19 +115,127 @@ pub(super) fn spec_file(root: &Path, task: &Contract, input: &str) -> Option<Pat
     path.is_file().then_some(path)
 }
 
-/// Lines of `## TITLE` up to the next level-1 or level-2 heading; None without the heading.
-pub(super) fn section<'a>(text: &'a str, title: &str) -> Option<Vec<&'a str>> {
-    let mut lines = text.lines();
-    lines.find(|l| {
-        l.trim()
-            .strip_prefix("##")
-            .is_some_and(|t| !t.starts_with('#') && t.trim().eq_ignore_ascii_case(title))
-    })?;
-    Some(
-        lines
-            .take_while(|l| !(l.starts_with("# ") || l.starts_with("## ")))
-            .collect(),
-    )
+/// Existing intent.md of the task: the approved path when recorded, else `<task dir>/intent.md`.
+pub(super) fn intent_file(root: &Path, task: &Contract, input: &str) -> Option<PathBuf> {
+    if let Some(approval) = task.approvals.as_ref().and_then(|a| a.intent.as_ref()) {
+        let path = draft_path(root, &approval.path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let path = document_directory(root, input)?.join("intent.md");
+    path.is_file().then_some(path)
+}
+
+/// Ids in the first column of the A6 requirements table of the task's intent.md.
+pub(super) fn intent_requirements(root: &Path, task: &Contract, input: &str) -> Vec<String> {
+    let Some(text) = intent_file(root, task, input).and_then(|p| fs::read_to_string(p).ok()) else {
+        return vec![];
+    };
+    table_rows(section(&text, "A6. Requirements").unwrap_or_default())
+        .into_iter()
+        .filter_map(|row| row.first().map(|id| id.trim_matches('`').to_owned()))
+        .collect()
+}
+
+/// P5 test name of each T id of the task's plan.md, as written (no amendment applied).
+pub(super) fn plan_test_ids(root: &Path, task: &Contract, input: &str) -> BTreeMap<String, String> {
+    plan_file(root, task, input)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|text| proof(&text, &[]).test_ids)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(tid, (_, test))| (tid, test))
+        .collect()
+}
+
+/// Requirement id of each T id of the task's plan.md.
+pub(super) fn plan_test_requirements(
+    root: &Path,
+    task: &Contract,
+    input: &str,
+) -> BTreeMap<String, String> {
+    plan_file(root, task, input)
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|text| proof(&text, &[]).test_ids)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(tid, (id, _))| (tid, id))
+        .collect()
+}
+
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|c| *c == '#').count();
+    let rest = line[level..].strip_prefix(' ')?;
+    (level > 0).then_some((level, rest.trim()))
+}
+
+/// Section outside fenced examples or HTML comments.
+fn section<'a>(text: &'a str, title: &str) -> Option<Vec<&'a str>> {
+    let mut fence = None;
+    let mut comment = false;
+    let mut found = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if comment || (fence.is_none() && trimmed.starts_with("<!--")) {
+            comment = !trimmed.contains("-->");
+            continue;
+        }
+        let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
+        if is_fence(trimmed) && (fence.is_none() || fence == marker) {
+            fence = if fence.is_some() { None } else { marker };
+            if let Some(lines) = found.as_mut() {
+                Vec::push(lines, line);
+            }
+            continue;
+        }
+        if fence.is_none() {
+            if let Some((level, name)) = heading(trimmed).filter(|(level, _)| *level <= 2) {
+                if found.is_some() {
+                    break;
+                }
+                if level == 2 && name == title {
+                    found = Some(Vec::new());
+                }
+                continue;
+            }
+        }
+        if let Some(lines) = found.as_mut() {
+            lines.push(line);
+        }
+    }
+    found
+}
+
+/// A single fenced block immediately after the P2 Edit paths label.
+pub(super) fn plan_paths(text: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let section = section(text, "P2. Execution rules")?;
+    let mut inside = false;
+    let start = section.iter().position(|line| {
+        if is_fence(line) {
+            inside = !inside;
+            false
+        } else {
+            !inside && line.trim().starts_with("**Edit paths:**")
+        }
+    })? + 1;
+    let mut lines = section[start..]
+        .iter()
+        .copied()
+        .skip_while(|line| line.trim().is_empty());
+    let opener = lines.next()?.trim();
+    if !is_fence(opener) {
+        return None;
+    }
+    let marker = &opener[..3];
+    let mut paths = Vec::new();
+    for line in lines {
+        if line.trim() == marker {
+            return Some(edit_paths(&paths));
+        }
+        paths.push(line);
+    }
+    None
 }
 
 /// Entries of an Edit paths section and the entries refused as unsafe (absolute or `..`).
@@ -139,16 +280,39 @@ pub(super) fn covered(entries: &[String], path: &str) -> bool {
         .any(|e| e == path || (e.ends_with('/') && path.starts_with(e.as_str())))
 }
 
-/// Gaps for changed paths no edit path covers. Harness state under `.harness/` is never scope.
+/// Result of a scope check: gaps for paths outside the edit paths, and the paths exempted
+/// because they were already changed when the task began and still hold those bytes.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct ScopeCheck {
+    pub gaps: Vec<String>,
+    pub preexisting_unchanged: Vec<String>,
+}
+
+/// Check changed paths against the edit paths.
+///
+/// A path in `preexisting` (path to the Git blob hash recorded at task-init) is exempt only while
+/// its current blob hash still equals the recorded one; a file the task edited counts again.
 pub(super) fn outside_scope<'a>(
+    root: &Path,
     entries: &[String],
     changed: impl IntoIterator<Item = &'a String>,
-) -> Vec<String> {
-    changed
-        .into_iter()
-        .filter(|p| !p.starts_with(".harness/") && !covered(entries, p))
-        .map(|p| format!("changed outside plan edit paths: {p}"))
-        .collect()
+    preexisting: &BTreeMap<String, String>,
+) -> ScopeCheck {
+    let mut check = ScopeCheck::default();
+    for p in changed {
+        if let Some(recorded) = preexisting.get(p.as_str()) {
+            if &current_blob(root, p) == recorded {
+                check.preexisting_unchanged.push(p.clone());
+                continue;
+            }
+        }
+        if !covered(entries, p) {
+            check
+                .gaps
+                .push(format!("changed outside plan edit paths: {p}"));
+        }
+    }
+    check
 }
 
 /// Cells of every table row in `lines`; the header and separator rows are included as cells.
@@ -201,197 +365,338 @@ pub(super) fn data_rows<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Vec
                 .iter()
                 .all(|c| !c.is_empty() && c.chars().all(|x| matches!(x, '-' | ':' | ' ')))
     };
-    table_rows(unfenced(lines))
+    unfenced(lines)
         .into_iter()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix('|')?.strip_suffix('|'))
+        .map(|line| {
+            let mut escaped = false;
+            line.split(|c| {
+                let separator = c == '|' && !escaped;
+                escaped = c == '\\' && !escaped;
+                separator
+            })
+            .map(|cell| cell.trim().to_owned())
+            .collect::<Vec<_>>()
+        })
         .skip(1)
         .filter(|row| !separator(row))
         .collect()
 }
 
-/// One requirement of spec.md: ID, whitespace-normalized outcome body and the plan-level key
-/// lines found in that body.
 #[derive(Debug, PartialEq)]
 pub(super) struct SpecRequirement {
     pub id: String,
     pub outcome: String,
-    pub keys: Vec<String>,
+    pub verification: String,
 }
 
-/// Keys that belong to plan.md or task.json and must not appear in a spec requirement body.
-const PLAN_KEYS: [&str; 6] = [
-    "tests",
-    "verification",
-    "exception_reason",
-    "evidence_required",
-    "coverage_paths",
-    "coverage_mode",
-];
-
-/// Markdown heading level and title of `line`, or None when it is not a heading.
-fn heading(line: &str) -> Option<(usize, &str)> {
-    let level = line.chars().take_while(|c| *c == '#').count();
-    let rest = line[level..].strip_prefix(' ')?;
-    (level > 0).then_some((level, rest.trim()))
-}
-
-/// The `### ID` sections under `## Requirements` of a spec.md; headings inside fenced blocks are
-/// ignored. None when the text has no Requirements section.
-pub(super) fn spec_requirements(text: &str) -> Option<Vec<SpecRequirement>> {
-    let mut inside_fence = false;
-    let mut in_requirements = None::<bool>;
-    let mut out: Vec<SpecRequirement> = vec![];
-    let mut body: Vec<&str> = vec![];
-    // Store the collected body on the open requirement. An empty body leaves the defaults, so a
-    // repeated flush never overwrites a finished requirement.
-    let flush = |out: &mut Vec<SpecRequirement>, body: &mut Vec<&str>| {
-        if let Some(last) = out.last_mut().filter(|_| !body.is_empty()) {
-            last.outcome = body
-                .join(" ")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            last.keys = body
-                .iter()
-                .filter_map(|l| {
-                    let l = l.trim();
-                    let l = l
-                        .strip_prefix("- ")
-                        .or_else(|| l.strip_prefix("* "))
-                        .unwrap_or(l);
-                    PLAN_KEYS
-                        .iter()
-                        .find(|k| {
-                            l.strip_prefix(**k)
-                                .is_some_and(|rest| rest.trim_start().starts_with(':'))
-                        })
-                        .map(|k| (*k).to_owned())
-                })
-                .collect();
-        }
-        body.clear();
+pub(super) fn spec_requirements(text: &str) -> (Vec<SpecRequirement>, Vec<String>) {
+    let Some(lines) = section(text, "S2. Requirements") else {
+        return (
+            Vec::new(),
+            vec!["spec.md has no S2. Requirements section".into()],
+        );
     };
-    for line in text.lines() {
-        if is_fence(line) {
-            inside_fence = !inside_fence;
-            if in_requirements == Some(true) {
-                body.push(line);
-            }
+    let mut requirements = Vec::<SpecRequirement>::new();
+    let mut gaps = Vec::new();
+    for row in data_rows(lines) {
+        let [id, _, outcome, verification] = row.as_slice() else {
+            gaps.push("spec.md S2 row must have four cells".into());
+            continue;
+        };
+        let id = id.trim_matches('`');
+        if id.starts_with("~~") {
             continue;
         }
-        if !inside_fence {
-            if let Some((level, title)) = heading(line) {
-                if level <= 2 {
-                    flush(&mut out, &mut body);
-                    in_requirements = match in_requirements {
-                        None if level == 2 && title.eq_ignore_ascii_case("Requirements") => {
-                            Some(true)
-                        }
-                        None => None,
-                        Some(_) => Some(false),
-                    };
-                    continue;
-                }
-                if in_requirements == Some(true) && level == 3 {
-                    flush(&mut out, &mut body);
-                    if !title.is_empty() {
-                        out.push(SpecRequirement {
-                            id: title.to_owned(),
-                            outcome: String::new(),
-                            keys: vec![],
-                        });
-                    }
-                    continue;
-                }
-            }
-        }
-        if in_requirements == Some(true) && !out.is_empty() {
-            body.push(line);
+        if id.is_empty() || outcome.is_empty() || verification.is_empty() {
+            gaps.push("spec.md S2 row needs an ID, outcome and verification".into());
+        } else if requirements.iter().any(|existing| existing.id == id) {
+            gaps.push(format!("spec.md S2 repeats requirement {id}"));
+        } else {
+            requirements.push(SpecRequirement {
+                id: id.to_owned(),
+                outcome: outcome.split_whitespace().collect::<Vec<_>>().join(" "),
+                verification: verification.clone(),
+            });
         }
     }
-    flush(&mut out, &mut body);
-    in_requirements.map(|_| out)
+    (requirements, gaps)
 }
 
-/// Requirement-to-proof decisions read from plan.md, with the gaps that need no ID set.
+/// A plan-level Red exception: the marker that starts the expected-failure cell of a P5 row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exception {
+    /// `cannot-fail-first — reason`: Red cannot be obtained; a review step proves the row.
+    CannotFailFirst(String),
+    /// `already-satisfied — evidence`: unchanged code meets the requirement; a green baseline run
+    /// recorded with `task-red` proves it.
+    AlreadySatisfied(String),
+}
+
+const CANNOT_FAIL_FIRST: &str = "cannot-fail-first";
+const ALREADY_SATISFIED: &str = "already-satisfied";
+
+/// The marker of a P5 expected-failure cell: None when its first word is neither marker,
+/// `Some(Err(marker))` when the marker has no reason (the rest must start with `—` or `-` and hold
+/// text after it), else the exception.
+fn exception_marker(cell: &str) -> Option<std::result::Result<Exception, &'static str>> {
+    let cell = cell.trim();
+    let first = cell.split_whitespace().next()?;
+    let marker = [CANNOT_FAIL_FIRST, ALREADY_SATISFIED]
+        .into_iter()
+        .find(|m| *m == first)?;
+    let rest = cell[first.len()..].trim();
+    let reason = rest
+        .strip_prefix('—')
+        .or_else(|| rest.strip_prefix('-'))
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty());
+    Some(match (marker, reason) {
+        (_, None) => Err(marker),
+        (CANNOT_FAIL_FIRST, Some(r)) => Ok(Exception::CannotFailFirst(r.to_owned())),
+        (_, Some(r)) => Ok(Exception::AlreadySatisfied(r.to_owned())),
+    })
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Proof {
-    /// Requirement ID to its CTest names in row order. An ID with an unusable row maps to fewer
-    /// names (possibly none) but is still tested.
     pub tested: BTreeMap<String, Vec<String>>,
-    /// Requirement ID to its reviewed-only reason.
     pub waived: BTreeMap<String, String>,
+    /// Plan-level Red exceptions keyed by (requirement id, test name).
+    pub exceptions: BTreeMap<(String, String), Exception>,
+    /// Requirement id and test name of each T id of P5.
+    pub test_ids: BTreeMap<String, (String, String)>,
     pub gaps: Vec<String>,
 }
 
-/// Parse `## Red targets` and `## Reviewed-only exceptions` of a plan.md.
-///
-/// A missing section is an empty table. Gaps cover empty or malformed cells, repeated rows and an
-/// ID that appears in both tables; ID-set checks belong to the caller.
-pub(super) fn proof(text: &str) -> Proof {
-    let mut p = Proof::default();
-    for row in section(text, "Red targets")
+fn test_ids(text: &str) -> impl Iterator<Item = &str> {
+    text.split([',', ' ', '`']).filter(|id| {
+        id.strip_prefix("T-")
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// Review steps must actually be review steps. The agreed review condition supplies the reason
+/// for requirements without executable tests when a standalone contract has no spec.
+fn review_steps(text: &str) -> BTreeMap<&str, &str> {
+    let mut reviews = BTreeMap::new();
+    let mut step = None;
+    let mut is_review = false;
+    for line in unfenced(section(text, "P6. Steps").unwrap_or_default()) {
+        if let Some((3, heading)) = heading(line.trim()) {
+            step = heading.split_whitespace().next();
+            is_review = false;
+        } else if let Some(kind) = line.trim().strip_prefix("- **Type:**") {
+            is_review = kind.trim().trim_matches('`') == "review";
+        } else if let (Some(id), Some(condition)) = (
+            step.filter(|_| is_review),
+            line.trim().strip_prefix("- **Done when:**"),
+        ) {
+            if !condition.trim().is_empty() {
+                reviews.insert(id, condition.trim());
+            }
+        }
+    }
+    reviews
+}
+
+/// Cells of every table row of the P5 section as [`table_rows`] returns them; empty without one.
+pub(super) fn p5_rows(text: &str) -> Vec<Vec<String>> {
+    table_rows(section(text, "P5. Red tests").unwrap_or_default())
+}
+
+/// Paths on the `Files` line of every P6 step whose `Type` is one of `types`. A `Files` line reads
+/// "`path` (create|edit|delete), …": backticks and the bracketed action are stripped, `none` is
+/// ignored.
+fn step_files(text: &str, types: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut kind = String::new();
+    for line in unfenced(section(text, "P6. Steps").unwrap_or_default()) {
+        let line = line.trim();
+        if let Some((3, _)) = heading(line) {
+            kind.clear();
+        } else if let Some(value) = line.strip_prefix("- **Type:**") {
+            kind = value.trim().trim_matches('`').to_owned();
+        } else if let Some(files) = line.strip_prefix("- **Files:**") {
+            if !types.contains(&kind.as_str()) {
+                continue;
+            }
+            for item in files.split(',') {
+                let item = item.split('(').next().unwrap_or_default();
+                let path = item.trim().trim_matches('`').trim();
+                if !path.is_empty() && path != "none" && !out.iter().any(|p| p == path) {
+                    out.push(path.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Files of the P6 steps of type `setup`: they may differ from the baseline when Red is recorded.
+pub(super) fn setup_files(text: &str) -> Vec<String> {
+    step_files(text, &["setup"])
+}
+
+/// Files of the P6 steps of type `test` or `red-gate`: the test code a Red record binds.
+pub(super) fn test_step_files(text: &str) -> Vec<String> {
+    step_files(text, &["test", "red-gate"])
+}
+
+/// Derive executable proof from P5 and reviewed-only proof from P4/P6, checked against S2.
+pub(super) fn proof(text: &str, requirements: &[SpecRequirement]) -> Proof {
+    let mut proof = Proof::default();
+    let mut targets = BTreeMap::new();
+    for row in section(text, "P5. Red tests")
         .map(data_rows)
         .unwrap_or_default()
     {
-        let cell = |i: usize| row.get(i).map(String::as_str).unwrap_or("");
-        let (id, test, expected) = (cell(0), cell(1), cell(2));
-        if id.is_empty() {
-            p.gaps
-                .push("plan.md Red targets row has no requirement ID".to_owned());
+        let [tid, id, test, expected] = row.as_slice() else {
+            proof
+                .gaps
+                .push("plan.md P5 row must have four cells".into());
+            continue;
+        };
+        let tid = tid.trim_matches('`');
+        let id = id.trim_matches('`');
+        let test = test.trim_matches('`').trim();
+        if test_ids(tid).next() != Some(tid) || id.is_empty() {
+            proof
+                .gaps
+                .push("plan.md P5 row needs a T-n and requirement ID".into());
             continue;
         }
-        let tests = p.tested.entry(id.to_owned()).or_default();
-        if test.is_empty() {
-            p.gaps
-                .push(format!("{id}: plan.md Red targets row has no test name"));
-            continue;
-        }
-        if test.split_whitespace().count() > 1 {
-            p.gaps.push(format!(
-                "{id}: plan.md Red targets test must be one CTest name, not '{test}'"
+        if test.is_empty()
+            || test.split_whitespace().count() != 1
+            || test.starts_with('-')
+            || test_ids(test).next() == Some(test)
+        {
+            proof.gaps.push(format!(
+                "{id}: plan.md P5 {tid} must name one registered test, not '{test}'"
             ));
             continue;
         }
         if expected.is_empty() {
-            p.gaps.push(format!(
-                "{id}: plan.md Red targets row for {test} has no expected failure"
-            ));
+            proof
+                .gaps
+                .push(format!("{id}: plan.md P5 {tid} has no expected failure"));
+            continue;
         }
-        if tests.iter().any(|t| t == test) {
-            p.gaps
-                .push(format!("{id}: plan.md Red targets repeats test {test}"));
-        } else {
-            tests.push(test.to_owned());
+        if targets
+            .insert((id.to_owned(), tid.to_owned()), test.to_owned())
+            .is_some()
+        {
+            proof.gaps.push(format!("{id}: plan.md P5 repeats {tid}"));
+        }
+        proof
+            .test_ids
+            .insert(tid.to_owned(), (id.to_owned(), test.to_owned()));
+        // A marker without a reason is a gap, and the row is otherwise unmarked.
+        match exception_marker(expected) {
+            Some(Ok(exception)) => {
+                proof
+                    .exceptions
+                    .insert((id.to_owned(), test.to_owned()), exception);
+            }
+            Some(Err(marker)) => proof.gaps.push(format!("{id}: {marker} needs a reason")),
+            None => {}
         }
     }
-    for row in section(text, "Reviewed-only exceptions")
+    let reviews = review_steps(text);
+    let mut seen = std::collections::BTreeSet::new();
+    for row in section(text, "P4. Traceability")
         .map(data_rows)
         .unwrap_or_default()
     {
-        let cell = |i: usize| row.get(i).map(String::as_str).unwrap_or("");
-        let (id, reason) = (cell(0), cell(1));
-        if id.is_empty() {
-            p.gaps
-                .push("plan.md Reviewed-only exceptions row has no requirement ID".to_owned());
-        } else if p.waived.contains_key(id) {
-            p.gaps.push(format!(
-                "{id}: plan.md Reviewed-only exceptions lists {id} twice"
+        let [id, tests, _, verified_in] = row.as_slice() else {
+            proof
+                .gaps
+                .push("plan.md P4 row must have four cells".into());
+            continue;
+        };
+        if id.is_empty() || !seen.insert(id.clone()) {
+            proof.gaps.push(format!(
+                "plan.md P4 has a missing or repeated requirement: {id}"
             ));
-        } else {
-            if reason.is_empty() {
-                p.gaps.push(format!(
-                    "{id}: plan.md Reviewed-only exceptions reason is empty"
+            continue;
+        }
+        let spec = requirements.iter().find(|r| r.id == *id);
+        let ids = test_ids(tests).collect::<Vec<_>>();
+        let has_red_targets = targets.keys().any(|(requirement, _)| requirement == id);
+        if ids.is_empty() {
+            if has_red_targets || !matches!(tests.trim(), "" | "—" | "-" | "none" | "N/A") {
+                proof
+                    .gaps
+                    .push(format!("{id}: plan.md P4 test IDs disagree with P5"));
+                continue;
+            }
+            let reason = verified_in
+                .split([',', ' ', '`'])
+                .find_map(|step| reviews.get(step));
+            let spec_reason = spec
+                .and_then(|r| r.verification.strip_prefix("review:"))
+                .and_then(|value| value.split_once(" — ").or_else(|| value.split_once(" - ")))
+                .map(|(_, reason)| reason.trim())
+                .filter(|reason| !reason.is_empty());
+            if let Some(reason) = reason.filter(|_| spec.is_none() || spec_reason.is_some()) {
+                proof
+                    .waived
+                    .insert(id.clone(), spec_reason.unwrap_or(reason).to_owned());
+            } else {
+                proof.gaps.push(format!(
+                    "{id}: reviewed-only needs an S2 review reason and a P4/P6 review step"
                 ));
             }
-            p.waived.insert(id.to_owned(), reason.to_owned());
+            continue;
+        }
+        if let Some(spec) = spec {
+            let from_spec = test_ids(&spec.verification).collect::<std::collections::BTreeSet<_>>();
+            if ids
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                != from_spec
+            {
+                proof
+                    .gaps
+                    .push(format!("{id}: plan.md P4 test IDs differ from spec.md S2"));
+            }
+        }
+        let names = proof.tested.entry(id.clone()).or_default();
+        for tid in ids {
+            match targets.remove(&(id.clone(), tid.to_owned())) {
+                Some(test) if !names.contains(&test) => names.push(test),
+                Some(test) => proof
+                    .gaps
+                    .push(format!("{id}: plan.md P5 repeats test {test}")),
+                None => proof
+                    .gaps
+                    .push(format!("{id}: plan.md P4 {tid} has no matching P5 row")),
+            }
+        }
+        // A cannot-fail-first row is proved by a review step that P4 names for the requirement.
+        let cannot_fail_first = names.iter().any(|test| {
+            matches!(
+                proof.exceptions.get(&(id.clone(), test.clone())),
+                Some(Exception::CannotFailFirst(_))
+            )
+        });
+        let review_step = verified_in
+            .split([',', ' ', '`'])
+            .any(|step| reviews.contains_key(step));
+        if cannot_fail_first && !review_step {
+            proof.gaps.push(format!(
+                "{id}: cannot-fail-first needs a review step in the plan"
+            ));
         }
     }
-    for id in p.tested.keys().filter(|id| p.waived.contains_key(*id)) {
-        p.gaps.push(format!(
-            "{id}: plan.md lists {id} in both Red targets and Reviewed-only exceptions; keep one"
-        ));
+    for (id, tid) in targets.into_keys() {
+        proof
+            .gaps
+            .push(format!("{id}: plan.md P5 {tid} has no matching P4 row"));
     }
-    p
+    proof
 }
 
 /// All CMake files under `tests/` joined into one text; empty when the directory is absent.
@@ -436,26 +741,127 @@ pub(super) fn literal_present(corpus: &str, name: &str) -> bool {
 
 /// Digests that bind a plan to the documents it was written from.
 ///
-/// `plan_md` is null when no plan.md applies. `approvals` is a sha256 of the canonical approvals
-/// block, null when task.json has none.
+/// `plan_md` is null when no plan.md applies. `approvals` is a sha256 of the canonical approval
+/// records loaded from the record file (`contract::approvals_file`), null when there are none.
 pub(super) fn bound(root: &Path, task: &Contract, input: &str) -> Value {
-    let absolute = fs::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input));
+    let absolute = crate::paths::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input));
     let approvals = task.approvals.as_ref().and_then(|a| {
         serde_json::to_vec(&serde_json::to_value(a).ok()?)
             .ok()
             .map(|bytes| lower_hex(Sha256::digest(bytes)))
     });
-    json!({
+    let mut bound = json!({
         "task_json": file_digest(root, &absolute.to_string_lossy()),
         "plan_md": plan_file(root, task, input).and_then(|p| file_digest(root, &p.to_string_lossy())),
         "approvals": approvals,
-    })
+        "red_baseline": companion_digest(root, input, "red-baseline.md"),
+        "deviations": companion_digest(root, input, "deviations.md"),
+    });
+    // Written only while the task has an amendment, so a plan frozen before still matches.
+    if let Some(digest) = super::amendment::digest(root, input) {
+        bound["amendments"] = json!(digest);
+    }
+    bound
 }
 
 /// Parsed Edit paths of the task's plan.md, or None when no plan.md applies or has no section.
+fn companion_digest(root: &Path, input: &str, name: &str) -> Option<String> {
+    let path = task_directory(root, input)?.join(name);
+    file_digest(root, path.to_str()?)
+}
+
+/// Effective Edit paths: the plan's P2 paths plus the `added_paths` of every active amendment.
 pub(super) fn plan_edit_paths(root: &Path, task: &Contract, input: &str) -> Option<Vec<String>> {
     let text = fs::read_to_string(plan_file(root, task, input)?).ok()?;
-    section(&text, "Edit paths").map(|lines| edit_paths(&lines).0)
+    let mut paths = plan_paths(&text)
+        .filter(|(ok, bad)| !ok.is_empty() && bad.is_empty())
+        .map(|(ok, _)| ok)?;
+    for added in super::amendment::active(root, input)
+        .into_iter()
+        .flat_map(|a| a.added_paths)
+    {
+        if !paths.contains(&added) {
+            paths.push(added);
+        }
+    }
+    Some(paths)
+}
+
+/// Front matter of a task document: the lines between the first two `---` lines at the very
+/// start of `text`. None when the text does not start with `---` or the block is not closed.
+pub(super) fn front_matter(text: &str) -> Option<&str> {
+    let rest = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return Some(&rest[..offset]);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Value of the top-level front matter `key` by a one-line scan: the text after `key:` with a
+/// trailing `#` comment, surrounding blanks and quotes removed. None when the key is absent.
+pub(super) fn front_matter_value<'a>(front: &'a str, key: &str) -> Option<&'a str> {
+    front.lines().find_map(|line| {
+        let value = line.strip_prefix(key)?.strip_prefix(':')?;
+        let value = value.split_once(" #").map_or(value, |(v, _)| v);
+        Some(value.trim().trim_matches(['"', '\'']))
+    })
+}
+
+/// The later stage a document declares by its front matter: `spec` for a `spec_id:` key, `plan`
+/// for a `plan_id:` key (the authoring templates carry them; the intent template neither).
+pub fn declared_draft_kind(text: &str) -> Option<&'static str> {
+    let front = front_matter(text)?;
+    front.lines().find_map(|line| {
+        let line = line.trim_start();
+        if line.starts_with("spec_id:") {
+            Some("spec")
+        } else if line.starts_with("plan_id:") {
+            Some("plan")
+        } else {
+            None
+        }
+    })
+}
+
+/// Open questions of a document: the larger of the front matter's `open_questions` count (digits
+/// after the key; none means 0) and the number of `- **ID** [OPEN]` entries outside `<!-- -->`
+/// comments (`OPEN` in any case, with spaces or tabs inside the brackets), with the ids of those
+/// entries in document order.
+pub(super) fn open_questions(text: &str) -> (usize, Vec<String>) {
+    let declared = front_matter(text)
+        .and_then(|front| front_matter_value(front, "open_questions"))
+        .map(|value| {
+            value
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse::<usize>().ok())
+        .unwrap_or(0);
+    // Drop closed comments; an unclosed `<!--` hides nothing.
+    let mut visible = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        let Some(end) = rest[start + 4..].find("-->") else {
+            break;
+        };
+        visible.push_str(&rest[..start]);
+        rest = &rest[start + 4 + end + 3..];
+    }
+    visible.push_str(rest);
+    let entry = regex::Regex::new(r"(?m)^- \*\*([A-Z]{2,3}-\d+)\*\* \[[ \t]*(?i:open)[ \t]*\]")
+        .expect("valid regex");
+    let ids: Vec<String> = entry
+        .captures_iter(&visible)
+        .map(|c| c[1].to_owned())
+        .collect();
+    (declared.max(ids.len()), ids)
 }
 
 #[cfg(test)]
@@ -463,10 +869,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn front_matter_reading_follows_the_templates() {
+        let text = "---\nspec_id: X   # same id\nstage: approved   # draft | approved\nopen_questions: 2   # count\n---\n# Spec\n";
+        let front = front_matter(text).unwrap();
+        assert_eq!(front_matter_value(front, "stage"), Some("approved"));
+        assert_eq!(declared_draft_kind(text), Some("spec"));
+        assert_eq!(open_questions(text), (2, vec![]));
+        assert_eq!(declared_draft_kind("# no front matter\nspec_id: X\n"), None);
+        assert_eq!(declared_draft_kind("---\nspec_id: X\n"), None);
+        let body = "# Plan\n<!--\n- **POQ-9** [OPEN] example\n-->\n- **POQ-1** [OPEN] a\n- **POQ-2** [CLOSED] b\n";
+        assert_eq!(open_questions(body), (1, vec!["POQ-1".to_owned()]));
+        assert_eq!(open_questions("---\nopen_questions: x\n---\n"), (0, vec![]));
+    }
+
+    #[test]
+    fn open_question_is_found_in_any_case_and_with_inner_spaces() {
+        let body = "- **OQ-1** [ OPEN ] a\n- **OQ-2** [open] b\n- **OQ-3** [ Open] c\n- **OQ-4** [RESOLVED] d\n- **OQ-5** [opened] e\n";
+        assert_eq!(
+            open_questions(body),
+            (3, vec!["OQ-1".into(), "OQ-2".into(), "OQ-3".into()])
+        );
+    }
+
+    #[test]
+    fn plan_binding_of_an_old_approval_is_unchanged() {
+        let old = json!({
+            "schema_version": 1, "kind": "change", "baseline": "HEAD", "profiles": ["fast"],
+            "requirements": [], "decisions": {}, "unresolved": [], "review_scopes": [],
+            "approvals": {"intent": {"path": "T/intent.md", "digest": "0".repeat(40),
+                "approver_ref": "engineer", "prerequisites": [], "decision": "approved"}}
+        });
+        let task: Contract = serde_json::from_value(old).unwrap();
+        let before = bound(Path::new("."), &task, "missing/task.json")["approvals"].clone();
+        assert!(before.is_string(), "{before}");
+        let saved = serde_json::to_vec(&task).unwrap();
+        let again: Contract = serde_json::from_slice(&saved).unwrap();
+        let after = bound(Path::new("."), &again, "missing/task.json")["approvals"].clone();
+        assert_eq!(before, after);
+        let record = &serde_json::from_slice::<Value>(&saved).unwrap()["approvals"]["intent"];
+        assert!(record.get("authority").is_none(), "{record}");
+        assert!(record.get("provenance").is_none(), "{record}");
+        assert!(record.get("selection_digest").is_none(), "{record}");
+    }
+
+    #[test]
     fn edit_paths_accept_bullets_backticks_and_reject_escapes() {
-        let text = "# P\n## Edit paths\n- `src/a.c`\n* ./include/\nplain/file.h trailing words\n<!-- c -->\n- ../x\n- /abs\n## Red targets\n- not/a/path\n";
-        let lines = section(text, "edit PATHS").unwrap();
-        let (ok, bad) = edit_paths(&lines);
+        let text = "# P\n## P2. Execution rules\n**Edit paths:**\n```\n- `src/a.c`\n* ./include/\nplain/file.h trailing words\n- ../x\n- /abs\n```\n## P5. Red tests\n- not/a/path\n";
+        let (ok, bad) = plan_paths(text).unwrap();
         assert_eq!(ok, ["src/a.c", "include/", "plain/file.h"]);
         assert_eq!(bad, ["../x", "/abs"]);
         assert!(section(text, "Missing").is_none());
@@ -480,9 +929,10 @@ mod tests {
         assert!(covered(&entries, "a.c"));
         assert!(!covered(&entries, "srcx/y.c"));
         assert!(!covered(&entries, "a.c.orig"));
-        let changed = vec!["a.c".to_owned(), "b.c".to_owned(), ".harness/t".to_owned()];
+        let changed = vec!["a.c".to_owned(), "b.c".to_owned()];
+        let none = BTreeMap::new();
         assert_eq!(
-            outside_scope(&entries, &changed),
+            outside_scope(Path::new("."), &entries, &changed, &none).gaps,
             ["changed outside plan edit paths: b.c"]
         );
     }
@@ -495,102 +945,52 @@ mod tests {
         assert!(!has_row(&rows, "R3"));
     }
 
-    const RED_HEAD: &str =
-        "## Red targets\n\n| Requirement | CTest test | Expected failure |\n|---|---|---|\n";
-    const WAIVER_HEAD: &str =
-        "## Reviewed-only exceptions\n\n| Requirement | Reason |\n|---|---|\n";
-
     #[test]
-    fn data_rows_skip_header_separator_and_fences() {
-        let rows = data_rows([
-            "| A | B |",
-            "| --- | :-: |",
-            "```",
-            "| R9 | fenced |",
-            "```",
-            "| R1 | `t` |",
-        ]);
-        assert_eq!(rows, vec![vec!["R1".to_owned(), "t".to_owned()]]);
-    }
-
-    #[test]
-    fn proof_duplicate_rows() {
-        let text = format!(
-            "{RED_HEAD}| R1 | t_a | x |\n| R1 | t_b | x |\n| R1 | t_a | x |\n{WAIVER_HEAD}| R6 | why |\n| R6 | again |\n"
+    fn portable_scope_and_proof_use_existing_template_sections() {
+        let plan = concat!(
+            "## P2. Execution rules\n**Edit paths:**\n```\nsrc/\ninclude/app.h\n```\n",
+            "## P4. Traceability\n| SR | T ids | Implemented in | Verified in |\n",
+            "|---|---|---|---|\n| SR-1 | T-2, T-1 | ST-1 | ST-1 |\n| SR-2 | — | — | ST-2 |\n",
+            "## P5. Red tests\n| T | SR | Test target / command | Expected failure |\n",
+            "|---|---|---|---|\n| T-1 | SR-1 | `test_a` | fails |\n",
+            "| T-2 | SR-1 | `test_b` | fails |\n",
+            "## P6. Steps\n### ST-2 — Independent review\n- **Type:** review\n",
+            "- **Done when:** Ownership inspected.\n",
         );
-        let p = proof(&text);
-        assert_eq!(p.tested["R1"], ["t_a", "t_b"]);
-        assert_eq!(
-            p.gaps,
-            [
-                "R1: plan.md Red targets repeats test t_a",
-                "R6: plan.md Reviewed-only exceptions lists R6 twice"
-            ]
+        let spec = concat!(
+            "## S2. Requirements\n| SR | Derived from | Requirement | Verification |\n",
+            "|---|---|---|---|\n| SR-1 | R-1 | Observable outcome. | T-1, T-2 |\n",
+            "| SR-2 | R-2 | Contract unchanged. | review: reviewer — inspection required |\n",
         );
-    }
-
-    #[test]
-    fn proof_shared_test_across_ids_is_allowed() {
-        let text = format!("{RED_HEAD}| R1 | t_shared | x |\n| R2 | t_shared | y |\n");
-        let p = proof(&text);
+        let (reqs, gaps) = spec_requirements(spec);
+        assert!(gaps.is_empty());
+        assert_eq!(reqs[0].outcome, "Observable outcome.");
+        let p = proof(plan, &reqs);
         assert!(p.gaps.is_empty(), "{:?}", p.gaps);
-        assert_eq!(p.tested["R1"], ["t_shared"]);
-        assert_eq!(p.tested["R2"], ["t_shared"]);
-    }
-
-    #[test]
-    fn proof_empty_cells() {
-        let text = format!("{RED_HEAD}| R2 |  | x |\n| R3 | t_c |  |\n");
-        let p = proof(&text);
-        assert_eq!(
-            p.gaps,
-            [
-                "R2: plan.md Red targets row has no test name",
-                "R3: plan.md Red targets row for t_c has no expected failure"
-            ]
+        assert_eq!(p.tested["SR-1"], ["test_b", "test_a"]);
+        assert_eq!(p.waived["SR-2"], "inspection required");
+        assert_eq!(plan_paths(plan).unwrap().0, ["src/", "include/app.h"]);
+        assert!(proof(&plan.replace("`test_a`", "`ctest -R test_a`"), &reqs)
+            .gaps
+            .iter()
+            .any(|g| g.contains("one registered test")));
+        assert!(
+            !proof(&plan.replace("**Type:** review", "**Type:** code"), &reqs)
+                .waived
+                .contains_key("SR-2")
         );
-        assert!(p.tested["R2"].is_empty());
+        assert!(!proof(&plan.replace("| T-1 | SR-1", "| T-1 | SR-2"), &reqs)
+            .gaps
+            .is_empty());
     }
 
     #[test]
-    fn proof_test_cell_single_token() {
-        let text = format!("{RED_HEAD}| R5 | test_a (minimal C99 run) | x |\n");
-        let p = proof(&text);
-        assert_eq!(
-            p.gaps,
-            ["R5: plan.md Red targets test must be one CTest name, not 'test_a (minimal C99 run)'"]
-        );
-        assert!(p.tested["R5"].is_empty());
-    }
-
-    #[test]
-    fn proof_tested_and_waived_is_a_gap() {
-        let text = format!("{RED_HEAD}| R6 | t | x |\n{WAIVER_HEAD}| R6 | why |\n");
-        assert_eq!(
-            proof(&text).gaps,
-            ["R6: plan.md lists R6 in both Red targets and Reviewed-only exceptions; keep one"]
-        );
-    }
-
-    #[test]
-    fn proof_blank_reason_is_a_gap() {
-        let p = proof(&format!("{WAIVER_HEAD}| R6 |   |\n"));
-        assert_eq!(
-            p.gaps,
-            ["R6: plan.md Reviewed-only exceptions reason is empty"]
-        );
-        assert!(p.waived.contains_key("R6"));
-    }
-
-    #[test]
-    fn spec_headings_ignore_fences() {
-        let text = "# Spec\n\n## Behavior\n\n### R0\nnot a requirement\n\n## Requirements\n\n### R1\n\nFirst   outcome\nline two.\n\n```\n### R9\n```\n\n### R2\n\n- verification: tested\nSecond.\n\n## Unresolved\n\n### R3\n";
-        let reqs = spec_requirements(text).unwrap();
-        let ids: Vec<_> = reqs.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["R1", "R2"]);
-        assert_eq!(reqs[0].outcome, "First outcome line two. ``` ### R9 ```");
-        assert_eq!(reqs[1].keys, ["verification"]);
-        assert!(spec_requirements("# Spec\n## Behavior\n").is_none());
+    fn old_or_malformed_scope_does_not_grant_paths() {
+        assert!(plan_paths("## Edit paths\n- src/\n").is_none());
+        assert!(plan_paths("## P2. Execution rules\n**Edit paths:**\n```\nsrc/").is_none());
+        let (_, invalid) =
+            plan_paths("## P2. Execution rules\n**Edit paths:**\n```\n../src/\n```").unwrap();
+        assert_eq!(invalid, ["../src/"]);
     }
 
     #[test]

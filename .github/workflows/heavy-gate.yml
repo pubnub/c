@@ -73,6 +73,7 @@ jobs:
           fi
 
   lanes:
+    name: Heavy
     needs: approval
     if: ${{ needs.approval.outputs.approved == 'true' && needs.approval.outputs.reuse != 'true' }}
     uses: ./.github/workflows/heavy-lanes.yml

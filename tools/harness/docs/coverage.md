@@ -17,7 +17,7 @@ every edit or commit.
 | `Extended tests` | `heavy-gate.yml`: calls `heavy-lanes.yml` (sanitizers, valgrind, integration, fuzz, drift) | PR push after approval, approval review    |
 | weekly           | `weekly.yml`: `heavy-lanes.yml` plus the `cross-sdk` job; a failure opens an issue         | Monday schedule, manual dispatch           |
 | static analysis  | `analysis.yml`: CodeQL, clang static analyzer, Infer; advisory, not a required check       | PR touching sources, push to master, daily |
-| harness          | `harness.yml`: runner contract and native-adapter jobs                                     | manual dispatch only                       |
+| harness          | `harness.yml`: runner contract and native-adapter jobs                                     | PR touching harness paths, manual dispatch |
 
 The wrapper jobs of `Tests` are `cpp-linux` (clang++) and `cpp-windows` (MSVC, C++14 and C++17).
 `Validations` also holds the `cpp-tidy` job.
@@ -129,6 +129,72 @@ build directory.
   push, time, compression) OFF, builds the wrapper and runs the `cpp` cases. Publish and subscribe
   stay ON (core protocol); a build without them is not covered.
 
+## ABI layout report
+
+`bash tools/harness.sh check abi-layout [--report FILE] [--fail-on-break] [--current-version V] [--from-task]`
+compares the layout of every public struct with the last release. It is a stage of the `phase`
+profile: stage `abi_layout` runs it with `--fail-on-break --from-task`, so a break the task did not
+declare fails `phase` and blocks `complete`.
+
+- **Previous release.** The `version` key of `.pubnub.yml` committed at HEAD names a git tag. The
+  tag is extracted with `git archive` into a scratch directory. With no such tag the operation
+  prints `no release tag VERSION; comparison skipped` and exits 0.
+- **Configuration.** The tag and the working tree are configured with CMake using the same toggles
+  (tests, examples and fuzz tests off, FetchContent disconnected), so each tree gets its own
+  generated `config.h`. Output names the `PUBNUB_CFG_*` macros whose generated value differs, and a
+  `TOGGLE` line for each one whose old value changes a struct layout of the working tree.
+- **Structs.** Every complete struct defined under `include/pubnub/**` (wrapper headers excluded)
+  and typedef'd or tagged, found with libclang in each tree. Opaque types are excluded. A generated
+  C99 program per tree, both compiled with the host C compiler (`CC`, else the first of `cc`, `gcc`
+  and `clang` that runs), prints `sizeof` and every named member's offset and size. Bit-fields and
+  unnamed members are not dumped; a flexible array member has size 0.
+- **Data model.** Both trees are measured on the same host with the same compiler, so the comparison
+  holds on LP64 (Linux, macOS) and on LLP64 (Windows, where `long` has 4 bytes). The line
+  `abi-layout: data model NAME (sizeof(void *) = N, sizeof(long) = N), both sides compiled with CC`
+  says what was compared. Two sides that report different data models are BLOCKED.
+- **Classification.** `size-changed`, `member-offset-changed`, `member-size-changed`, `member-added`
+  (also into tail padding), `member-removed` and `struct-removed` are breaks; `struct-added` is not.
+  Each finding names the struct, the old and new value and its classification.
+- **Semver.** In the same major a break is `BREAK`; with a higher major (`--current-version`, which
+  defaults to the `.pubnub.yml` version committed at `HEAD`, or the working-tree file when `HEAD`
+  has none) it is `ALLOWED-BY-MAJOR`. An uncommitted edit of `.pubnub.yml` therefore cannot turn a
+  break into an allowed one. The operation never edits `.pubnub.yml`.
+- **Declared breaks.** With `--from-task` the operation reads `breaking_changes` of the checkout's
+  active task (its `active-task.json` pointer, then the task file). A declared `abi-layout` subject
+  matches a finding whose struct name is exactly equal (`struct TAG` for a tagged struct without a
+  typedef). Its breaks print as `CONFIRMED-BREAK` and pass; a declared subject without a break
+  prints `DECLARED-NOT-OBSERVED` and passes. An undeclared break prints once per struct: "STRUCT:
+  layout break not declared in the task. If it is intended, declare it in the spec's compatibility
+  section and have the plan approved again; otherwise restore the layout." With no active task of
+  this checkout nothing is declared. A declaration counts only while the task's intent, spec and
+  plan approvals are all current for its documents and its `task.json`; otherwise every break is
+  undeclared, the record is left as it is, and for a struct that the task declares the message adds
+  "The task declares it, but the plan approval is not current: approve the plan again." The status
+  of each declared subject (`confirmed` with its first finding line, or `declared-not-observed`) is
+  written to `<runtime>/records/abi/<task id>.json`, also when the comparison is skipped;
+  `task-brief`, `task-outcome` and `check commit-message` read it. The record's `comparison` says
+  whether the layout was compared: `COMPARED`, or `NOT-COMPARED` with the reason when the release
+  tag of the previous version is absent. The check then exits 0 and prints a `NOT-COMPARED` line;
+  `task-brief` shows the comparison as `abi_comparison` and `task-outcome` adds an `ABI layout`
+  section, so that a skipped comparison is visible to the reviewer.
+- **Exit codes.** 0 for any findings without `--fail-on-break`. `--fail-on-break` exits 1 on a
+  same-major break that the task did not declare. Exit 2 (BLOCKED) means a broken environment: no C
+  compiler, no `cmake`, a failed configure, unparsable headers, two sides with different data
+  models, or a malformed `breaking_changes`.
+- **Report.** `--report FILE` writes JSON: `status`, `previous_version`, `current_version`,
+  `same_major`, `data_model`, `compiler`, `breaks`, `findings`, `config_differences`,
+  `layout_toggles` and `declared` (subject and status of each declared subject).
+- **CI.** Job `abi-layout` in `pr-gate.yml` runs it without `--fail-on-break` and without a task,
+  with full tag history, writes a Markdown summary to the job summary and one `::warning::` per
+  `BREAK`, and always exits 0. Locally the `phase` stage blocks; in CI the job stays report-only. No
+  aggregator needs it and it uses no secrets or PR comment. The harness lane (`harness.yml`) runs on
+  pull requests that touch the harness and on manual dispatch.
+- **Commit hook.** Hook `abi-layout-note` prints one reminder line (`tools/abi-layout-note.sh`) when
+  a staged public header under `include/pubnub/` (not `cpp/`) changes. It does not run the check.
+- **Limits.** One configuration per tree (the CMake defaults); a layout that differs only under
+  another toggle or in another data model than the host's (ILP32 on a 32-bit target) is not seen.
+  Only the host compiler's layout is compared.
+
 ## Advisory changed-line coverage
 
 - **Profile `coverage`.** Optional and outside every task matrix unless a requirement gates on it.
@@ -188,8 +254,17 @@ build directory.
     `coverage_gate_toolchains` (owner: tools/harness/harness.json § coverage_gate_toolchains).
   - **Blocks.** An `unavailable` entry, an entry with an unknown toolchain and a changed file
     missing from the report each block the gate. Non-executable lines claim nothing.
-- **Pilot.** The profile cites `test_core_pn_string_units` and `test_core_timer_list_units`, so a
-  changed line elsewhere reports `reason not covered`.
+  - **No coverage entry.** `complete` reports "{id}: no coverage entry for this requirement; the
+    coverage stage must run for this task" when the fresh report holds no entry for the gated
+    requirement: the stage ran with no active task, with another checkout's task, or while the
+    requirement had verification other than `tested` or no tests. Recovery: with the task active in
+    this checkout, run `bash tools/harness.sh verify --profile coverage` again.
+- **Task requirements.** Any `verify` run whose checkout has an active task (not only `task-verify`)
+  makes the stage read the task's requirements: each tested requirement is measured with its own
+  tests of plan.md P5 on its own coverage paths. Run outside a task, it claims nothing.
+- **Duration.** Profile `coverage` took about 80 s on 2026-12-17 with no active task: configure 16
+  s, instrumented build 43 s, report under 1 s. Each tested requirement adds its own CTest run under
+  profiling, so the time grows with the number of tested requirements.
 
 ## Iteration versus final coverage
 

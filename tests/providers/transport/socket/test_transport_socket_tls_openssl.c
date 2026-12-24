@@ -141,6 +141,18 @@ static void test_concurrent_session_create_publishes_bio_method(void** state)
     s_bio_race_go       = 0;
     s_bio_race_failures = 0;
 
+    /* Warm up OpenSSL's own process-wide lazy state (default library
+     * context, provider activation, algorithm name map) on this thread.
+     * OpenSSL 3.5 publishes name-map entries to lock-free readers through
+     * atomics that an uninstrumented libcrypto hides from ThreadSanitizer.
+     * The SDK's BIO method is not touched here, so the workers still race
+     * its first creation. */
+    {
+        SSL_CTX* warm = SSL_CTX_new(TLS_client_method());
+        assert_non_null(warm);
+        SSL_CTX_free(warm);
+    }
+
     for (i = 0; i < BIO_RACE_THREADS; i++) {
         assert_int_equal(0, pthread_create(&threads[i], NULL, bio_race_worker, NULL));
     }

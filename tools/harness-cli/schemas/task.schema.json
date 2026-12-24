@@ -10,18 +10,22 @@
       "additionalProperties": false,
       "required": ["path", "digest", "approver_ref", "prerequisites"],
       "properties": {
-        "path": {"type": "string", "minLength": 1, "description": "Worktree-relative Markdown path."},
+        "path": {"type": "string", "minLength": 1, "description": "Markdown path relative to the drafts root, for example ID/spec.md."},
         "digest": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$", "description": "Git blob digest from hash-object --no-filters."},
         "approver_ref": {"type": "string", "minLength": 1, "description": "Reference to explicit human approval."},
         "prerequisites": {"type": "array", "description": "Earlier approved digests in intent, spec order.", "items": {"type": "string", "description": "One upstream approval digest."}},
-        "decision": {"type": "string", "minLength": 1, "description": "The human's decision text recorded by task-approve; optional so older records stay valid. Do not write it by hand: run task-approve after the human approves."}
+        "decision": {"type": "string", "minLength": 1, "description": "The human's decision text recorded by task-approve; optional so older records stay valid. Do not write it by hand: run task-approve after the human approves."},
+        "authority": {"type": "string", "minLength": 1, "description": "Who decided; task-approve writes engineer. Optional so older records stay valid; an absent value reads as engineer."},
+        "provenance": {"enum": ["caller-attested", "host-approved", "prompt-required"], "description": "How the approval is known; task-approve writes caller-attested, the caller's statement of the engineer's decision. Optional so older records stay valid; an absent value reads as caller-attested."},
+        "selection_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Plan stage only: lower-case hex SHA-256 of the canonical verification selection (profiles, and per requirement evidence_required, coverage_paths and coverage_mode) when the plan was approved. A later change makes the plan approval stale. Optional so older records stay valid; a record without it is never staled by this check. Do not write it by hand: task-approve records it."},
+        "rules": {"type": "integer", "minimum": 0, "description": "Intent stage only: the rules version of the CLI when the intent was first approved, carried forward on re-approval. Absent means 0. Gates that need a later version (coverage_paths for a tested requirement needs 1) do not apply to the task. Do not write it by hand: task-approve records it."}
       }
     }
   },
   "properties": {
     "schema_version": {
       "const": 1,
-      "description": "Version of this JSON interface; currently 1. A requirement that carries tests, verification or exception_reason is refused with exit 2: the proof lives in plan.md ## Red targets and ## Reviewed-only exceptions."
+      "description": "Version of this JSON interface; currently 1. A requirement that carries tests, verification or exception_reason is refused with exit 2: the proof lives in plan.md P4/P5 test mappings and P4/P6 review steps."
     },
     "kind": {
       "type": "string",
@@ -35,7 +39,7 @@
     },
     "approvals": {
       "type": "object",
-      "description": "Machine-checked human checkpoint digests, written by task-approve. A stage the task kind lists in required_approvals blocks readiness when missing, with or without this object; for other kinds missing stages block only once this object is present. A stale digest is a gap: approve the stage again.",
+      "description": "Not read. Approval records live in the record file that task-approve writes (schema --name approval-records); this key stays loadable so older files parse. When present and non-empty, task-assess reports the gap 'approvals in task.json are not read; run task-approve for each stage again'; task-approve drops the key.",
       "additionalProperties": false,
       "properties": {
         "intent": {"$ref": "#/$defs/artifactApproval", "description": "Approval of intent.md."},
@@ -77,7 +81,7 @@
               "description": "One entry. Evidence labels required for this outcome; labels must be supplied by selected verification stages."
             },
             "minItems": 0,
-            "description": "Evidence labels required for this outcome; labels must be supplied by selected verification stages. A requirement that plan.md lists under ## Red targets needs at least one label; a waiver in ## Reviewed-only exceptions may leave it empty."
+            "description": "Evidence labels required for this outcome; labels must be supplied by selected verification stages. A requirement that plan.md lists under P5 Red tests needs at least one label; a waiver in P4/P6 review steps may leave it empty."
           },
           "coverage_paths": {
             "type": "array",
@@ -94,7 +98,7 @@
             "type": "string",
             "enum": ["advisory", "gate"],
             "default": "advisory",
-            "description": "advisory (default): the coverage check never blocks completion. gate: complete reads a coverage report from a fresh run and requires every changed executable line in coverage_paths to be covered by a toolchain the repository policy verifies. Requires coverage_paths and at least one planned test in plan.md ## Red targets (assessment gaps)."
+            "description": "advisory (default): the coverage check never blocks completion. gate: complete reads a coverage report from a fresh run and requires every changed executable line in coverage_paths to be covered by a toolchain the repository policy verifies. Requires coverage_paths and at least one planned test in plan.md P5 Red tests (assessment gaps)."
           }
         },
         "required": [
@@ -114,6 +118,27 @@
         "description": "Value for each named entry. Task decision answers keyed by decision name."
       },
       "description": "Task decision answers keyed by decision name."
+    },
+    "breaking_changes": {
+      "type": "array",
+      "description": "Breaking changes the task declares, filled from the approved spec's compatibility section before plan approval. Part of the plan's selection digest: a change after plan approval makes the plan stale. Kind abi-layout is confirmed by check abi-layout --from-task; other kinds stay declared.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "subject", "description", "requirements"],
+        "properties": {
+          "kind": {"type": "string", "minLength": 1, "description": "abi-layout, public-surface or behavior."},
+          "subject": {"type": "string", "minLength": 1, "description": "What breaks; for abi-layout the struct name exactly as the layout report spells it (struct TAG for a tagged struct without a typedef)."},
+          "description": {"type": "string", "minLength": 1, "description": "One line for SDK users: what breaks and what to do."},
+          "requirements": {"type": "array", "items": {"type": "string", "minLength": 1, "description": "Requirement id."}, "description": "Requirements that call for the break."}
+        },
+        "description": "One declared breaking change."
+      }
+    },
+    "preexisting": {
+      "type": "object",
+      "description": "Files already changed when the task began, kept out of its scope by task-init --preexisting carry: path to the Git blob hash recorded then. A file is exempt only while its current blob hash equals the recorded one.",
+      "additionalProperties": {"type": "string", "minLength": 1, "description": "Git blob hash, or deleted for a file that was removed."}
     },
     "unresolved": {
       "type": "array",

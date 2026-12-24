@@ -5,13 +5,13 @@
 //! corroborate roles from local hook receipts; receipts are caller-reported, not authenticated.
 //!
 //! Reviewer receipts and final texts live in the store shared by all worktrees
-//! (`operations::shared_dir`), not in this checkout's `.harness/`. A verdict's text is the text the
+//! (`operations::shared_dir`), not in this checkout's runtime directory. A verdict's text is the text the
 //! host recorded from a subagent of the reviewer's role, read by the harness. A coordinator can still
 //! record a different real reviewer's receipt of the same role, and nothing here proves the verdict
 //! is correct.
 
 use super::{
-    contract::{file_digest, read, Contract, STAGES},
+    contract::{file_digest, read_for, Contract, STAGES},
     documents, patch,
     plan::build as plan,
 };
@@ -82,7 +82,12 @@ pub(super) struct StoredReport {
 /// the host transcript by the hook; the coordinator cannot supply it. Receipts are local, not
 /// authenticated.
 pub(super) fn stored_reports(root: &Path, record: &Record, role: &str) -> Vec<StoredReport> {
-    let since = verified_at(root, record);
+    stored_reports_since(root, verified_at(root, record), role)
+}
+
+/// [`stored_reports`] for receipts written at or after `since` (Unix milliseconds). A deviation
+/// is judged before any verification, so `task-deviation` passes 0.
+pub(super) fn stored_reports_since(root: &Path, since: u128, role: &str) -> Vec<StoredReport> {
     let operation = format!("hook-stop:{role}");
     operations::shared_receipts(root)
         .iter()
@@ -130,7 +135,7 @@ pub(super) fn stored_report_matches(
 }
 
 /// Extract the single fenced `json` envelope from a reviewer's final message.
-fn envelope(text: &str) -> Result<Value> {
+pub(super) fn envelope(text: &str) -> Result<Value> {
     let mut blocks = text.split("```json");
     blocks.next();
     let block = blocks
@@ -252,9 +257,10 @@ pub(super) fn routing_audit(root: &Path, c: &Config, records: &[Record]) -> Valu
 }
 
 /// Choose the profile whose record identifies reviews: the completion profile when selected.
-fn review_profile(c: &Config, profiles: &[String]) -> String {
-    if profiles.contains(&c.completion_profile) {
-        c.completion_profile.clone()
+fn review_profile(c: &Config, kind: &str, profiles: &[String]) -> String {
+    let completion = c.completion_profile_for(kind);
+    if profiles.iter().any(|p| p == completion) {
+        completion.to_owned()
     } else {
         profiles[0].clone()
     }
@@ -279,10 +285,12 @@ pub(super) fn write(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     if !findings.is_array() {
         return Err("--findings must contain a JSON array".into());
     }
-    let task = read(
+    let task = read_for(
+        root,
         active["input"]
             .as_str()
             .ok_or("active task missing input")?,
+        c,
     )?;
     if !task.review_scopes.contains(&scope) {
         return Err(format!("scope {scope} is not required by the active task").into());
@@ -296,7 +304,7 @@ pub(super) fn write(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
             "plan is stale; replan, task-open and re-verify before recording reviews".into(),
         );
     }
-    let profile = review_profile(c, &task.profiles);
+    let profile = review_profile(c, &task.kind, &task.profiles);
     let record = fresh_record(root, c, &profile, Some(&task.baseline), false)?
         .ok_or("review requires fresh passing verification; run task-verify")?;
     let attestation = provenance(root, c, &scope, &record);
@@ -389,7 +397,10 @@ fn approved_artifacts(root: &Path, task: &Contract, input: &str) -> (Vec<Value>,
         let Some(approval) = task.approvals.as_ref().and_then(|a| a.get(stage)) else {
             continue;
         };
-        let current = file_digest(root, &approval.path);
+        let current = file_digest(
+            root,
+            &documents::draft_path(root, &approval.path).to_string_lossy(),
+        );
         let matches = current.as_deref() == Some(approval.digest.as_str());
         if !matches {
             gaps.push(format!(
@@ -401,19 +412,22 @@ fn approved_artifacts(root: &Path, task: &Contract, input: &str) -> (Vec<Value>,
         rows.push(json!({"stage":stage,"path":approval.path,"recorded_digest":approval.digest,"current_digest":current,"matches":matches}));
     }
     let dir = documents::task_directory(root, input);
-    let plan = documents::plan_file(root, task, input).map(|p| documents::relative(root, &p));
+    let plan = documents::plan_file(root, task, input);
     let files = [
         ("plan_file", plan),
-        (
-            "deviations",
-            dir.map(|d| documents::relative(root, &d.join("deviations.md"))),
-        ),
+        ("deviations", dir.map(|d| d.join("deviations.md"))),
     ];
-    for (name, path) in files {
-        let Some(path) = path.filter(|p| !listed.contains(p) && root.join(p).is_file()) else {
+    for (name, absolute) in files {
+        // Shown relative to the drafts root, like an approval path; a file elsewhere keeps its
+        // checkout-relative path.
+        let Some((path, absolute)) = absolute
+            .filter(|p| p.is_file())
+            .map(|p| (documents::drafts_relative(root, &p), p))
+            .filter(|(path, _)| !listed.contains(path))
+        else {
             continue;
         };
-        rows.push(json!({"stage":name,"path":path,"recorded_digest":null,"current_digest":file_digest(root, &path),"matches":null}));
+        rows.push(json!({"stage":name,"path":path,"recorded_digest":null,"current_digest":file_digest(root, &absolute.to_string_lossy()),"matches":null}));
     }
     (rows, gaps)
 }
@@ -434,10 +448,12 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         return Err("--split requires --patch".into());
     }
     let active = active(root)?;
-    let task = read(
+    let task = read_for(
+        root,
         active["input"]
             .as_str()
             .ok_or("active task missing input")?,
+        c,
     )?;
     let input = active["input"].as_str().unwrap_or_default().to_owned();
     let current = plan(root, c, &task, &input)?;
@@ -452,6 +468,7 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
             None => runs.push(json!({"profile":profile,"run_id":null,"missing":"no fresh verification; run task-verify"})),
         }
     }
+    let unfiltered = unfiltered_runs_before_freeze(root, &active, &current["baseline"]);
     let deletions = crate::safeguard::deletion_report(root, c, &task.baseline, &changed);
     let scopes: Vec<_> = task
         .review_scopes
@@ -461,7 +478,7 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     let patch = if make_patch {
         let fingerprint = runs
             .iter()
-            .find(|run| run["profile"] == json!(review_profile(c, &task.profiles)))
+            .find(|run| run["profile"] == json!(review_profile(c, &task.kind, &task.profiles)))
             .and_then(|run| run["source_fingerprint"].as_str())
             .map(str::to_owned);
         let dir = patch::task_dir(
@@ -486,6 +503,15 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         None
     };
     let (approved_artifacts, mut gaps) = approved_artifacts(root, &task, &input);
+    let saved: Value = serde_json::from_slice(&fs::read(
+        active["plan"].as_str().ok_or("active task missing plan")?,
+    )?)?;
+    if saved != current || !super::activation_matches(&active, &saved["plan_hash"]) {
+        gaps.push(format!(
+            "review needs the current bound execution plan: {}",
+            super::plan::comparison(&saved, &current)
+        ));
+    }
     gaps.extend(
         current["assessment"]["gaps"]
             .as_array()
@@ -494,13 +520,16 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
             .filter_map(Value::as_str)
             .map(str::to_owned),
     );
+    let mut preexisting_unchanged = vec![];
     if let Some(entries) = current["edit_paths"].as_array() {
         let entries: Vec<String> = entries
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        gaps.extend(documents::outside_scope(&entries, &changed));
+        let scope = documents::outside_scope(root, &entries, &changed, &task.preexisting);
+        gaps.extend(scope.gaps);
+        preexisting_unchanged = scope.preexisting_unchanged;
     }
     let mut brief = json!({
             "schema_version":1,
@@ -514,7 +543,15 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
             "requirements":current["requirements"],
             "decisions":task.decisions,
             "runs":runs,
+            "unfiltered_runs_before_freeze":unfiltered,
+            "tests_changed_since_red":super::red::tests_changed_since_red(root, &input),
+            "coverage":super::assessment::coverage_summary(root, c, &task),
+            "breaking_changes":super::contract::breaking_statuses(root, &input, &task),
+            "abi_comparison":super::contract::abi_comparison(root, &input),
+            "deviations":super::deviation::summary(root, &input),
+            "amendments":super::amendment::summary(root, &input),
             "changed":changed,
+            "preexisting_unchanged":preexisting_unchanged,
             "large_deletions":deletions,
             "review_scopes":scopes,
             "instruction":"Give each reviewer this brief with full acceptance criteria, the files named in approved_artifacts and a patch file (reviewers have no shell). Resolve every entry in gaps first; a reviewer must not approve around one. Reviewers inspect surrounding code; the brief does not limit reads. Every entry in large_deletions must be confirmed as intended by the requirements; an unrequested large deletion is a blocking finding."
@@ -524,6 +561,75 @@ pub(super) fn brief(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     }
     println!("{}", serde_json::to_string_pretty(&brief)?);
     Ok(0)
+}
+
+/// Count recorded runs per profile, without a tests filter, on the task baseline and finished
+/// before the task was opened (the freeze): a run still going at the freeze did not see the
+/// frozen tree.
+///
+/// A run counts when its `verify.json` names `baseline` as `base_commit`, its profile carries no
+/// `+tests-filter` suffix, and its finish is below `activation` of the active task. The finish is
+/// the nanosecond stamp of its run id (`run-<nanoseconds>-<pid>`) plus `wall_seconds` of its
+/// `timing.json`; a run without that file is judged by the stamp alone. Failed runs count.
+/// Information only, never a gap.
+///
+/// # Parameters
+/// - `root`: Repository root used to resolve paths and execute commands.
+/// - `active`: The active task record written by `task-open`.
+/// - `baseline`: Resolved baseline commit of the task.
+fn unfiltered_runs_before_freeze(
+    root: &Path,
+    active: &Value,
+    baseline: &Value,
+) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    let Some(activation) = active["activation"]
+        .as_str()
+        .and_then(|s| s.parse::<u128>().ok())
+    else {
+        return counts;
+    };
+    let Ok(dirs) = fs::read_dir(crate::state::directory(root).join("runs")) else {
+        return counts;
+    };
+    for dir in dirs.filter_map(std::result::Result::ok) {
+        let name = dir.file_name().to_string_lossy().into_owned();
+        let Some(stamp) = name
+            .strip_prefix("run-")
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|s| s.parse::<u128>().ok())
+        else {
+            continue;
+        };
+        // The finish: the start stamp plus `wall_seconds` of `timing.json`, which the run writes
+        // before its record and its final progress snapshot; without that file (older or
+        // hand-written records) the start stamp.
+        let wall = fs::read(dir.path().join("timing.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|t| t["wall_seconds"].as_f64())
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .unwrap_or(0.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let finished = stamp.saturating_add((wall * 1e9) as u128);
+        if finished >= activation {
+            continue;
+        }
+        let Ok(bytes) = fs::read(dir.path().join("verify.json")) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(profile) = record["profile"].as_str() else {
+            continue;
+        };
+        if record["base_commit"] != *baseline || profile.ends_with("+tests-filter") {
+            continue;
+        }
+        *counts.entry(profile.to_string()).or_insert(0) += 1;
+    }
+    counts
 }
 
 #[cfg(test)]
@@ -550,6 +656,8 @@ mod tests {
             staged: false,
             fingerprint: "f".into(),
             after_fingerprint: "f".into(),
+            tree_before: String::new(),
+            tree_after: String::new(),
             status: "passed".into(),
             changed: vec![],
             stages: vec![],
@@ -587,7 +695,10 @@ mod tests {
 
     /// Write the verification record the worktree's task is bound to; returns the record.
     fn verified_in(wt: &Path, run_id: &str) -> Record {
-        let verify = wt.join(".harness/runs").join(run_id).join("verify.json");
+        let verify = crate::state::directory(wt)
+            .join("runs")
+            .join(run_id)
+            .join("verify.json");
         fs::create_dir_all(verify.parent().unwrap()).unwrap();
         fs::write(&verify, "{}").unwrap();
         record(run_id)
@@ -629,7 +740,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             operations::shared_dir(dir.path()),
-            dir.path().join(".harness/shared")
+            dir.path().join(".git").join("harness-shared")
         );
     }
 

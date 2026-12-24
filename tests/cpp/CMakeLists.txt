@@ -70,10 +70,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # Umbrella header compiles at every supported language level. The expected
-# __cplusplus value is passed in so a silently ignored standard flag fails.
+# language-level value is passed in so a silently ignored standard flag fails.
+# MSVC reports _MSVC_LANG instead of __cplusplus, and its C++11 row builds at
+# the MSVC C++14 floor, so that row expects 201402L.
 foreach(_pair "11;201103L" "14;201402L" "17;201703L")
     list(GET _pair 0 _std)
     list(GET _pair 1 _expect)
+    if(MSVC AND _std STREQUAL "11")
+        set(_expect "201402L")
+    endif()
     pubnub_add_cpp_test(
         test_cpp_header_compile_cxx${_std}
         SOURCES header_compile.cpp
@@ -372,6 +377,35 @@ if(PUBNUB_ENABLE_FILES)
         )
     endif()
 endif()
+
+# Allocation failure injection: links the replacement operator new/delete (support/alloc_hooks.cpp)
+# into the listed targets. ThreadSanitizer's runtime already defines operator new/delete, so under
+# PUBNUB_ENABLE_TSAN the file replaces nothing and the tests that need a failing allocator skip.
+function(pubnub_add_cpp_alloc_hooks)
+    if(PUBNUB_ENABLE_TSAN)
+        set(_pn_under_tsan 1)
+    else()
+        set(_pn_under_tsan 0)
+    endif()
+    foreach(_target ${ARGN})
+        if(TARGET ${_target})
+            target_sources(${_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/support/alloc_hooks.cpp")
+            target_compile_definitions(${_target} PRIVATE PUBNUB_TEST_UNDER_TSAN=${_pn_under_tsan})
+        endif()
+    endforeach()
+endfunction()
+pubnub_add_cpp_alloc_hooks(
+    test_cpp_feature_app_context_ownership_cxx11
+    test_cpp_feature_app_context_ownership_cxx14
+    test_cpp_feature_app_context_ownership_cxx17
+    test_cpp_feature_app_context_ownership_noexcept
+    test_cpp_feature_files_lifetime_cxx11
+    test_cpp_feature_files_lifetime_cxx14
+    test_cpp_feature_files_lifetime_cxx17
+    test_cpp_feature_files_lifetime_noexcept
+    test_cpp_feature_files_lifetime_exc_on_cxx11
+)
+
 pubnub_add_cpp_feature_units(history "${PUBNUB_ENABLE_HISTORY}")
 pubnub_add_cpp_feature_units(message_actions "${PUBNUB_ENABLE_MESSAGE_ACTIONS}")
 pubnub_add_cpp_feature_units(presence "${PUBNUB_ENABLE_PRESENCE}")

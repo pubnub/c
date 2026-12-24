@@ -61,6 +61,10 @@
               "type": "string",
               "description": "One approval stage."
             }
+          },
+          "completion_profile": {
+            "type": "string",
+            "description": "Profile that task completion requires for tasks of this kind; absent means the global completion_profile."
           }
         },
         "required": ["required_coverage", "required_reviews"],

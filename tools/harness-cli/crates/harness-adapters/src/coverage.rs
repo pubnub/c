@@ -191,7 +191,7 @@ fn normalize(path: &Path) -> PathBuf {
 /// # Errors
 /// The reason when no document parses or a document has no `files` array.
 pub fn parse_gcov_json(text: &str, root: &Path) -> std::result::Result<Lcov, String> {
-    let canonical_root = root.canonicalize().ok();
+    let canonical_root = harness_core::paths::canonicalize(root).ok();
     let mut out = Lcov::new();
     let mut docs = 0usize;
     for line in text.lines().filter(|l| l.trim_start().starts_with('{')) {
@@ -1103,7 +1103,7 @@ pub fn contract_scopes(root: &Path) -> BTreeMap<String, Vec<String>> {
     };
     let same_checkout = active["checkout"].as_str().is_some_and(|c| {
         Path::new(c) == root
-            || matches!((fs::canonicalize(c), fs::canonicalize(root)), (Ok(a), Ok(b)) if a == b)
+            || matches!((harness_core::paths::canonicalize(c), harness_core::paths::canonicalize(root)), (Ok(a), Ok(b)) if a == b)
     });
     let Some(input) = active["input"].as_str().filter(|_| same_checkout) else {
         return scopes;

@@ -77,8 +77,7 @@ pub fn paths(bytes: Vec<u8>) -> Vec<String> {
 /// # Parameters
 /// - `path`: Input or output path for this operation.
 pub fn ignored(path: &str) -> bool {
-    path.starts_with(".harness/")
-        || path.contains("/target/")
+    path.contains("/target/")
         || path.contains("/agent-memory/")
         || crate::extensions::client().ignored(path)
         || path.ends_with(".pyc")
@@ -207,6 +206,45 @@ pub fn fingerprint(root: &Path, config: &Config) -> Result<String> {
     Ok(lower_hex(hash.finalize()))
 }
 
+/// Hash of the working tree alone: the tracked and untracked non-ignored paths of
+/// `ls-files --cached --others --exclude-standard`, minus [`ignored`] paths, sorted, each as its
+/// name, a NUL byte and its bytes. A listed file that is missing hashes as `missing`, a symbolic
+/// link as its target text. Nothing else enters: not the policy, the environment or the running
+/// binary, so two different programs that see the same tree compute the same value. Red evidence
+/// binds a run to the tree with it (`tree_before` and `tree_after`).
+pub fn tree_state(root: &Path) -> Result<String> {
+    let mut names = paths(git(
+        root,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?);
+    names.retain(|p| !ignored(p));
+    names.sort();
+    names.dedup();
+    let mut hash = Sha256::new();
+    hash.update(b"tree-state-v1\0");
+    for name in names {
+        hash.update(name.as_bytes());
+        hash.update([0]);
+        let path = root.join(&name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                hash.update(fs::read_link(&path)?.to_string_lossy().as_bytes());
+            }
+            Ok(meta) if meta.is_file() => hash.update(fs::read(&path)?),
+            Ok(_) => {}
+            Err(_) => hash.update(b"missing"),
+        }
+        hash.update([0]);
+    }
+    Ok(lower_hex(hash.finalize()))
+}
+
 /// List sorted, unique changed paths for the baseline or index; include untracked inputs in worktree mode.
 ///
 /// # Parameters
@@ -242,10 +280,24 @@ pub fn changed(root: &Path, since: Option<&str>, staged: bool) -> Result<Vec<Str
     };
     let mut files = paths(bytes);
     if !staged {
-        files.extend(paths(git(
-            root,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-        )?));
+        let base = since.unwrap_or("HEAD");
+        // An untracked file whose bytes equal the baseline's copy was not changed by the task
+        // (it was untracked before the task began); it is no change relative to the baseline.
+        let unchanged_untracked = |path: &str| {
+            git(root, &["rev-parse", "--verify", &format!("{base}:{path}")])
+                .ok()
+                .is_some_and(|in_base| {
+                    git(root, &["hash-object", "--no-filters", "--", path]).ok() == Some(in_base)
+                })
+        };
+        files.extend(
+            paths(git(
+                root,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+            )?)
+            .into_iter()
+            .filter(|path| !unchanged_untracked(path)),
+        );
     }
     files.retain(|p| !ignored(p));
     files.sort();
@@ -284,4 +336,36 @@ pub fn base_commit(root: &Path, since: Option<&str>) -> Result<String> {
         .into());
     }
     Ok(String::from_utf8(output.stdout)?.trim().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_git(root: &Path, args: &[&str]) {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    #[test]
+    fn tree_state_ignores_the_binary_and_ignored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        run_git(root, &["init", "-q"]);
+        fs::write(root.join(".gitignore"), "build/\n").unwrap();
+        fs::write(root.join("a.c"), "int a;\n").unwrap();
+        run_git(root, &["add", "."]);
+        let first = tree_state(root).unwrap();
+        assert_eq!(first.len(), 64, "{first}");
+        fs::create_dir_all(root.join("build")).unwrap();
+        fs::write(root.join("build/out.o"), "object").unwrap();
+        assert_eq!(tree_state(root).unwrap(), first);
+        fs::write(root.join("a.c"), "int a = 1;\n").unwrap();
+        assert_ne!(tree_state(root).unwrap(), first);
+    }
 }

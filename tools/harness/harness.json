@@ -28,7 +28,7 @@
     },
     "phase": {
       "run_mode": "detach",
-      "description": "Build and unit-test curl and socket; run affected-file clang-tidy, C AST rules and the public C surface gate.",
+      "description": "Build and unit-test curl and socket; run affected-file clang-tidy, C AST rules, the public C surface gate and the ABI layout check against the previous release tag.",
       "when": "After each coherent SDK implementation phase and before completion.",
       "stages": [
         "format",
@@ -40,7 +40,8 @@
         "socket-tidy",
         "curl-ast",
         "socket-ast",
-        "public_surface"
+        "public_surface",
+        "abi_layout"
       ],
       "limitations": [
         "No live integration, sanitizer, portability matrix or C++ wrapper consumer coverage."
@@ -83,6 +84,7 @@
         "embedded-host-build",
         "no-retry-test",
         "no-resstr-test",
+        "crypto-mbedtls-test",
         "cpp-off-c-only",
         "curl-c99",
         "socket-c99"
@@ -258,41 +260,74 @@
     },
     "harness": {
       "run_mode": "detach",
-      "description": "Rust formatting, Clippy with warnings denied, then unit and actual-CLI contract tests.",
-      "when": "Changes to harness Rust code, contracts or orchestration policy.",
+      "description": "Repository integration formatting, Clippy and contracts against the installed CLI.",
+      "when": "Changes to PubNub harness checks, contracts or orchestration policy.",
       "stages": [
         "harness-repo-tests",
         "agent-docs"
       ],
       "limitations": [
-        "Rust toolchain and libclang required; does not verify SDK behavior."
+        "Rust toolchain and libclang required. SDK verification runs separately. A change to shared CLI code or build files under tools/harness-cli/ also needs the harness-shared profile."
+      ]
+    },
+    "harness-shared": {
+      "run_mode": "detach",
+      "description": "Format, Clippy and the contract suite of the shared CLI workspace, from source.",
+      "when": "Required when shared CLI code or build files changed (crates/, schemas/, .config/, templates/, fixtures/, Cargo.toml, Cargo.lock, verify.sh under tools/harness-cli/). Select it together with harness.",
+      "stages": [
+        "harness-shared-tests"
+      ],
+      "limitations": [
+        "Takes five to seven minutes. The clean-export check of the shared workspace runs in CI."
+      ]
+    },
+    "harness-shared-focused": {
+      "run_mode": "detach",
+      "description": "Run named Nextest regressions in the shared CLI workspace.",
+      "when": "Use with --tests REGEX for the Rust red/green loop on shared CLI code.",
+      "stages": [
+        "harness-shared-focused-tests"
+      ],
+      "limitations": [
+        "Focused feedback and red-baseline JUnit only. Final task verification uses the harness and harness-shared profiles."
+      ]
+    },
+    "harness-repo-focused": {
+      "run_mode": "detach",
+      "description": "Run named Nextest regressions in the repository harness workspace.",
+      "when": "Use with --tests REGEX for the Rust red/green loop.",
+      "stages": [
+        "harness-repo-focused-tests"
+      ],
+      "limitations": [
+        "Focused feedback and red-baseline JUnit only. Final task verification uses the harness profile."
       ]
     },
     "coverage": {
       "run_mode": "detach",
-      "description": "Advisory changed-line coverage: build the socket lane with LLVM source-based instrumentation in build/harness-coverage, run the pilot unit tests (pn_string, timer_list) and report per changed line whether they executed it.",
+      "description": "Advisory changed-line coverage: build the socket lane with LLVM source-based instrumentation in build/harness-coverage, run the tests the active task's plan names and report per changed line whether they executed it.",
       "when": "Optional, on request, to see which changed production lines a cited test executes. Not part of any task matrix unless a requirement sets coverage_mode gate; advisory by default.",
       "stages": [
         "coverage-report"
       ],
       "limitations": [
-        "Advisory by default: the report stage always exits 0 and supplies no coverage label. A requirement with coverage_mode gate makes complete read this profile's fresh report (see docs/coverage.md).",
+        "Advisory by default: the report stage exits 0 whatever it measures and supplies no coverage label; it exits 2 when the active task's plan cannot be read. A requirement with coverage_mode gate makes complete read this profile's fresh report (see tools/harness/docs/coverage.md).",
         "Clang source-based coverage: Apple clang uses llvm-profdata and llvm-cov on PATH or via xcrun; upstream clang needs llvm tools of the same major version (plain or -N suffixed), else unavailable. For gcc use profile coverage-gcc.",
-        "The pilot cites two core unit tests only; a changed line in any other file reports reason not covered.",
+        "Only the tests named by the active task's plan are run; with no active task or no tested requirement the report claims nothing.",
         "A missing tool, failing test or unreadable diff reports unavailable."
       ]
     },
     "coverage-gcc": {
       "run_mode": "detach",
-      "description": "Advisory changed-line coverage with gcc: build the socket lane with --coverage in build/harness-coverage-gcc (compiler from CC), run the pilot unit tests and report per changed line whether they executed it, reading data with the GNU gcov of the compiler's major version.",
+      "description": "Advisory changed-line coverage with gcc: build the socket lane with --coverage in build/harness-coverage-gcc (compiler from CC), run the tests the active task's plan names and report per changed line whether they executed it, reading data with the GNU gcov of the compiler's major version.",
       "when": "Optional, on request, with CC naming a real gcc. Advisory only: gcc is not in coverage_gate_toolchains, so a gate requirement cannot use this profile.",
       "stages": [
         "coverage-gcc-report"
       ],
       "limitations": [
-        "Advisory only: the report stage always exits 0 and supplies no coverage label.",
+        "Advisory only: the report stage exits 0 whatever it measures and supplies no coverage label; it exits 2 when the active task's plan cannot be read.",
         "Requires CC; a clang CC (including macOS gcc, which is Apple clang) or a gcov of another major version reports unavailable, never a guess.",
-        "The pilot cites two core unit tests only; a changed line in any other file reports reason not covered."
+        "Only the tests named by the active task's plan are run; with no active task or no tested requirement the report claims nothing."
       ]
     },
     "clang": {
@@ -405,9 +440,11 @@
     "build/harness-asan-socket",
     "build/harness-cpp",
     "build/harness-cpp-asan",
+    "build/harness-cpp-exc-on",
     "build/harness-cpp-features-off",
     "build/harness-cpp-off",
     "build/harness-cpp-tsan",
+    "build/harness-crypto-mbedtls",
     "build/harness-curl",
     "build/harness-embedded-host",
     "build/harness-gcc-curl",
@@ -433,11 +470,12 @@
     "embedded-compatibility": "embedded-arch-reviewer"
   },
   "require_review_provenance": true,
+  "repair_extensions": "ask",
   "coverage_gate_toolchains": [
     "c-apple-clang-llvm"
   ],
   "hooks": {
-    "shell_rules": "Shell rules (a denied command still costs a turn):\n- Run harness commands plain, `bash tools/harness.sh CMD`: stdout is the result, the exit code is the verdict.\n- Never pipe or redirect harness output into head, tail, grep, sed, awk, cut or tr. `bootstrap` plain prints its verdict; for fields use `--json | jq`.\n- Discover run and job IDs from command output (`job list`, `status --profile P`).\n- Raw cargo, cmake, prettier and clang-format are denied; use `help --json` to discover the operation.",
+    "shell_rules": "Shell rules (a denied command still costs a turn):\n- Run harness commands plain, `bash tools/harness.sh CMD`: stdout is the result, the exit code is the verdict.\n- Never pipe harness output into head, tail, grep, sed, awk, cut or tr. Redirect it only into the output folder that `paths --json` prints (field `output`), written as that literal path. `bootstrap` plain prints its verdict; for fields use `--json | jq`.\n- Discover run and job IDs from command output (`job list`, `status --profile P`).\n- Raw cargo, cmake, prettier and clang-format are denied; use `help --json` to discover the operation.\n- Never poll an output file or run a sleep or until loop. Wait with one `progress --wait RUN`, or `job wait JOB_ID` with an explicit timeout.\n- Read a failure with `explain RUN --stage ID --json | jq -r '.stages[].diagnostics[]'`, and the end of a raw log with `explain RUN --stage ID --tail 40`.\n- A hook denial is a stop, not a prompt to find another route: a denied command stays denied behind any other program and inside `$( )`, and defining a Git alias is denied. Report BLOCKED with the command tried.",
     "session_context": "Follow CLAUDE.md for routing. Read-only explanations, investigations, planning and commit-message drafts do not need task contracts, builds or reviews. For SDK implementation or explicitly requested task verification, use current contracts, required profiles and independent reviews, then complete. Bootstrap explicitly when needed; hook warnings are not verification success. Use plan/recommend/doctor for checks and self-check/activity for hook receipts.",
     "verification_command": "tools/harness.sh",
     "protected_prefixes": [
@@ -459,14 +497,40 @@
       ".ipp",
       ".tpp",
       ".cmake",
-      ".mk"
+      ".mk",
+      ".in"
     ],
     "protected_names": [
       "CMakeLists.txt",
       "Makefile",
       "makefile",
-      "GNUmakefile"
+      "GNUmakefile",
+      "Kconfig",
+      "Kconfig.projbuild",
+      "CMakePresets.json",
+      "module.yml"
     ],
+    "unprotected_prefixes": [
+      "tools/",
+      "build/",
+      ".git/"
+    ],
+    "read_only_roles": [
+      "embedded-arch-reviewer",
+      "harness-deviation-reviewer",
+      "repair-diagnostician",
+      "repo-investigator",
+      "sdk-contract-reviewer"
+    ],
+    "contract_gate": {
+      "implementation_agents": [
+        "main-codegen-architect",
+        "c-sdk-test-designer"
+      ],
+      "comment_only_agents": [
+        "noncode-editor"
+      ]
+    },
     "protected_bash_paths": [
       ".env",
       ".env.*"
@@ -480,7 +544,9 @@
       "mechanical-editor",
       "repo-investigator",
       "sdk-contract-reviewer",
-      "embedded-arch-reviewer"
+      "embedded-arch-reviewer",
+      "harness-deviation-reviewer",
+      "repair-diagnostician"
     ],
     "repair_roles": [
       "main-codegen-architect"
@@ -604,6 +670,22 @@
           "message": "Run instead: `bash tools/harness.sh check format --file F` or `bash tools/harness.sh verify --profile edit`; format in place with `bash tools/clang-format.sh -i F` (pinned clang-format 22). Plain clang-format is denied."
         },
         {
+          "argv_prefix": [
+            "git",
+            "commit"
+          ],
+          "unless": {
+            "operation": "commit-selection",
+            "argv": [
+              "verify",
+              "--json"
+            ],
+            "json_key": "status",
+            "json_equals": "ok"
+          },
+          "message": "Run instead: `draft-commit-message` skill for the staged files. The skill asks for the picks and records the selection; no current selection record exists for the staged set. Then retry git commit."
+        },
+        {
           "prefixes": [
             "clang-tidy",
             "run-clang-tidy"
@@ -646,7 +728,6 @@
       "tools/harness/",
       "tools/harness.sh",
       ".pre-commit-config.yaml",
-      "tools/c99-check.sh",
       "CLAUDE.md",
       "AGENTS.md",
       "docs/development/",
@@ -657,9 +738,15 @@
       "tools/check-agent-docs.py",
       "tools/check-agent-docs.sh",
       "tools/check-harness-layout.sh",
+      "tools/check-harness-ratchet.py",
+      "tools/harness_policy.py",
       "tools/clang-format.sh",
       "tools/public-surface.sh",
       "tools/public-surface.conf"
+    ],
+    "denied_cli_commands": [
+      "adapter run",
+      "adapter init"
     ],
     "control_editing_roles": [
       "",
@@ -679,14 +766,61 @@
       {
         "event": "PostToolUse",
         "marker": "hook post-edit",
-        "tools": ["Edit", "Write"]
+        "tools": ["Edit", "MultiEdit", "Write", "NotebookEdit"]
+      },
+      {
+        "event": "PostToolUse",
+        "marker": "hook plan-approved",
+        "tools": ["ExitPlanMode"]
       }
-    ]
+    ],
+    "required_permissions": {
+      "deny": [
+        "Read(/.env)",
+        "Read(/.env.*)",
+        "Read(/**/*.pem)",
+        "Read(/**/*.key)",
+        "Read(~/.ssh/**)",
+        "Read(~/.aws/**)",
+        "Read(~/.config/gh/**)",
+        "Edit(/CHANGELOG.md)",
+        "Edit(/.pubnub.yml)",
+        "Bash(tools/public-surface.sh --update*)",
+        "Bash(bash tools/public-surface.sh --update*)"
+      ],
+      "ask": [
+        "Edit(/tools/harness.sh)",
+        "Edit(/tools/harness/harness.json)",
+        "Edit(/tools/harness/policy/**)",
+        "Edit(/tools/check-harness-ratchet.py)",
+        "Edit(/.pre-commit-config.yaml)",
+        "Edit(/.github/workflows/**)",
+        "Bash(ssh *)",
+        "Bash(scp *)",
+        "Bash(nrfutil device *)",
+        "Bash(west flash *)",
+        "Bash(gh pr merge *)",
+        "Bash(gh repo *)",
+        "Bash(gh api *)",
+        "Bash(git commit)",
+        "Bash(git commit *)",
+        "Bash(git * commit)",
+        "Bash(git * commit *)",
+        "Bash(bash tools/harness.sh task-archive *)",
+        "Bash(bash tools/harness.sh task-attempt *--extend*)",
+        "Bash(bash tools/harness.sh task-open *--replace*)",
+        "Bash(bash tools/harness.sh prune *--apply*)"
+      ],
+      "allow": [
+        "Bash(bash tools/harness.sh *)"
+      ]
+    }
   },
   "source_roots": [
     "src",
     "include"
   ],
+  "max_parallel_stages": 4,
   "recommendation_rules": [
     {
       "profiles": [
@@ -706,6 +840,23 @@
     },
     {
       "profiles": [
+        "harness-shared"
+      ],
+      "reason": "Shared CLI source changed; its own suite must pass.",
+      "prefixes": [
+        "tools/harness-cli/crates/",
+        "tools/harness-cli/schemas/",
+        "tools/harness-cli/.config/",
+        "tools/harness-cli/templates/",
+        "tools/harness-cli/fixtures/",
+        "tools/harness-cli/Cargo.toml",
+        "tools/harness-cli/Cargo.lock",
+        "tools/harness-cli/verify.sh"
+      ],
+      "required": true
+    },
+    {
+      "profiles": [
         "portable"
       ],
       "reason": "Headers/build policy may affect configurations and C compatibility.",
@@ -719,7 +870,8 @@
       "names": [
         "CMakeLists.txt",
         "CMakePresets.json",
-        "CMakeUserPresets.json"
+        "CMakeUserPresets.json",
+        "Kconfig"
       ],
       "intents": [
         "portability",
@@ -839,6 +991,18 @@
         "plan"
       ]
     },
+    "harness": {
+      "completion_profile": "harness",
+      "required_decisions": [],
+      "fixed_decisions": {},
+      "required_coverage": [],
+      "required_reviews": [],
+      "required_approvals": [
+        "intent",
+        "spec",
+        "plan"
+      ]
+    },
     "sdk": {
       "required_decisions": [],
       "fixed_decisions": {},
@@ -868,6 +1032,59 @@
       ],
       "coverage": "{{coverage}}",
       "description": "Compile and link the {{lane}} configuration after its configure stage."
+    },
+    "check-effective": {
+      "argv": [
+        "{harness}",
+        "check",
+        "effective",
+        "--build",
+        "build/harness-{{lane}}",
+        "--report",
+        "{run}/{{lane}}-effective.json",
+        "{{expect}}"
+      ],
+      "needs": [
+        "{{lane}}-build"
+      ],
+      "coverage": "{{coverage}}",
+      "report": "{run}/{{lane}}-effective.json",
+      "description": "Assert the generated cache and compiler settings for the {{lane}} lane."
+    },
+    "check-test": {
+      "argv": [
+        "{harness}",
+        "check",
+        "test",
+        "--build",
+        "build/harness-{{lane}}",
+        "--report",
+        "{run}/{{lane}}-test.json",
+        "--jobs",
+        "{jobs}",
+        "{{select}}"
+      ],
+      "needs": "{{needs}}",
+      "coverage": "{{coverage}}",
+      "report": "{run}/{{lane}}-test.json",
+      "description": "Run the registered tests for the {{lane}} lane."
+    },
+    "cmake-configure": {
+      "argv": [
+        "cmake",
+        "--preset",
+        "{{preset}}",
+        "-B",
+        "build/harness-{{lane}}",
+        "{{defines}}"
+      ],
+      "needs": [
+        "format",
+        "lint",
+        "cmake-format"
+      ],
+      "coverage": [],
+      "description": "Configure the {{lane}} lane."
     }
   },
   "stage_instances": {
@@ -958,6 +1175,16 @@
         ]
       },
       "description": "Compile and link full feature profile with retry disabled after configuration."
+    },
+    "crypto-mbedtls-build": {
+      "template": "cmake-build",
+      "bindings": {
+        "lane": "crypto-mbedtls",
+        "coverage": [
+          "crypto-mbedtls-compile-link"
+        ]
+      },
+      "description": "Compile and link full feature profile with the MbedTLS crypto provider after configuration."
     },
     "cpp-off-build": {
       "template": "cmake-build",
@@ -1056,7 +1283,8 @@
     ],
     "options": {
       "tidy_major": 22,
-      "prettier_version": "3.6.2"
+      "prettier_version": "3.6.2",
+      "gersemi_version": "0.27.4"
     },
     "fingerprint_files": [
       "tools/harness/target/release/pubnub-checks",

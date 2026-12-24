@@ -29,9 +29,18 @@ Workflow:
   task-verify [--jobs N] [--reuse-fresh] [--detach [--json]]
     Run EVERY profile of the active task with its baseline; --reuse-fresh uses existing accepted
     evidence. Unix --detach returns a job ID.
-  job status|wait|cancel JOB_ID [--timeout SECONDS] [--json]
+  job list [--limit N] | status|wait|cancel JOB_ID [--timeout SECONDS] [--json]
     Named task-job lifecycle; a wait timeout does not stop the worker.
   timings [--limit N] [--json]   Recorded wall/stage times; stage sums are not elapsed wall time.
+                                 With --steps [--run RUN] [--stage ID] [--top N]: largest gaps
+                                 between timestamped log lines per stage.
+    Largest gaps between timestamped stage log lines (default top 10; text unless --json). A gap
+    is the time from a line to the next one; a long gap usually means silent work (download,
+    compile, link), not a slow line.
+  prune [--runs-keep N] [--jobs-keep N] [--iterations-keep N] [--edit-calls-days D]
+        [--commands-days D] [--activity-max-bytes B] [--apply] [--json]
+    Preview (removal only with --apply) of expired runs, jobs, iterations, edit-call and command
+    folders; defaults 50, 50, 20, 14, 14, no activity limit. Referenced or unreadable entries stay.
   usage-report --input FILE [--input FILE ...] [--json]
     Deduplicated observed message usage, not billing.
   progress [--wait] [--timeout SECONDS] [--json] [RUN]
@@ -43,7 +52,8 @@ Workflow:
 
 Task operations:
   self-check [--json]   Installation and hook receipts, not build verification.
-  task-open --input TASK.json --plan PLAN.json --reviews-dir DIR [--json]
+  task-open --input TASK.json --plan PLAN.json --reviews-dir DIR [--replace] [--json]
+    Refuses while another unarchived task is active in this checkout; --replace selects this one.
   complete [--json]   Evaluate active task, verification and all reviews; read-only.
   activity [--limit N] [--json]   Recent CLI and hook receipts.
   compare --input PAIRS.json [--output REPORT.json] [--json]
@@ -54,19 +64,56 @@ Task operations:
   task-plan --input TASK.json --output PLAN.json [--json]
   task-status --input TASK.json --plan PLAN.json [--review REVIEW.json ...] [--json]
   paths [--json]
-    Locate runtime, task drafts, and shared evidence.
+    Locate runtime, the output folder for command output, task drafts, and shared evidence.
   task-archive --id TASK --summary FILE [--json]
     Copy the Markdown handoff and passing evidence for the current plan to shared local history.
+  task-outcome --id TASK [--json]
+    Render the active task's outcome from its records only (requirements with test results and
+    run IDs, profiles, plan hash, changed paths, deviations of this task), print it and store
+    outcome.md in the task folder. task-archive runs this step first and stores it in the entry.
   task-history [--limit N] [--task ID] [--json]
     To preview retention use --prune-keep N; add --apply to prune.
     List archived completions. Use --entry ENTRY by itself to read the full handoff.
-  task-init --kind KIND [--id ID] [--baseline REF] [--json]
-    Scaffold .harness/tasks/ID/task.json; placeholders stay assessment gaps. Also checkpoints the
-    working tree and lists protected files holding uncommitted work.
+  task-init --kind KIND [--id ID] [--baseline REF] [--preexisting adopt|carry] [--json]
+    Scaffold DRAFTS/ID/task.json (DRAFTS is the drafts root from `paths`); placeholders stay
+    assessment gaps. Also checkpoints the working tree and lists protected files holding
+    uncommitted work. A tree with uncommitted changes is refused (reason dirty_tree) unless
+    --preexisting adopt (they become task changes) or carry (they stay out of scope while their
+    bytes are unchanged; needs the HEAD baseline) is given.
   task-approve --input TASK.json --stage intent|spec|plan --approver-ref REF --decision TEXT [--json]
-    Record the human's approval of .harness/tasks/ID/STAGE.md in task.json (path, digest,
-    prerequisites, decision). Run it only after the human approved that exact file; earlier stages
-    must be recorded and current. It never approves anything by itself.
+    Record the human's approval of DRAFTS/ID/STAGE.md in task.json (path relative to DRAFTS,
+    digest, prerequisites, decision). Run it only after the human approved that exact file; earlier
+    stages must be recorded and current. The plan stage also refuses changes outside the plan's
+    Edit paths and a red baseline that cannot be verified. It never approves anything by itself.
+  task-red --input TASK.json --run RUN --case TEST=TEXT [--case TEST=TEXT]... [--json]
+    Record Red from one focused verify run or iterate report: each planned test is classified
+    red, build-red, green, skipped or not-run; the named case must be in the run's logs, and the
+    run must be bound to the tree as it is now. Writes the task's Red record and red-record.md.
+    Exit 1 lists the planned tests without a valid entry.
+  task-deviation --entry D-n [--reviewer-report AGENT_ID | --apply | --revoke] [--json]
+    Record the harness-deviation-reviewer's stored reply for the newest ## D-n rK block of the
+    active task's deviations.md, bound to the block's SHA-256. Any verdict is recorded; complete
+    refuses an applied entry without an APPROVE of its current text. Exit 2 writes nothing.
+    --apply applies an approved class 3d entry as an amendment (its Adds paths and Test changes)
+    after the CLI checks the limits. --revoke removes the amendment of the entry; an entry whose
+    renamed test a later amendment renamed again is revoked after that one. Run task-plan and
+    task-open again after either.
+  task-attempt --input TASK.json (--loop requirement|verification|review --item ITEM
+      (--result failed|passed [--hypothesis TEXT --change TEXT] [--run RUN] [--stage STAGE]
+      | --diagnosis [--reviewer-report AGENT_ID] | --extend --decision TEXT) | --list) [--json]
+    Record one repair approach on a problem: a requirement id, profile/stage for verification, or
+    a review finding id. After two failed approaches the problem needs the stored reply of the
+    repair-diagnostician seat (--diagnosis); after a failed final attempt, or a diagnosis that is
+    inconclusive, has no receipt or needs the engineer, it is blocked and only the engineer
+    extends it (--extend). The policy value repair_extensions can refuse an extension: stop
+    repairing the item then and report it. Whether a change was a new approach is the recorder's
+    decision.
+    Expected Red, a stale freeze record, a missing tool or a blocked stage, an interrupted job,
+    waiting, an evidence request and reruns of an intermittent failure are not approaches; do not
+    record them as failed. --result passed needs a verification run that passed for the present
+    tree with at least one stage that ran (not all not applicable) and started after the
+    problem's last failure (a focused --tests run counts); the attempt
+    stores its id. Rewrites attempts.md. A refusal exits 1 and writes nothing.
   checkpoint [--id NAME | --list | --dirty] [--json]
     Commit the whole working tree to refs/harness/checkpoint/NAME. A name is create-only: an
     existing one is refused (exit 2). --dirty only lists the protected files holding uncommitted
@@ -75,7 +122,7 @@ Task operations:
     List per-edit backups or restore a file.
   task-brief [--patch [--split top-level]] [--json]
     Reviewer handoff for the active task: requirements, run IDs, evidence, changes. Read-only
-    unless --patch: that writes .harness/tasks/ID/changes.diff (baseline to worktree, untracked
+    unless --patch: that writes DRAFTS/ID/changes.diff (baseline to worktree, untracked
     files included, real Git index untouched) and changes.json (fingerprint, sha256, bytes per
     path); --split adds one patch per top-level directory. task-review records the patch sha256
     and complete reports a mismatch.
@@ -121,7 +168,7 @@ Verification:
          [--detach]
     --tests REGEX uses the registered test adapter filter (focused red/green loop); the record is
     not completion evidence for the profile.
-    Defaults: configured completion profile, HEAD baseline, 2 jobs.
+    Defaults: configured completion profile, HEAD baseline, jobs: machine cores, at most 8.
     --since changes analysis scope; it does not narrow the configured test suites.
     --staged selects index paths; builds still use worktree files (check index first).
     --clean removes only selected, declared harness-owned build directories.
@@ -142,7 +189,7 @@ files, diagnostics and log paths):
   Repository-specific checks are advertised by the selected adapter (capabilities --repository).
 
 Host events:
-  hook session-start|prompt-start|pre-tool|post-edit|stop|session-end|subagent-start|subagent-stop [--json]
+  hook session-start|prompt-start|pre-tool|post-edit|stop|session-end|subagent-start|subagent-stop|plan-approved [--json]
     Translate one host event; stdout is the client protocol, --json changes nothing.
 
 Use the configured repository launcher or installed harness executable.
@@ -278,7 +325,7 @@ pub fn plan(c: &Config, profile: &str, all: bool, details: bool) -> Result<Value
         profiles.insert(name, json!({"info":c.profile_info.get(name),"run_mode":c.profile_info.get(name).and_then(|i|i.run_mode.as_deref()),"stages":selected,"stage_details":if details {Some(stages)} else {None},"coverage":coverage,"require_env":required_env,"iterable":iterable.iter().any(|p| p == name)}));
     }
     Ok(
-        json!({"schema_version":1,"kind":"profiles","task_kinds":c.task_types.keys().collect::<Vec<_>>(),"completion_profile":c.completion_profile,"defaults":{"baseline":"HEAD","jobs":2},"profiles":profiles,"intents":c.recommendation_rules.iter().flat_map(|r| &r.intents).collect::<BTreeSet<_>>(),"configuration":"tools/harness/harness.json","note":"Stages are a dependency graph; array order is not execution order. Commands contain placeholders. No checks were executed."}),
+        json!({"schema_version":1,"kind":"profiles","task_kinds":c.task_types.keys().collect::<Vec<_>>(),"completion_profile":c.completion_profile,"defaults":{"baseline":"HEAD","jobs":"machine cores, at most 8"},"profiles":profiles,"intents":c.recommendation_rules.iter().flat_map(|r| &r.intents).collect::<BTreeSet<_>>(),"configuration":"tools/harness/harness.json","note":"Stages are a dependency graph; array order is not execution order. Commands contain placeholders. No checks were executed."}),
     )
 }
 
@@ -318,14 +365,7 @@ pub fn recommend(
     for rule in &c.recommendation_rules {
         let matched: Vec<_> = files
             .iter()
-            .filter(|path| {
-                rule.prefixes.iter().any(|p| path.starts_with(p))
-                    || rule.suffixes.iter().any(|s| path.ends_with(s))
-                    || rule
-                        .names
-                        .iter()
-                        .any(|n| path.rsplit('/').next() == Some(n.as_str()))
-            })
+            .filter(|path| rule.matches_path(path))
             .collect();
         let intent_match: Vec<_> = intents
             .iter()
@@ -333,7 +373,12 @@ pub fn recommend(
             .collect();
         if !matched.is_empty() || !intent_match.is_empty() {
             for profile in &rule.profiles {
-                reasons.entry(profile.clone()).or_default().push(json!({"reason":rule.reason,"matched_path_count":matched.len(),"matched_paths":matched.iter().take(10).collect::<Vec<_>>(),"matched_intents":intent_match}));
+                let mut reason = json!({"reason":rule.reason,"matched_path_count":matched.len(),"matched_paths":matched.iter().take(10).collect::<Vec<_>>(),"matched_intents":intent_match});
+                if rule.required {
+                    // `complete` refuses a task whose changed paths match without this profile.
+                    reason["required"] = json!(true);
+                }
+                reasons.entry(profile.clone()).or_default().push(reason);
             }
         }
     }

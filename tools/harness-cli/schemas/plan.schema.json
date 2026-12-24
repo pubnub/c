@@ -60,7 +60,7 @@
     },
     "requirements": {
       "type": "array",
-      "description": "Task requirements with proof derived from plan.md: verification (tested when listed under ## Red targets, reviewed_only when under ## Reviewed-only exceptions), tests (the CTest names in row order) and exception_reason. Bound by plan_hash, so a plan.md edit changes the plan.",
+      "description": "Task requirements with proof derived from plan.md: verification (tested when listed under P5 Red tests, reviewed_only when under P4/P6 review steps), tests (the CTest names in row order) and exception_reason. Bound by plan_hash, so a plan.md edit changes the plan.",
       "items": {
         "type": "object",
         "properties": {
@@ -70,8 +70,8 @@
           "coverage_paths": {"type": "array", "items": {"type": "string", "description": "One path or directory prefix."}, "description": "Paths from task.json; absent when not set."},
           "coverage_mode": {"type": "string", "enum": ["advisory", "gate"], "description": "Mode from task.json; absent when not set."},
           "verification": {"type": "string", "enum": ["tested", "reviewed_only"], "description": "Derived from plan.md."},
-          "tests": {"type": "array", "items": {"type": "string", "minLength": 1, "description": "One planned CTest name."}, "description": "CTest names from plan.md ## Red targets, matched by exact equality with junit testcase names; empty for reviewed_only."},
-          "exception_reason": {"type": "string", "description": "Reason from plan.md ## Reviewed-only exceptions; present only for reviewed_only."}
+          "tests": {"type": "array", "items": {"type": "string", "minLength": 1, "description": "One planned CTest name."}, "description": "CTest names from plan.md P5 Red tests, matched by exact equality with junit testcase names; empty for reviewed_only."},
+          "exception_reason": {"type": "string", "description": "Reason from plan.md P4/P6 review steps; present only for reviewed_only."}
         },
         "required": ["id", "outcome", "evidence_required", "verification", "tests"],
         "additionalProperties": false,
@@ -105,7 +105,7 @@
         },
         "unverified_static": {
           "type": "array",
-          "description": "Planned tests (plan.md ## Red targets) whose exact name is not a literal in the tests/ CMake files; informational, since complete verifies every planned name against passing junit results.",
+          "description": "Planned tests (plan.md P5 Red tests) whose exact name is not a literal in the tests/ CMake files; informational, since complete verifies every planned name against passing junit results.",
           "items": {
             "type": "object",
             "properties": {
@@ -139,14 +139,17 @@
       "properties": {
         "task_json": {"type": ["string", "null"], "description": "Digest of task.json bytes."},
         "plan_md": {"type": ["string", "null"], "description": "Digest of plan.md bytes; null when no plan.md applies."},
-        "approvals": {"type": ["string", "null"], "description": "sha256 of the canonical approvals block; null when task.json has none."}
+        "approvals": {"type": ["string", "null"], "description": "sha256 of the canonical approval records loaded from the record file (schema --name approval-records); null when there are none. An approvals key in task.json is not read."},
+        "red_baseline": {"type": ["string", "null"], "description": "Digest of red-baseline.md at verification freeze."},
+        "deviations": {"type": ["string", "null"], "description": "Digest of deviations.md at verification freeze."},
+        "amendments": {"type": "string", "description": "Git blob hash of the amendment record at verification freeze; present only while the task has an amendment."}
       },
       "required": ["task_json", "plan_md", "approvals"],
       "additionalProperties": false
     },
     "edit_paths": {
       "type": ["array", "null"],
-      "description": "Checkout-relative files and DIR/ prefixes parsed from plan.md '## Edit paths'; null when no plan.md applies. A changed path outside them is reported by task-brief and complete.",
+      "description": "Checkout-relative files and DIR/ prefixes parsed from plan.md 'P2 Edit paths'; null when no plan.md applies. A changed path outside them is reported by task-brief and complete.",
       "items": {"type": "string", "description": "One edit path or directory prefix ending with a slash."}
     },
     "plan_hash": {

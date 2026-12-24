@@ -8,10 +8,13 @@
   the other config and provider structs that callers fill, and the result structs returned by value.
   Within a major version do not add, remove, reorder or resize their members, including appended
   members: binaries built against the old header allocate and initialize the old layout.
-- Change these layouts only in a major release whose PR body records the break and its migration
-  steps. Place a new member next to the member it relates to. The public-surface gate counts an
-  appended member as an addition, so this rule is the only check for it (owner:
+- Change these layouts only in a major release, or when the task declares the break in its spec;
+  either way the PR body records the break and its migration steps. Place a new member next to the
+  member it relates to. The `abi_layout` stage of the `phase` profile checks this and fails on a
+  break the task did not declare (owner:
   docs/engineering/30-documentation-release-and-change-rules.md § Release and compatibility policy).
+- Prefer a compatible design. Do not add a near-duplicate struct or function only to avoid a break.
+  When a break is the right design, declare it in the spec; the commit entry then carries it.
 - Avoid ABI-breaking struct layout exposure in public headers.
 - Provide portability macros in a single compatibility header.
 - Use symbol visibility controls for shared builds.

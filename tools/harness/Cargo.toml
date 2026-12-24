@@ -17,6 +17,9 @@ shell-words="1"
 clang={version="2",features=["runtime","clang_10_0"]}
 harness-adapters={path="../harness-cli/crates/harness-adapters"}
 ctrlc="3"
+# Windows: `libclang()` in checks/lib.rs keeps the loaded libclang for the life of the process.
+[target.'cfg(windows)'.dependencies]
+clang-sys={version="1",features=["runtime","clang_10_0"]}
 [dev-dependencies]
 tempfile="3"
 

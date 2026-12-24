@@ -79,7 +79,7 @@ pub fn report(paths: &[String]) -> Result<i32> {
     let mut records: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
     let mut files = std::collections::BTreeSet::new();
     for path in paths {
-        let path = fs::canonicalize(path)?;
+        let path = crate::paths::canonicalize(path)?;
         if !files.insert(path.clone()) {
             continue;
         }

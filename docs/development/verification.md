@@ -15,6 +15,10 @@
 - **CI/release.** Required platform, toolchain, device and service checks. Evidence role:
   merge/release readiness.
 
+Do not run an unfiltered profile after each requirement. Per requirement use `iterate` for SDK code
+and the focused profile for harness Rust. Unfiltered profiles run at a component milestone and once
+at the freeze, through `task-verify`. The task brief shows how many ran before the freeze.
+
 Use the edit hook result directly. Run a focused test when behavior changes or to reproduce a
 failure. Do not run edit, commit or phase as a preflight for git commit. Git runs the staged checks
 once: index guard, applicable format, secret and documentation hooks, and mechanical lint for
@@ -41,7 +45,7 @@ independent review remains a distinct responsibility and must be reported unavai
 ```sh
 bash tools/harness.sh check format --file include/pubnub/cpp/future.hpp
 bash tools/harness.sh check lint --file include/pubnub/cpp/future.hpp
-bash tools/harness.sh iterate --profile cpp --target test_cpp_future_cxx11 --tests '^test_cpp_future_cxx11$' --jobs 4
+bash tools/harness.sh iterate --profile cpp --target test_cpp_future_cxx11 --tests '^test_cpp_future_cxx11$'
 ```
 
 Use the real CMake target and CTest name from the affected tests; the example is not a discovery
@@ -50,7 +54,7 @@ final-profile consumers, drift and broad lint. Find its report under `iterations
 directory from `paths --json`. Iteration evidence cannot satisfy `complete`. A zero-match,
 skipped-only or failed test report is non-success. Choose a single-lane profile:
 `plan --all --summary --json` marks the profiles `iterate` accepts with `iterable`, and a refusal
-lists them.
+lists them. `--jobs` defaults to the machine's cores, at most 8.
 
 `verify --tests REGEX` retains the profile's complete dependency graph; it is not the default
 edit-loop command. If a single-target iteration passes, run the required unfiltered profile at its
@@ -68,19 +72,20 @@ Run `check`, `iterate` and `verify --profile edit` in the foreground. Start ever
 (including `--tests` runs) and every `task-verify` with `--detach`. Start exactly one waiter in the
 same step, using `progress --wait RUN` or `job wait JOB_ID` with an explicit timeout; do not end a
 turn with a detached job that has no waiter. If the host moves a call to the background anyway, wait
-with one `progress --wait` instead of polling.
+with one `progress --wait` instead of polling. `harness-shared` takes five to seven minutes and is
+required when shared CLI code or build files changed.
 
 For one long profile:
 
 ```sh
-bash tools/harness.sh verify --profile cpp-tsan --jobs 4 --detach
+bash tools/harness.sh verify --profile cpp-tsan --detach
 bash tools/harness.sh progress --wait RUN_ID
 ```
 
 Use the ID printed by the first command. For final task verification, after task-plan/task-open:
 
 ```sh
-bash tools/harness.sh task-verify --reuse-fresh --jobs 4 --detach
+bash tools/harness.sh task-verify --reuse-fresh --detach
 bash tools/harness.sh job wait JOB_ID --timeout 3600
 ```
 
@@ -120,11 +125,12 @@ Read the compact verdict. Use `explain RUN_ID --stage STAGE_ID` for bounded diag
 evaluates acceptance and required reviews. Job status is not review approval.
 
 - **Output.** Never pipe harness output into grep, head, tail, cut, awk, sed or tr, and never
-  replace an exit status with a later successful command (owner: AGENTS.md § Validation). Read a
-  failure from `explain RUN_ID --stage STAGE_ID --json | jq -r '.stages[].diagnostics[]'` first; the
-  parsed diagnostics usually name the failing test or compiler error. Use `explain ... --tail 40`
-  for the end of a raw log and `--offset N --limit N` for a window. Read full logs only for
-  diagnosis.
+  replace an exit status with a later successful command. Redirects stay inside the runtime
+  directory, in the output folder that `paths --json` prints (field `output`) (owner: AGENTS.md §
+  Validation). Read a failure from
+  `explain RUN_ID --stage STAGE_ID --json | jq -r '.stages[].diagnostics[]'` first; the parsed
+  diagnostics usually name the failing test or compiler error. Use `explain ... --tail 40` for the
+  end of a raw log and `--offset N --limit N` for a window. Read full logs only for diagnosis.
 - **Waiting.** Do not use Monitor, ps/pgrep, temporary output files or sleep loops to wait for
   harness verification. Host-created output files are not a job protocol.
 - **Durations.** Use `timings --limit 20` for recorded stage durations; stage-time sums are not
@@ -134,7 +140,7 @@ evaluates acceptance and required reviews. Job status is not review approval.
 
 If no harness operation does what you need, STOP. Do not run the raw tool and do not change the
 harness unless the task explicitly authorizes harness work (owner: AGENTS.md § Validation). Put this
-block in the report; inside a task the same text goes to `.harness/tasks/ID/tooling-gap.md`:
+block in the report; inside a task the same text goes to `<drafts>/ID/tooling-gap.md`:
 
 ```text
 Tooling gap
@@ -151,7 +157,9 @@ Follow [task-workflow.md](task-workflow.md) for requirements, plans and review o
 checks separately from CI-pending checks. A sanitizer failure is retained evidence; a clean rerun
 never erases an unresolved race. Reviewers inspect the final source or an explicitly reviewed delta.
 
-Detailed SDK lane coverage: [coverage](../../tools/harness/docs/coverage.md). Only when changing
+Detailed SDK lane coverage: [coverage](../../tools/harness/docs/coverage.md). After a public header
+change, the ABI layout check, a stage of the `phase` profile, is described in
+[ABI layout report](../../tools/harness/docs/coverage.md#abi-layout-report). Only when changing
 harness policy, checks, hooks or implementation, read
 [harness maintenance](../../tools/harness/docs/maintenance.md). Running SDK verification does not
 require verifying the CLI implementation.

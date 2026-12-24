@@ -142,7 +142,8 @@ pub fn scope_changed(changed: &Changed, scopes: &[String]) -> Changed {
 
 /// Judge one gated requirement against the coverage reports of fresh records.
 ///
-/// Rule: a report entry exists for the requirement (entries named with its id, else every entry);
+/// Rule: a report entry exists for the requirement (entries named with its id; entries of other
+/// requirements never count);
 /// no entry is `unavailable`; every entry's toolchain is in `verified`; every changed executable
 /// line in `paths` is `covered by test`; a changed translation unit the report lacks is missing;
 /// a `reason not covered` line is missing and names `file:line`. Non-executable changed lines
@@ -168,13 +169,17 @@ pub fn judge_gate(
         .iter()
         .flat_map(|r| r["requirements"].as_array().into_iter().flatten())
         .collect();
-    let own: Vec<&Value> = all.iter().copied().filter(|e| e["id"] == id).collect();
-    let entries = if own.is_empty() { all } else { own };
+    // Only the requirement's own entries count: another requirement's lines prove nothing here.
+    let entries: Vec<&Value> = all.into_iter().filter(|e| e["id"] == id).collect();
     let mut problems = vec![];
     let (mut covered, mut not_covered, mut unavailable, mut non_executable) = (0, 0, 0, 0);
-    if entries.is_empty() {
+    if reports.is_empty() {
         problems.push(format!(
             "{id}: gate has no fresh coverage report; select a profile whose stage writes one"
+        ));
+    } else if entries.is_empty() {
+        problems.push(format!(
+            "{id}: no coverage entry for this requirement; the coverage stage must run for this task"
         ));
     }
     let mut usable = vec![];
@@ -318,6 +323,30 @@ mod tests {
         assert!(p[0].contains(UNKNOWN_TOOLCHAIN), "{p:?}");
         let (_, p) = judge_gate("R1", &paths(), &changed(), &[], &[V.to_owned()]);
         assert!(p[0].contains("no fresh coverage report"));
+    }
+
+    #[test]
+    fn gate_with_no_entry_for_the_requirement_is_a_gap_not_a_fallback() {
+        // Another requirement's entry covers the changed lines; R1 must not borrow it.
+        let other = report(
+            json!({"id":"pilot","toolchain":V,"reported_files":["src/a.c"],
+            "lines":[{"file":"src/a.c","line":2,"result":COVERED},
+                     {"file":"src/a.c","line":3,"result":COVERED}]}),
+        );
+        let (v, p) = judge_gate("R1", &paths(), &changed(), &[&other], &[V.to_owned()]);
+        assert_eq!(
+            p,
+            ["R1: no coverage entry for this requirement; the coverage stage must run for this task"],
+            "{p:?}"
+        );
+        assert_ne!(v["result"], COVERED);
+        // A fresh report with no entries at all is the same problem, not "no fresh report".
+        let empty = json!({"kind":REPORT_KIND,"requirements":[]});
+        let (_, p) = judge_gate("R1", &paths(), &changed(), &[&empty], &[V.to_owned()]);
+        assert!(
+            p[0].contains("no coverage entry for this requirement"),
+            "{p:?}"
+        );
     }
 
     #[test]

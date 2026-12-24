@@ -20,14 +20,14 @@ use std::{
 /// Sidecar file name inside the task directory.
 const SIDECAR: &str = "changes.json";
 
-/// Task directory for patch files: the directory of `task.json` when it is `.harness/tasks/ID`,
+/// Task directory for patch files: the directory of `task.json` when it is `<drafts root>/ID`,
 /// otherwise a stable directory derived from the task hash.
 pub(super) fn task_dir(root: &Path, input: &str, task_hash: &str) -> PathBuf {
-    let tasks = root.join(".harness/tasks");
-    let tasks = fs::canonicalize(&tasks).unwrap_or(tasks);
-    let input = fs::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input));
+    let tasks = super::documents::drafts_root(root);
+    let tasks = crate::paths::canonicalize(&tasks).unwrap_or(tasks);
+    let input = crate::paths::canonicalize(input).unwrap_or_else(|_| PathBuf::from(input));
     match input.parent() {
-        Some(parent) if parent.parent() == Some(tasks.as_path()) => parent.to_path_buf(),
+        Some(parent) if crate::paths::directly_in(parent, &tasks) => parent.to_path_buf(),
         _ => tasks.join(format!("adhoc-{}", &task_hash[..task_hash.len().min(12)])),
     }
 }
@@ -183,7 +183,7 @@ pub(super) struct Binding<'a> {
 }
 
 /// Write `changes.diff` and `changes.json` (plus one `changes-GROUP.diff` per top-level directory
-/// with `split`). Untracked, non-ignored files are included; `.harness` is excluded.
+/// with `split`). Untracked, non-ignored files are included; harness state lives in the Git directory, outside the tree.
 pub(super) fn build(root: &Path, dir: &Path, bind: &Binding, split: bool) -> Result<Value> {
     fs::create_dir_all(dir)?;
     let index = dir.join("review.index");
@@ -191,21 +191,6 @@ pub(super) fn build(root: &Path, dir: &Path, bind: &Binding, split: bool) -> Res
     let pieces = (|| -> Result<Vec<(String, Vec<u8>)>> {
         run(root, &index, &["read-tree", bind.baseline])?;
         run(root, &index, &["add", "-A", "--", "."])?;
-        // Harness state never belongs in a review patch, ignored or not. An exclude pathspec
-        // would make `add` fail when .harness is ignored, so remove it from the private index.
-        run(
-            root,
-            &index,
-            &[
-                "rm",
-                "-r",
-                "-q",
-                "--cached",
-                "--ignore-unmatch",
-                "--",
-                ".harness",
-            ],
-        )?;
         let names = paths(run(
             root,
             &index,

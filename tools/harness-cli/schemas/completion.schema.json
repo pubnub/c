@@ -15,6 +15,21 @@
       ],
       "description": "Hash binding evidence or approval to a specific execution plan; null when unavailable."
     },
+    "plan_comparison": {
+      "type": "object",
+      "description": "Saved and live plan identities and the top-level fields that differ.",
+      "properties": {
+        "saved_hash": {"type": ["string", "null"], "description": "Hash of the execution plan on disk."},
+        "current_hash": {"type": ["string", "null"], "description": "Hash recomputed from current execution inputs."},
+        "changed_fields": {
+          "type": "array",
+          "description": "Top-level fields that differ between saved and current execution plans.",
+          "items": {"type": "string", "description": "One differing execution plan field name."}
+        }
+      },
+      "required": ["saved_hash", "current_hash", "changed_fields"],
+      "additionalProperties": false
+    },
     "requirements": {
       "type": "array",
       "items": {
@@ -27,12 +42,12 @@
           },
           "verified": {
             "type": "boolean",
-            "description": "For tested requirements: every evidence label passed and every planned test (plan.md ## Red targets, matched by exact CTest name) passed in a fresh run. For reviewed_only: true by its plan.md exception; reviewer approvals are checked separately. Not an independent semantic proof of the outcome."
+            "description": "For tested requirements: every evidence label passed and every planned test (plan.md P5 Red tests, matched by exact CTest name) passed in a fresh run. For reviewed_only: true by its plan.md exception; reviewer approvals are checked separately. Not an independent semantic proof of the outcome."
           },
           "verification": {
             "type": "string",
             "enum": ["tested", "reviewed_only"],
-            "description": "How this requirement is verified, derived from plan.md: tested when listed under ## Red targets, reviewed_only when under ## Reviewed-only exceptions."
+            "description": "How this requirement is verified, derived from plan.md: tested when listed under P5 Red tests, reviewed_only when under P4/P6 review steps."
           },
           "coverage_mode": {
             "type": "string",
@@ -58,13 +73,13 @@
           },
           "exception_reason": {
             "type": ["string", "null"],
-            "description": "Reason from plan.md ## Reviewed-only exceptions for a reviewed_only requirement; null for tested requirements."
+            "description": "Reason from plan.md P4/P6 review steps for a reviewed_only requirement; null for tested requirements."
           },
           "tests": {
             "type": "array",
             "items": {
               "type": "object",
-              "description": "One entry. A planned test (plan.md ## Red targets) and whether it passed in fresh evidence.",
+              "description": "One entry. A planned test (plan.md P5 Red tests) and whether it passed in fresh evidence.",
               "required": ["name", "passed"],
               "properties": {
                 "name": {"type": "string", "minLength": 1, "description": "Planned CTest test name from plan.md."},
@@ -144,6 +159,11 @@
         "description": "One entry. Unmet conditions preventing task completion."
       },
       "description": "Unmet conditions preventing task completion. Includes assessment gaps (missing approvals, placeholders, red targets) and 'changed outside plan edit paths: PATH' entries; resolve each named item and rerun task-plan, task-open and task-verify as the entry says."
+    },
+    "preexisting_unchanged": {
+      "type": "array",
+      "description": "Informational. Paths exempt from the Edit paths check because task-init --preexisting carry recorded them and their bytes still match.",
+      "items": {"type": "string", "description": "One exempt changed path."}
     },
     "note": {
       "type": "string",
