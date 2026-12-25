@@ -743,7 +743,10 @@ typedef struct pn_macos_dns_state {
     uint8_t       v4_count;
     uint8_t       complete;
     uint8_t       error;
-    DNSServiceRef service_ref;
+    DNSServiceRef v4_ref;
+    DNSServiceRef v6_ref;
+    uint8_t       v4_done;
+    uint8_t       v6_done;
 } pn_macos_dns_state_t;
 
 #include "pubnub/pubnub_compat.h"
@@ -762,17 +765,23 @@ static void macos_dns_callback(DNSServiceRef          sd_ref,
 {
     pn_macos_dns_state_t* st = (pn_macos_dns_state_t*)context;
 
-    (void)sd_ref;
     (void)interface_index;
     (void)hostname;
     (void)ttl;
 
-    if (kDNSServiceErr_NoError != error_code) {
-        if (!(flags & kDNSServiceFlagsMoreComing)) {
-            st->error    = (0 == st->count) ? 1 : 0;
-            st->complete = 1;
-        }
+    /* Each address family is resolved by its own query, so a family without
+       records (or with a failed lookup) cannot end the other family's lookup. */
+    uint8_t* query_done;
+    if (NULL != sd_ref && sd_ref == st->v4_ref) {
+        query_done = &st->v4_done;
+    } else if (NULL != sd_ref && sd_ref == st->v6_ref) {
+        query_done = &st->v6_done;
+    } else {
         return;
+    }
+
+    if (kDNSServiceErr_NoError != error_code) {
+        goto check_done;
     }
 
     if (st->count >= PUBNUB_CFG_MAX_DNS_RESULTS) {
@@ -798,9 +807,24 @@ static void macos_dns_callback(DNSServiceRef          sd_ref,
 
 check_done:
     if (!(flags & kDNSServiceFlagsMoreComing)) {
+        *query_done = 1;
+    }
+    if (st->v4_done && st->v6_done) {
         pn_sort_addrs_ipv4_first(st->addrs, st->count);
         st->error    = (0 == st->count) ? 1 : 0;
         st->complete = 1;
+    }
+}
+
+static void macos_dns_release_refs(pn_macos_dns_state_t* st)
+{
+    if (NULL != st->v4_ref) {
+        DNSServiceRefDeallocate(st->v4_ref);
+        st->v4_ref = NULL;
+    }
+    if (NULL != st->v6_ref) {
+        DNSServiceRefDeallocate(st->v6_ref);
+        st->v6_ref = NULL;
     }
 }
 
@@ -820,33 +844,49 @@ static int macos_dns_resolve_start(const pn_socket_platform_ops_t* self,
 
     pn_macos_dns_state_t* st = (pn_macos_dns_state_t*)dns_ctx;
 
-    if (NULL != st->service_ref) {
-        DNSServiceRefDeallocate(st->service_ref);
-    }
+    macos_dns_release_refs(st);
 
-    st->count       = 0;
-    st->v4_count    = 0;
-    st->complete    = 0;
-    st->error       = 0;
-    st->service_ref = NULL;
+    st->count    = 0;
+    st->v4_count = 0;
+    st->complete = 0;
+    st->error    = 0;
+    st->v4_done  = 0;
+    st->v6_done  = 0;
 
-    DNSServiceProtocol protocol = kDNSServiceProtocol_IPv4;
-    if (PUBNUB_ENABLE_IPV6) {
-        protocol |= kDNSServiceProtocol_IPv6;
-    }
-
-    DNSServiceErrorType err = DNSServiceGetAddrInfo(&st->service_ref,
+    /* One query per family: a single dual-protocol query may deliver the
+       IPv6 answers alone first, and a missing record for one family must
+       not end the lookup of the other. */
+    DNSServiceErrorType err = DNSServiceGetAddrInfo(&st->v4_ref,
                                                     0,
                                                     kDNSServiceInterfaceIndexAny,
-                                                    protocol,
+                                                    kDNSServiceProtocol_IPv4,
                                                     hostname,
                                                     macos_dns_callback,
                                                     st);
+    if (kDNSServiceErr_NoError != err || NULL == st->v4_ref) {
+        st->v4_ref  = NULL;
+        st->v4_done = 1;
+    }
 
-    if (kDNSServiceErr_NoError != err || NULL == st->service_ref) {
+    if (PUBNUB_ENABLE_IPV6) {
+        err = DNSServiceGetAddrInfo(&st->v6_ref,
+                                    0,
+                                    kDNSServiceInterfaceIndexAny,
+                                    kDNSServiceProtocol_IPv6,
+                                    hostname,
+                                    macos_dns_callback,
+                                    st);
+        if (kDNSServiceErr_NoError != err || NULL == st->v6_ref) {
+            st->v6_ref  = NULL;
+            st->v6_done = 1;
+        }
+    } else {
+        st->v6_done = 1;
+    }
+
+    if (st->v4_done && st->v6_done) {
         st->error    = 1;
         st->complete = 1;
-        return 0;
     }
 
     return 0;
@@ -859,33 +899,57 @@ static int macos_dns_resolve_poll(const pn_socket_platform_ops_t* self, void* dn
     pn_macos_dns_state_t* st = (pn_macos_dns_state_t*)dns_ctx;
 
     if (st->complete) {
-        if (NULL != st->service_ref) {
-            DNSServiceRefDeallocate(st->service_ref);
-            st->service_ref = NULL;
-        }
+        macos_dns_release_refs(st);
         return st->error ? -1 : 1;
     }
 
-    if (NULL == st->service_ref) {
+    if (NULL == st->v4_ref && NULL == st->v6_ref) {
         return -1;
     }
 
-    int dns_fd = DNSServiceRefSockFD(st->service_ref);
-    if (dns_fd < 0) {
-        st->error    = 1;
-        st->complete = 1;
-        return -1;
+    DNSServiceRef refs[2];
+    struct pollfd pfds[2];
+    nfds_t        open_count = 0;
+
+    if (NULL != st->v4_ref) {
+        int fd = DNSServiceRefSockFD(st->v4_ref);
+        if (fd < 0) {
+            st->error    = 1;
+            st->complete = 1;
+            return -1;
+        }
+        refs[open_count]         = st->v4_ref;
+        pfds[open_count].fd      = fd;
+        pfds[open_count].events  = POLLIN;
+        pfds[open_count].revents = 0;
+        ++open_count;
+    }
+    if (NULL != st->v6_ref) {
+        int fd = DNSServiceRefSockFD(st->v6_ref);
+        if (fd < 0) {
+            st->error    = 1;
+            st->complete = 1;
+            return -1;
+        }
+        refs[open_count]         = st->v6_ref;
+        pfds[open_count].fd      = fd;
+        pfds[open_count].events  = POLLIN;
+        pfds[open_count].revents = 0;
+        ++open_count;
     }
 
-    struct pollfd pfd = {.fd = dns_fd, .events = POLLIN, .revents = 0};
-    int           sel = poll(&pfd, 1, 0);
-    if (sel > 0 && (pfd.revents & POLLIN)) {
-        DNSServiceProcessResult(st->service_ref);
+    int sel = poll(pfds, open_count, 0);
+    if (sel > 0) {
+        nfds_t i;
+        for (i = 0; i < open_count; ++i) {
+            if (pfds[i].revents & POLLIN) {
+                DNSServiceProcessResult(refs[i]);
+            }
+        }
     }
 
     if (st->complete) {
-        DNSServiceRefDeallocate(st->service_ref);
-        st->service_ref = NULL;
+        macos_dns_release_refs(st);
         return st->error ? -1 : 1;
     }
 
@@ -922,10 +986,7 @@ static void macos_dns_resolve_cancel(const pn_socket_platform_ops_t* self,
 
     pn_macos_dns_state_t* st = (pn_macos_dns_state_t*)dns_ctx;
 
-    if (NULL != st->service_ref) {
-        DNSServiceRefDeallocate(st->service_ref);
-        st->service_ref = NULL;
-    }
+    macos_dns_release_refs(st);
 }
 
 #endif /* !PUBNUB_ENABLE_CUSTOM_DNS && __APPLE__ */

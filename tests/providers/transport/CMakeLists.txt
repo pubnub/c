@@ -314,12 +314,18 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
             SOURCES socket/test_network_change.c
             LIBS pubnub
         )
+        pubnub_add_unit_test(
+            test_provider_transport_socket_dual_stack_request
+            SOURCES socket/test_dual_stack_request.c
+            LIBS pubnub
+        )
         # Give each test the same feature-test macros that platform_posix.c needs.
         # _DARWIN_C_SOURCE keeps BSD symbols visible on Apple platforms when _POSIX_C_SOURCE is set.
         set(_pn_posix_tests
             test_provider_transport_socket_high_fd
             test_provider_transport_socket_ipv6_fallback
             test_provider_transport_socket_network_change
+            test_provider_transport_socket_dual_stack_request
         )
         if(PUBNUB_ENABLE_CUSTOM_DNS)
             list(APPEND _pn_posix_tests test_provider_transport_socket_dns_txn_id)
@@ -354,6 +360,33 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
                 $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
                 $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
         )
+    endif()
+
+    # Apple getaddrinfo_async callback tests: one target per case, selected by PN_MACOS_DNS_CASE.
+    if(APPLE AND NOT PUBNUB_ENABLE_CUSTOM_DNS)
+        set(_pn_macos_dns_case_names ipv6_first no_record ipv6_cap)
+        foreach(_pn_macos_dns_case RANGE 1 3)
+            math(EXPR _pn_macos_dns_index "${_pn_macos_dns_case} - 1")
+            list(GET _pn_macos_dns_case_names ${_pn_macos_dns_index} _pn_macos_dns_name)
+            set(_pn_macos_dns_target test_provider_transport_socket_macos_dns_${_pn_macos_dns_name})
+            pubnub_add_unit_test(
+                ${_pn_macos_dns_target}
+                SOURCES socket/test_macos_dns_callback.c
+                LIBS pubnub
+            )
+            target_include_directories(
+                ${_pn_macos_dns_target}
+                PRIVATE ${PN_PROVIDERS_SRC_DIR}/transport/socket/platform
+            )
+            target_compile_definitions(
+                ${_pn_macos_dns_target}
+                PRIVATE
+                    PN_MACOS_DNS_CASE=${_pn_macos_dns_case}
+                    _POSIX_C_SOURCE=200809L
+                    _DEFAULT_SOURCE
+                    _DARWIN_C_SOURCE
+            )
+        endforeach()
     endif()
 
     # Windows socket platform ops tests (Windows targets only)
