@@ -1,0 +1,11 @@
+# Recorded from pubnub/rust master .github/workflows/run-validations.yml (run lines only).
+name: run-validations
+jobs:
+  format:
+    steps:
+      - name: Run cargo fmt tool to check if code are well formatted
+        run: cargo fmt --check --verbose --all
+  lint:
+    steps:
+      - name: Run cargo clippy tool
+        run: cargo clippy --workspace --all-targets --features="full" -- -D warnings

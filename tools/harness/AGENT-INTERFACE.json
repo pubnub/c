@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "operator_guide": "README.md",
+  "entry_point": "bash tools/harness.sh",
+  "command_index_argv": [
+    "help",
+    "--json"
+  ],
+  "command_detail_argv": [
+    "help",
+    "--json",
+    "--command",
+    "COMMAND"
+  ],
+  "profiles_argv": [
+    "plan",
+    "--all",
+    "--summary",
+    "--json"
+  ],
+  "task_policy_argv": [
+    "inspect",
+    "--section",
+    "tasks",
+    "--json"
+  ],
+  "repository_checks_argv": [
+    "capabilities",
+    "--repository",
+    "--summary"
+  ],
+  "native_operations_argv": [
+    "capabilities",
+    "--adapter",
+    "LANGUAGE",
+    "--summary"
+  ],
+  "policy": "tools/harness/harness.json",
+  "shared_software": "tools/harness-cli",
+  "maintenance_scope": "Only inspect/change shared implementation for an explicitly authorized harness task.",
+  "native_operation_detail_argv": [
+    "capabilities",
+    "--adapter",
+    "LANGUAGE",
+    "--operation",
+    "OPERATION"
+  ]
+}

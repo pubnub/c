@@ -21,12 +21,12 @@
 /**
  * @brief Canonical SDK identifier used in the pnsdk query parameter.
  *
- * Format: `<OS>-PubNub-C-core/MAJOR.MINOR.PATCH`. Assembled at
+ * Format: `<OS>-PubNub-C/MAJOR.MINOR.PATCH`. Assembled at
  * preprocessing time via string-literal concatenation, so it has
  * no runtime cost. Override via -DPUBNUB_SDK_IDENTIFIER="..." if needed.
  */
 #ifndef PUBNUB_SDK_IDENTIFIER
-#define PUBNUB_SDK_IDENTIFIER    PUBNUB_SDK_PLATFORM "-PubNub-C-core/" PUBNUB_SDK_VERSION
+#define PUBNUB_SDK_IDENTIFIER    PUBNUB_SDK_PLATFORM "-PubNub-C/" PUBNUB_SDK_VERSION
 #endif
 
 /* Wire feature toggles (PUBNUB_ENABLE_*).
@@ -231,6 +231,16 @@
 #define PUBNUB_CFG_HTTP_MAX_PATH_SEGMENTS @PUBNUB_CFG_HTTP_MAX_PATH_SEGMENTS@
 #endif
 
+/**
+ * Size of the fixed per-request array of query parameters.
+ *
+ * Feature parameters and middleware parameters (up to 5 per request) share
+ * this array. The limit applies per REST call, not as a total across calls.
+ * A request that would exceed it fails with @c PUBNUB_ERR_BUFFER_TOO_SMALL.
+ * Raise it in the build when a feature needs more: history needs 13
+ * (cmake/features.cmake raises a smaller value to 13), and set_state needs 7,
+ * or 8 with the heartbeat parameter.
+ */
 #ifndef PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS
 #define PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS @PUBNUB_CFG_HTTP_MAX_QUERY_PARAMS@
 #endif

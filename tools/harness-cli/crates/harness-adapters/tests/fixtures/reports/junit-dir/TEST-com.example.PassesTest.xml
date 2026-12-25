@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written in the Gradle JUnit XML layout (gradle not installed here). -->
+<testsuite name="com.example.PassesTest" tests="2" skipped="1" failures="0" errors="0">
+  <testcase name="passes" classname="com.example.PassesTest" time="0.01"/>
+  <testcase name="skips" classname="com.example.PassesTest" time="0.00"><skipped/></testcase>
+</testsuite>

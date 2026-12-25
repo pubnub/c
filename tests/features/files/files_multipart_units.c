@@ -218,7 +218,7 @@ static void boundary_generation_produces_24_alphanumeric_chars(void** state)
     for (size_t i = 0; i < 24; ++i) {
         char c     = boundary[i];
         int  valid = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-                 || (c >= '0' && c <= '9');
+                  || (c >= '0' && c <= '9');
         assert_true(valid);
     }
 }

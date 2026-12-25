@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "completion_profile": "phase",
+  "source_roots": [
+    "src",
+    "include",
+    "tests",
+    "lib",
+    "spec",
+    "test",
+    "Sources",
+    "Tests"
+  ],
+  "profiles": {
+    "phase": [
+      "format",
+      "test"
+    ],
+    "minitest": [
+      "minitest-test"
+    ]
+  },
+  "stages": {
+    "format": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"ruby\",\"operation\":\"format\",\"options\":{\"paths\":[\"lib\",\"spec\",\"test\"]}}",
+        "--report",
+        "{run}/format.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [],
+      "coverage": [],
+      "report": "{run}/format.json"
+    },
+    "test": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"ruby\",\"operation\":\"test-rspec\",\"options\":{\"paths\":[\"spec\"]}}",
+        "--report",
+        "{run}/test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [],
+      "coverage": [
+        "unit-tests"
+      ],
+      "report": "{run}/test.json"
+    },
+    "minitest-test": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"ruby\",\"operation\":\"test-minitest\",\"options\":{\"files\":[\"test/arithmetic_test.rb\"]}}",
+        "--report",
+        "{run}/minitest-test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [],
+      "coverage": [
+        "unit-tests"
+      ],
+      "report": "{run}/minitest-test.json"
+    }
+  },
+  "owned_build_dirs": [],
+  "client_hooks_required": false,
+  "launcher_required": false,
+  "hooks": {
+    "require_task": true
+  },
+  "fingerprint_env": [
+    "CC",
+    "CXX",
+    "SDKROOT",
+    "RUSTFLAGS",
+    "RUSTUP_TOOLCHAIN",
+    "PYTHONPATH",
+    "RUBYOPT",
+    "BUNDLE_GEMFILE"
+  ],
+  "fingerprint_tools": [
+    "ruby",
+    "bundle"
+  ],
+  "task_types": {
+    "change": {
+      "required_decisions": [],
+      "fixed_decisions": {},
+      "required_coverage": [
+        "unit-tests"
+      ],
+      "required_reviews": [
+        "general",
+        "compatibility"
+      ]
+    }
+  },
+  "review_roles": {}
+}

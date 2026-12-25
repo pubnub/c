@@ -1,0 +1,227 @@
+{
+  "stages": {
+    "curl-tidy": {
+      "argv": [
+        "{harness}",
+        "check",
+        "tidy",
+        "--build",
+        "build/harness-curl",
+        "--jobs",
+        "{jobs}",
+        "--report",
+        "{run}/curl-tidy.json"
+      ],
+      "needs": [
+        "curl-configure"
+      ],
+      "coverage": [
+        "affected-curl-analysis"
+      ],
+      "report": "{run}/curl-tidy.json",
+      "description": "Run clang-tidy on affected production inputs in the hosted curl transport compilation database."
+    },
+    "curl-c99": {
+      "argv": [
+        "{harness}",
+        "check",
+        "c99",
+        "--build",
+        "build/harness-curl"
+      ],
+      "needs": [
+        "curl-configure"
+      ],
+      "coverage": [
+        "curl-c99-syntax"
+      ],
+      "description": "Check C99 syntax compatibility of production C entries for hosted curl transport; no C++ coercion."
+    },
+    "socket-tidy": {
+      "argv": [
+        "{harness}",
+        "check",
+        "tidy",
+        "--build",
+        "build/harness-socket",
+        "--jobs",
+        "{jobs}",
+        "--report",
+        "{run}/socket-tidy.json"
+      ],
+      "needs": [
+        "socket-configure"
+      ],
+      "coverage": [
+        "affected-socket-analysis"
+      ],
+      "report": "{run}/socket-tidy.json",
+      "description": "Run clang-tidy on affected production inputs in the hosted socket transport compilation database."
+    },
+    "socket-c99": {
+      "argv": [
+        "{harness}",
+        "check",
+        "c99",
+        "--build",
+        "build/harness-socket"
+      ],
+      "needs": [
+        "socket-configure"
+      ],
+      "coverage": [
+        "socket-c99-syntax"
+      ],
+      "description": "Check C99 syntax compatibility of production C entries for hosted socket transport; no C++ coercion."
+    },
+    "curl-ast": {
+      "argv": [
+        "{harness}",
+        "check",
+        "ast",
+        "--build",
+        "build/harness-curl",
+        "--report",
+        "{run}/curl-ast.json"
+      ],
+      "needs": [
+        "curl-configure"
+      ],
+      "coverage": [
+        "affected-curl-ast-rules"
+      ],
+      "report": "{run}/curl-ast.json",
+      "description": "Enforce repository AST rules on affected production inputs for hosted curl transport."
+    },
+    "socket-ast": {
+      "argv": [
+        "{harness}",
+        "check",
+        "ast",
+        "--build",
+        "build/harness-socket",
+        "--report",
+        "{run}/socket-ast.json"
+      ],
+      "needs": [
+        "socket-configure"
+      ],
+      "coverage": [
+        "affected-socket-ast-rules"
+      ],
+      "report": "{run}/socket-ast.json",
+      "description": "Enforce repository AST rules on affected production inputs for hosted socket transport."
+    },
+    "public_surface": {
+      "argv": [
+        "bash",
+        "tools/public-surface.sh",
+        "c-header-snapshot"
+      ],
+      "needs": [
+        "socket-configure"
+      ],
+      "coverage": [],
+      "description": "Fail on removed or changed public C declarations against the baseline ref in tools/public-surface.conf; additions, including members appended at the end of a struct, pass and print a stderr notice. Uses the generated config.h of the socket lane."
+    },
+    "abi_layout": {
+      "argv": [
+        "{harness}",
+        "check",
+        "abi-layout",
+        "--fail-on-break",
+        "--from-task",
+        "--report",
+        "{run}/abi-layout.json"
+      ],
+      "needs": [],
+      "report": "{run}/abi-layout.json",
+      "coverage": [],
+      "description": "Fail on a public struct layout break that the task did not declare."
+    }
+  },
+  "stage_instances": {
+    "curl-configure": {
+      "template": "cmake-configure",
+      "bindings": {
+        "lane": "curl",
+        "preset": "dev",
+        "defines": [
+          "-DPUBNUB_PROVIDER_TRANSPORT=curl",
+          "-DPUBNUB_ENABLE_ASAN=OFF",
+          "-DPUBNUB_ENABLE_UBSAN=OFF",
+          "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ]
+      },
+      "description": "Configure hosted curl transport; prepares the build tree for this selected lane."
+    },
+    "curl-effective": {
+      "template": "check-effective",
+      "bindings": {
+        "lane": "curl",
+        "expect": [
+          "--expect",
+          "PUBNUB_PROVIDER_TRANSPORT=curl"
+        ],
+        "coverage": []
+      },
+      "description": "Assert generated cache/compiler settings for hosted curl transport before accepting its evidence."
+    },
+    "curl-test": {
+      "template": "check-test",
+      "bindings": {
+        "lane": "curl",
+        "select": [],
+        "needs": [
+          "curl-effective"
+        ],
+        "coverage": [
+          "native-curl-unit-tests"
+        ]
+      },
+      "description": "Run registered tests for hosted curl transport."
+    },
+    "socket-configure": {
+      "template": "cmake-configure",
+      "bindings": {
+        "lane": "socket",
+        "preset": "dev",
+        "defines": [
+          "-DPUBNUB_PROVIDER_TRANSPORT=socket",
+          "-DPUBNUB_ENABLE_ASAN=OFF",
+          "-DPUBNUB_ENABLE_UBSAN=OFF",
+          "-DPUBNUB_BUILD_INTEGRATION_TESTS=OFF",
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ]
+      },
+      "description": "Configure hosted socket transport; prepares the build tree for this selected lane."
+    },
+    "socket-effective": {
+      "template": "check-effective",
+      "bindings": {
+        "lane": "socket",
+        "expect": [
+          "--expect",
+          "PUBNUB_PROVIDER_TRANSPORT=socket"
+        ],
+        "coverage": []
+      },
+      "description": "Assert generated cache/compiler settings for hosted socket transport before accepting its evidence."
+    },
+    "socket-test": {
+      "template": "check-test",
+      "bindings": {
+        "lane": "socket",
+        "select": [],
+        "needs": [
+          "socket-effective"
+        ],
+        "coverage": [
+          "native-socket-unit-tests"
+        ]
+      },
+      "description": "Run registered tests for hosted socket transport."
+    }
+  }
+}

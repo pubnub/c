@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:approval-records:1",
+  "title": "Harness approval records",
+  "description": "Approval records of one task, at <runtime>/records/approvals/<task id>.json (runtime as printed by paths --json; the task id is the name of the folder that holds task.json). Written only by task-approve, which also resets later stages on re-approval; agents cannot write the runtime folder. task-init removes the file of its id, task-archive copies it into the archive entry and removes it. A missing file approves no stage; an unreadable file, invalid JSON or a wrong shape approves no stage and is an assessment gap.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "intent": {
+      "$ref": "#/$defs/artifactApproval",
+      "description": "Approval of intent.md."
+    },
+    "spec": {
+      "$ref": "#/$defs/artifactApproval",
+      "description": "Approval of spec.md."
+    },
+    "plan": {
+      "$ref": "#/$defs/artifactApproval",
+      "description": "Approval of plan.md."
+    }
+  },
+  "$defs": {
+    "artifactApproval": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Recorded approval for the exact artifact bytes, or null while pending.",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "digest",
+        "approver_ref",
+        "prerequisites"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Markdown path relative to the drafts root, for example ID/spec.md."
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "description": "Git blob digest from hash-object --no-filters."
+        },
+        "approver_ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reference to explicit human approval."
+        },
+        "prerequisites": {
+          "type": "array",
+          "description": "Earlier approved digests in intent, spec order.",
+          "items": {
+            "type": "string",
+            "description": "One upstream approval digest."
+          }
+        },
+        "decision": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The human's decision text recorded by task-approve; optional so older records stay valid. Do not write it by hand: run task-approve after the human approves."
+        },
+        "authority": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Who decided; task-approve writes engineer. Optional so older records stay valid; an absent value reads as engineer."
+        },
+        "provenance": {
+          "enum": [
+            "caller-attested",
+            "host-approved",
+            "prompt-required"
+          ],
+          "description": "How the approval is known; task-approve writes caller-attested, the caller's statement of the engineer's decision. Optional so older records stay valid; an absent value reads as caller-attested."
+        },
+        "selection_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Plan stage only: lower-case hex SHA-256 of the canonical verification selection (profiles, and per requirement evidence_required, coverage_paths and coverage_mode) when the plan was approved. A later change makes the plan approval stale. Optional so older records stay valid; a record without it is never staled by this check. Do not write it by hand: task-approve records it."
+        },
+        "rules": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Intent stage only: the rules version of the CLI when the intent was first approved, carried forward on re-approval. Absent means 0. Gates that need a later version (coverage_paths for a tested requirement needs 1) do not apply to the task. Do not write it by hand: task-approve records it."
+        }
+      }
+    }
+  }
+}

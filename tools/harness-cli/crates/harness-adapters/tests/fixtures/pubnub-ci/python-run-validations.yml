@@ -1,0 +1,7 @@
+# Recorded from pubnub/python master .github/workflows/run-validations.yml (run lines only).
+name: run-validations
+jobs:
+  lint:
+    steps:
+      - name: Ruff lint
+        run: ruff check .

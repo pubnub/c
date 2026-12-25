@@ -80,11 +80,11 @@ static void build_path_should_populate_seven_segments_for_plain_channel(void** s
 
     const uint8_t                 serialized[] = "\"hello\"";
     const pn_signal_path_inputs_t inputs       = {
-              .publish_key    = "pub-c-key",
-              .subscribe_key  = "sub-c-key",
-              .channel        = "my-channel",
-              .serialized     = serialized,
-              .serialized_len = sizeof(serialized) - 1,
+        .publish_key    = "pub-c-key",
+        .subscribe_key  = "sub-c-key",
+        .channel        = "my-channel",
+        .serialized     = serialized,
+        .serialized_len = sizeof(serialized) - 1,
     };
     pn_signal_url_encoded_t url_encoded = {0};
 
@@ -115,12 +115,12 @@ static void build_path_should_percent_encode_channel_with_reserved_chars(void** 
 
     const uint8_t                 serialized[] = "\"x\"";
     const pn_signal_path_inputs_t inputs       = {
-              .publish_key   = "pub",
-              .subscribe_key = "sub",
+        .publish_key   = "pub",
+        .subscribe_key = "sub",
         /* Space + slash + hash all require percent-encoding. */
-              .channel        = "room/topic #1",
-              .serialized     = serialized,
-              .serialized_len = sizeof(serialized) - 1,
+        .channel        = "room/topic #1",
+        .serialized     = serialized,
+        .serialized_len = sizeof(serialized) - 1,
     };
     pn_signal_url_encoded_t url_encoded = {0};
 
@@ -144,11 +144,11 @@ static void build_path_should_percent_encode_message_payload(void** state)
 
     const uint8_t                 serialized[] = "\"hello world\"";
     const pn_signal_path_inputs_t inputs       = {
-              .publish_key    = "pub",
-              .subscribe_key  = "sub",
-              .channel        = "ch",
-              .serialized     = serialized,
-              .serialized_len = sizeof(serialized) - 1,
+        .publish_key    = "pub",
+        .subscribe_key  = "sub",
+        .channel        = "ch",
+        .serialized     = serialized,
+        .serialized_len = sizeof(serialized) - 1,
     };
     pn_signal_url_encoded_t url_encoded = {0};
 

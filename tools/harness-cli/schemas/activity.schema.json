@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:activity:1",
+  "title": "Harness activity",
+  "type": "object",
+  "properties": {
+    "events": {
+      "type": "array",
+      "description": "Most recent receipts of this checkout and the shared store, oldest first.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "store": {
+            "enum": ["local", "shared"],
+            "description": "local: this checkout's activity log. shared: the store all worktrees of the repository read."
+          },
+          "time_unix_ms": {
+            "type": "integer",
+            "description": "Milliseconds since the Unix epoch when the receipt was written."
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process that wrote the receipt."
+          },
+          "operation": {
+            "type": "string",
+            "description": "CLI command, hook:EVENT, hook-role:ROLE or hook-decision."
+          },
+          "status": {
+            "type": "string",
+            "description": "invoked, received, reported, warned or the hook event name for a decision."
+          },
+          "decision": {
+            "enum": ["deny"],
+            "description": "Only on hook-decision receipts: what the pre-tool guard decided."
+          },
+          "rule": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: the guard rule that fired, such as output-filter or tool-guard."
+          },
+          "tool": {
+            "type": "string",
+            "description": "hook-decision and hook:pre-tool receipts: the host tool the call named; empty when the event names none."
+          },
+          "session": {
+            "type": "string",
+            "description": "hook-decision and hook:pre-tool receipts: the first 16 hex characters of the SHA-256 of the session id (of unknown when the event has none); never the id itself."
+          },
+          "role": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: the reported role, a configured role, unattributed or other."
+          },
+          "program": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: for Bash, the file name of the program of the first clause; empty for other tools and for a command that does not split. Never an argument or a path."
+          },
+          "harness_command": {
+            "type": "string",
+            "description": "Only on hook-decision receipts whose first clause runs the harness program: its command word when it is a CLI command or bootstrap, other for any other word; absent without a command word."
+          },
+          "reason_id": {
+            "type": "string",
+            "description": "Only on hook-decision receipts: a stable id of the reason. For rule shell one of the ids listed in machine-interface.md; for every other rule the rule name."
+          },
+          "policy_hash": {
+            "type": "string",
+            "description": "Only on hook:session-start receipts: the hash of the expanded policy, the policy_hash that task-plan binds; absent when the policy does not load."
+          }
+        },
+        "required": ["time_unix_ms", "operation", "status"],
+        "additionalProperties": true,
+        "description": "One receipt; caller-reported, not an authenticated identity."
+      }
+    }
+  },
+  "required": ["events"],
+  "additionalProperties": true,
+  "description": "Recent CLI and hook receipts from the local activity log and the shared store."
+}

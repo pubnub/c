@@ -54,19 +54,6 @@ set(PUBNUB_PROVIDER_CRYPTO "none" CACHE STRING "" FORCE)
 set(PUBNUB_PROVIDER_LOGGER "stdout" CACHE STRING "" FORCE)
 set(PUBNUB_SDK_PLATFORM "Zephyr" CACHE STRING "" FORCE)
 
-# Use the bundled PEM file for TLS CA certificates instead of embedding
-# a large string literal in certs_zephyr.c (exceeds ISO C99 4095-char limit).
-# The file contains Starfield Root CA G2, Starfield Services Root CA G2,
-# Amazon Root CA 1, and Amazon Root CA 3 — covering all PubNub/AWS endpoints.
-if(NOT PUBNUB_TLS_CA_CERT_FILE)
-    set(PUBNUB_TLS_CA_CERT_FILE
-        "${PN_SDK_ROOT}/src/providers/transport/socket/tls/certs/pubnub_roots.pem"
-        CACHE FILEPATH
-        ""
-        FORCE
-    )
-endif()
-
 # ---------------------------------------------------------------------------
 # Map Kconfig symbols to SDK feature toggles.
 # Zephyr imports CONFIG_* as CMake variables (bool y -> TRUE, n -> undef).

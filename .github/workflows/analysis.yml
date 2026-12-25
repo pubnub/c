@@ -1,0 +1,160 @@
+name: Static analysis
+
+# Deep path-sensitive analysis. Results go to the repository Security tab as SARIF. These jobs are
+# advisory (not in any required check) until their baselines are triaged. Then add a gate job and
+# flip continue-on-error to false.
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review ]
+    paths:
+      - "src/**"
+      - "include/**"
+      - "CMakeLists.txt"
+      - "cmake/**"
+      - ".github/workflows/analysis.yml"
+      - ".github/actions/**"
+  push:
+    branches: [ master ]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile-db:
+    name: Compilation database (ci-lint)
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on:
+      group: organization/Default
+    steps:
+      - name: Checkout SDK repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Build compilation database
+        uses: ./.github/actions/compile-db
+
+  codeql:
+    name: CodeQL (C)
+    if: ${{ !github.event.pull_request.draft }}
+    continue-on-error: true
+    runs-on:
+      group: organization/Default
+    steps:
+      - name: Checkout SDK repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build libcurl4-openssl-dev libmbedtls-dev
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-extended
+          config-file: ./.github/codeql/codeql-config.yml
+      - name: Build production sources only
+        run: |
+          cmake --preset dev -DPUBNUB_BUILD_TESTS=OFF -B build/codeql
+          cmake --build build/codeql
+      - name: Run semantic code analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:c-cpp
+
+  clang-static-analyzer:
+    name: Clang Static Analyzer (CodeChecker, cross-file)
+    if: ${{ !github.event.pull_request.draft }}
+    needs: compile-db
+    continue-on-error: true
+    runs-on:
+      group: organization/Default
+    steps:
+      - name: Checkout SDK repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Install LLVM 22 and CodeChecker
+        run: |
+          bash tools/ci/apt-install.sh --llvm 22 clang-22 clang-tools-22 \
+            libcurl4-openssl-dev libmbedtls-dev python3-pip
+          command -v CodeChecker >/dev/null 2>&1 || python3 -m pip install codechecker==6.29.3
+      - name: Download compilation database
+        uses: actions/download-artifact@v4
+        with:
+          name: compile-db
+          path: build/ci-lint
+      - name: Analyze with cross-translation-unit mode
+        env:
+          CC_ANALYZER_BIN: "clangsa:/usr/bin/clang-22"
+          CC_ANALYSIS_EXTDEF_MAPPING_BIN: /usr/bin/clang-extdef-mapping-22
+        run: |
+          CodeChecker analyze build/ci-lint/analysis_commands.json \
+            --analyzers clangsa --ctu --enable sensitive -o build/csa-reports
+          CodeChecker parse build/csa-reports -e sarif -o build/csa.sarif \
+            --trim-path-prefix "$GITHUB_WORKSPACE" || true
+          CodeChecker parse build/csa-reports --print-steps
+      - name: Update vulnerability information
+        uses: github/codeql-action/upload-sarif@v4
+        if: ${{ always() && hashFiles('build/csa.sarif') != '' }}
+        with:
+          sarif_file: build/csa.sarif
+          category: clang-static-analyzer
+
+  infer:
+    name: Infer (Pulse)
+    if: ${{ !github.event.pull_request.draft }}
+    needs: compile-db
+    continue-on-error: true
+    runs-on:
+      group: organization/Default
+    env:
+      INFER_VERSION: "1.2.0"
+    steps:
+      - name: Checkout SDK repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Install dependencies
+        run: bash tools/ci/apt-install.sh libcurl4-openssl-dev libmbedtls-dev wget xz-utils
+      - name: Cache Infer
+        id: infer-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/infer
+          key: infer-${{ env.INFER_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Infer
+        if: steps.infer-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/infer"
+          wget -qO- "https://github.com/facebook/infer/releases/download/v${INFER_VERSION}/infer-linux-x86_64-v${INFER_VERSION}.tar.xz" \
+            | tar -xJ -C "$HOME/infer" --strip-components=1
+      - name: Download compilation database
+        uses: actions/download-artifact@v4
+        with:
+          name: compile-db
+          path: build/ci-lint
+      - name: Run Infer on production sources
+        run: |
+          export PATH="$HOME/infer/bin:$PATH"
+          infer run --pulse-only --compilation-database build/ci-lint/analysis_commands.json \
+            --sarif --results-dir build/infer-out
+          test -f build/infer-out/report.sarif && cp build/infer-out/report.sarif build/infer.sarif || true
+          cat build/infer-out/report.txt || true
+      - name: Update vulnerability information
+        uses: github/codeql-action/upload-sarif@v4
+        if: ${{ always() && hashFiles('build/infer.sarif') != '' }}
+        with:
+          sarif_file: build/infer.sarif
+          category: infer

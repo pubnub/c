@@ -287,6 +287,16 @@ pubnub_res_t pubnub_future_cancel(pubnub_future_t future)
         pn_request_pool_unlock(pool);
         return PUBNUB_ERR_INVALID_ARGUMENT;
     }
+    if (PN_REQUEST_COMPLETING == slot->state && 0 != slot->multi_step
+        && !pn_request_is_ready(slot)) {
+        /* Between two steps of a multi-step operation: the continuation
+         * about to run re-arms the slot. Record the intent so the tick
+         * cancels that next step instead of losing the request. */
+        slot->cancel_requested = 1;
+        pn_request_pool_unlock(pool);
+        pn_context_wake(future.ctx);
+        return PUBNUB_OK;
+    }
     if (PN_REQUEST_PENDING != slot->state && PN_REQUEST_IN_FLIGHT != slot->state) {
         /* Terminal, completing, or idle: nothing live to cancel. */
         pn_request_pool_unlock(pool);
@@ -334,6 +344,39 @@ static void async_trampoline(pn_request_t* request, pubnub_res_t status, void* u
     cb(fut, status, udat);
 }
 
+void pn_request_finish_multi_step(pubnub_context_t* ctx, pn_request_t* slot)
+{
+    pubnub_platform_provider_t* platform;
+    pubnub_lock_t*              lock;
+    pubnub_async_cb_t           cb;
+    void*                       user_data;
+    pubnub_future_t             fut;
+    pubnub_res_t                result;
+
+    if (NULL == ctx || NULL == slot) {
+        return;
+    }
+    platform = pn_context_platform(ctx);
+    lock     = pn_context_mutex_mem(ctx);
+
+    pn_ctx_lock(platform, lock);
+    PUBNUB_ATOMIC_STORE_U8(&slot->ready, 1);
+    cb                       = slot->async_cb;
+    user_data                = slot->async_cb_user_data;
+    slot->async_cb           = NULL;
+    slot->async_cb_user_data = NULL;
+    fut.ctx                  = ctx;
+    fut.slot_id              = slot->slot_id;
+    fut.generation           = slot->generation;
+    fut.status               = PUBNUB_IN_PROGRESS;
+    result                   = slot->result;
+    pn_ctx_unlock(platform, lock);
+
+    if (NULL != cb) {
+        cb(fut, result, user_data);
+    }
+}
+
 pubnub_res_t pubnub_await(pubnub_future_t future)
 {
     if (NULL == future.ctx) {
@@ -345,6 +388,17 @@ pubnub_res_t pubnub_await(pubnub_future_t future)
 
     pubnub_context_t*           ctx      = future.ctx;
     pubnub_platform_provider_t* platform = pn_context_platform(ctx);
+
+    /* A wait made from a callback that the pump itself is delivering can
+     * never finish: the thread that would complete the request is the one
+     * blocked here. Threaded builds know the background thread; cooperative
+     * builds have a single pump, so any tick on the stack is the caller's. A
+     * future that is already terminal needs no wait and stays valid. */
+    if (!pubnub_future_is_ready(future)
+        && (pn_context_on_bg_thread(ctx)
+            || (!PUBNUB_CFG_THREAD_SAFETY && pn_context_in_tick(ctx)))) {
+        return PUBNUB_ERR_INVALID_ARGUMENT;
+    }
 
     /* pubnub_await never starts a background thread — that is the
      * exclusive responsibility of pubnub_async. Starting a thread here
@@ -433,8 +487,12 @@ pubnub_res_t pubnub_async(pubnub_future_t   future,
         /* Still in pending queue. Store callback on the entry. */
         ref.entry->async_cb           = callback;
         ref.entry->async_cb_user_data = user_data;
-        ref.entry->on_complete        = async_trampoline;
-        ref.entry->user_data          = future.ctx;
+        /* A multi-step operation keeps its continuation; its final step
+         * fires async_cb (pn_request_finish_multi_step). */
+        if (0 == ref.entry->multi_step) {
+            ref.entry->on_complete = async_trampoline;
+            ref.entry->user_data   = future.ctx;
+        }
 
         pn_ctx_unlock(platform, lock);
         return PUBNUB_OK;
@@ -463,8 +521,10 @@ pubnub_res_t pubnub_async(pubnub_future_t   future,
 
     slot->async_cb           = callback;
     slot->async_cb_user_data = user_data;
-    slot->on_complete        = async_trampoline;
-    slot->user_data          = future.ctx;
+    if (0 == slot->multi_step) {
+        slot->on_complete = async_trampoline;
+        slot->user_data   = future.ctx;
+    }
 
     pn_ctx_unlock(platform, lock);
     return PUBNUB_OK;

@@ -381,14 +381,14 @@ static void validate_digest_auth(const char* username,
     /* response = MD5(HA1:nonce:nc:cnonce:qop:HA2) */
     char resp_input[512];
     int  resp_input_len = pn_snprintf(resp_input,
-                                     sizeof(resp_input),
-                                     "%s:%s:%s:%s:%s:%s",
-                                     ha1,
-                                     nonce,
-                                     nc_value,
-                                     cnonce_value,
-                                     qop_value,
-                                     ha2);
+                                      sizeof(resp_input),
+                                      "%s:%s:%s:%s:%s:%s",
+                                      ha1,
+                                      nonce,
+                                      nc_value,
+                                      cnonce_value,
+                                      qop_value,
+                                      ha2);
     char expected_resp[33];
     compute_md5_hex(resp_input, (size_t)resp_input_len, expected_resp);
 

@@ -501,7 +501,7 @@ size_t pn_ntlm_type3_build(const pn_ntlm_type2_t* type2,
 
     /* Type 3 header is 72 bytes (standard layout with flags). */
     uint32_t payload_offset = 72;
-    size_t   total_size     = (size_t)payload_offset + lm_resp_field_len
+    size_t total_size = (size_t)payload_offset + lm_resp_field_len
                       + nt_resp_field_len + domain_field_len + username_field_len;
 
     if (total_size > out_cap || total_size > PN_NTLM_MAX_MSG_SIZE) {

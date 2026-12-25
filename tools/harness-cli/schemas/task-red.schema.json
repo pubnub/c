@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-red:1",
+  "title": "Harness task-red result",
+  "description": "Result of task-red: the classification of every planned test against one focused run and the problems that remain. The stored record is at <runtime>/records/red/<task id>.json and only the harness writes it.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of this JSON interface."
+    },
+    "kind": {
+      "const": "task_red",
+      "description": "Result kind."
+    },
+    "task": {
+      "type": "string",
+      "description": "Task id: the name of the folder that holds task.json."
+    },
+    "entries": {
+      "type": "array",
+      "description": "One entry per planned test of the task, in plan order; not-run entries are reported but not stored.",
+      "items": {
+        "type": "object",
+        "description": "One classified planned test.",
+        "properties": {
+          "requirement": {
+            "type": "string",
+            "description": "Requirement id of the plan's P5 row."
+          },
+          "test": {
+            "type": "string",
+            "description": "Planned CTest test name."
+          },
+          "class": {
+            "enum": [
+              "red",
+              "build-red",
+              "green",
+              "skipped",
+              "not-run"
+            ],
+            "description": "red: the testcase failed; build-red: its target failed to build; green: it passed; skipped; not-run: no testcase of that name and no build failure."
+          },
+          "failing_case": {
+            "type": "string",
+            "description": "The --case text; empty unless the class is red or build-red."
+          },
+          "failure": {
+            "type": "string",
+            "description": "First log line holding the failing case, trimmed, at most 300 characters."
+          },
+          "run": {
+            "type": "string",
+            "description": "RUN as given."
+          },
+          "production": {
+            "type": "object",
+            "description": "Changed paths under the requirement's coverage_paths (not carried preexisting files) with their Git blob hash.",
+            "additionalProperties": {
+              "type": "string",
+              "description": "Git blob hash, or deleted."
+            }
+          },
+          "valid": {
+            "type": "boolean",
+            "description": "True when the class is red or build-red and every production path is a file of a setup step. For a row marked already-satisfied: true when the class is green and every production path is a file of a setup step."
+          },
+          "invalid_reason": {
+            "type": "string",
+            "description": "Empty when valid; class CLASS, CLASS on an already-satisfied row, or PATH differs from the task baseline."
+          },
+          "tests": {
+            "type": "object",
+            "description": "Files of the plan's test and red-gate steps with their Git blob hash.",
+            "additionalProperties": {
+              "type": "string",
+              "description": "Git blob hash."
+            }
+          },
+          "plan_row_digest": {
+            "type": "string",
+            "description": "SHA-256 over the cells of the test's P5 row joined with |; entries survive a plan re-approval only while it matches a current row."
+          },
+          "recorded_at": {
+            "type": "string",
+            "description": "UTC time of the call."
+          },
+          "renamed_from": {
+            "type": "string",
+            "description": "The test's name before an approved amendment renamed it; absent for a test that was not renamed. The entry keeps its class, validity and plan_row_digest."
+          }
+        }
+      }
+    },
+    "problems": {
+      "type": "array",
+      "description": "One line per planned test without a valid stored entry.",
+      "items": {
+        "type": "string",
+        "description": "One problem."
+      }
+    },
+    "notes": {
+      "type": "array",
+      "description": "One line per planned test whose plan.md P5 row carries cannot-fail-first: no Red entry is written for it. Always present; empty without such a row.",
+      "items": {
+        "type": "string",
+        "description": "One note."
+      }
+    },
+    "exit_code": {
+      "enum": [
+        0,
+        1
+      ],
+      "description": "0 when problems is empty, else 1."
+    }
+  },
+  "required": [
+    "schema_version",
+    "kind",
+    "task",
+    "entries",
+    "problems",
+    "notes",
+    "exit_code"
+  ]
+}

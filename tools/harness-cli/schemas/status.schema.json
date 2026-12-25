@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:status:1",
+  "title": "Harness status",
+  "type": "object",
+  "properties": {
+    "profile": {
+      "type": "string",
+      "description": "Profile whose stored evidence was checked."
+    },
+    "fresh": {
+      "type": "boolean",
+      "description": "True when a passing record matches current sources, policy, tools and runner; the exit code is 0 only then."
+    },
+    "matched_run": {
+      "type": ["string", "null"],
+      "description": "Run identifier of the matching fresh record, or null when none matches."
+    },
+    "base_commit": {
+      "type": ["string", "null"],
+      "description": "Baseline commit of the matching record, or null when none matches."
+    },
+    "last_run": {
+      "type": ["string", "null"],
+      "description": "Most recently finished run identifier of any profile, fresh or not, or null when no run exists."
+    },
+    "profile_last_run": {
+      "type": ["object", "null"],
+      "description": "Newest finished run of this profile with any verdict, or null when it never ran.",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "description": "Run identifier; read its failure with explain RUN."
+        },
+        "status": {
+          "type": "string",
+          "description": "Recorded verdict of that run."
+        }
+      },
+      "required": ["run_id", "status"],
+      "additionalProperties": true
+    }
+  },
+  "required": ["profile", "fresh"],
+  "additionalProperties": true,
+  "description": "Freshness of stored evidence for one profile; it runs nothing."
+}

@@ -1,0 +1,7 @@
+# Recorded from pubnub/ruby master .github/workflows/run-tests.yml (run lines only).
+name: run-tests
+jobs:
+  test:
+    steps:
+      - name: Run rspec
+        run: bundle exec rspec

@@ -50,6 +50,7 @@
 #endif
 
 #include "core/core_internal.h"
+#include "providers/provider_internal.h"
 #include "core/runtime/request_pool_internal.h"
 
 #define MAX_CAPTURES 8
@@ -67,6 +68,46 @@ static int            s_fake_handle_storage[MAX_CAPTURES];
 static pubnub_arena_allocator_t s_arena;
 static PUBNUB_ALIGNAS(max_align_t) uint8_t s_pool[PUBNUB_CFG_ARENA_POOL_SIZE];
 static PUBNUB_ALIGNAS(max_align_t) uint8_t s_ctx_mem[PUBNUB_CONTEXT_SIZE];
+
+/*
+ * The embedded profile selects the FreeRTOS platform provider. On a hosted
+ * build (no FreeRTOS/ESP target macros) its default is an all-NULL stub and
+ * pubnub_init() rejects it with PUBNUB_ERR_PROVIDER_MISSING. Supply a
+ * minimal deterministic platform in that case; a functional default
+ * platform (real target) is used unchanged. Nothing here drives time: the
+ * chain transport completes requests synchronously and no timer fires.
+ */
+static pubnub_milliseconds_t host_monotonic_ms(pubnub_platform_provider_t* self)
+{
+    (void)self;
+    return 0;
+}
+
+static pubnub_milliseconds_t host_wall_clock_ms(pubnub_platform_provider_t* self)
+{
+    (void)self;
+    return 0;
+}
+
+static void host_sleep_ms(pubnub_platform_provider_t* self, uint32_t ms)
+{
+    (void)self;
+    (void)ms;
+}
+
+static int host_random_bytes(pubnub_platform_provider_t* self, uint8_t* buf, size_t len)
+{
+    (void)self;
+    memset(buf, 0x5a, len);
+    return 0;
+}
+
+static pubnub_platform_provider_t s_host_platform = {
+    .monotonic_ms  = host_monotonic_ms,
+    .wall_clock_ms = host_wall_clock_ms,
+    .sleep_ms      = host_sleep_ms,
+    .random_bytes  = host_random_bytes,
+};
 
 static void reset_chain(void)
 {
@@ -173,6 +214,9 @@ static pubnub_context_t* arena_ctx_init(void)
     cfg.publish_key     = "pub-test";
     cfg.user_id         = "tester";
     cfg.transport       = &s_chain_transport;
+    if (NULL == pn_platform_default()->monotonic_ms) {
+        cfg.platform = &s_host_platform;
+    }
     cfg.allocator = pubnub_arena_allocator_init(&s_arena, s_pool, sizeof(s_pool));
     assert_non_null(cfg.allocator);
 

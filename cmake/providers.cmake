@@ -38,9 +38,10 @@ set(PUBNUB_PROVIDER_PLATFORM "" CACHE STRING "Platform abstraction provider back
 set(PUBNUB_TLS_CA_CERT_FILE
     ""
     CACHE FILEPATH
-    "Path to a PEM file to embed as the TLS CA bundle (mbedTLS backend only). \
-Empty = use the platform's built-in trust source. \
-When set, overrides all platform-specific cert files and embeds only the specified certs. \
+    "Path on the BUILD machine to a PEM file to embed as the TLS CA bundle \
+(mbedTLS backend only). A relative path is resolved against the top-level source directory. \
+Empty = use the platform default (Zephyr: bundled pubnub_roots.pem). \
+When set, it replaces the platform-specific loader and embeds only the specified certs. \
 Useful for reducing binary size by providing only the CAs your endpoints use."
 )
 
@@ -133,6 +134,19 @@ function(_pn_validate_provider_combinations)
             "(-DPUBNUB_PROVIDER_SERIALIZATION=jsmn), or "
             "(2) switch allocator to stdlib "
             "(-DPUBNUB_PROVIDER_ALLOCATOR=stdlib)."
+        )
+    endif()
+
+    if("${PUBNUB_PROVIDER_CRYPTO}" STREQUAL "none" AND PUBNUB_ENABLE_CRYPTO)
+        message(
+            FATAL_ERROR
+            "[PubNub] Invalid provider combination: "
+            "PUBNUB_PROVIDER_CRYPTO=none cannot be used with "
+            "PUBNUB_ENABLE_CRYPTO=ON because the crypto feature has no "
+            "cryptor backend to call. Two resolutions: "
+            "(1) disable the feature (-DPUBNUB_ENABLE_CRYPTO=OFF), or "
+            "(2) choose a crypto provider "
+            "(for example -DPUBNUB_PROVIDER_CRYPTO=openssl)."
         )
     endif()
 endfunction()

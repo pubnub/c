@@ -1,0 +1,353 @@
+#!/usr/bin/env bash
+# Bootstrap explicitly; normal calls never install or compile tools implicitly.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GIT_DIR_PATH=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) || {
+    echo 'BLOCKED: the harness keeps its state in the Git directory; run it inside a Git checkout' >&2
+    exit 2
+}
+STATE="$GIT_DIR_PATH/harness"
+# rustup looks for rust-toolchain.toml from the current folder upward, not from --manifest-path, and the
+# repository root has no such file. Every cargo started from here, by bootstrap or by a stage of the
+# runner, gets the version pinned in the shared workspace. A RUSTUP_TOOLCHAIN of the caller wins.
+if [ -z "${RUSTUP_TOOLCHAIN:-}" ] && [ -f "$ROOT/tools/harness-cli/rust-toolchain.toml" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ ^channel\ *=\ *\"([^\"]+)\" ]]; then export RUSTUP_TOOLCHAIN="${BASH_REMATCH[1]}"; break; fi
+    done <"$ROOT/tools/harness-cli/rust-toolchain.toml"
+fi
+EXE_SUFFIX=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE_SUFFIX=".exe";; esac
+BIN="$ROOT/tools/harness-cli/target/release/harness$EXE_SUFFIX"
+# Content stamp written at build time: a hash of the Rust sources, Cargo.toml and Cargo.lock. Staleness
+# is decided by content, so `git stash` or checkout (which rewrite mtimes) do not invalidate a binary.
+STAMP="$BIN.srchash"
+source_hash() {
+    (
+        cd "$ROOT/tools" || exit 1
+        if command -v sha256sum >/dev/null 2>&1; then set -- sha256sum
+        elif command -v shasum >/dev/null 2>&1; then set -- shasum -a 256
+        else set -- cksum; fi
+        {
+            for file in harness-cli/Cargo.toml harness-cli/Cargo.lock harness/Cargo.toml harness/Cargo.lock; do
+                if [ -f "$file" ]; then printf '%s\0' "$file"; fi
+            done
+            for dir in harness-cli/crates harness-cli/schemas harness/checks; do
+                if [ -d "$dir" ]; then
+                    find "$dir" -type f \( -name '*.rs' -o -name Cargo.toml -o -name '*.json' \) -print0
+                fi
+            done
+        } | LC_ALL=C sort -z | xargs -0 "$@" | "$@" | cut -d' ' -f1
+    )
+}
+
+# `bootstrap --json` prints one JSON object on stdout (schema: schema --name bootstrap); the text form
+# stays the default. The launcher builds the object itself because the binary may not exist yet.
+# Free text (the log path, build error lines) goes through this escaper: backslash, quote and every
+# control character below 0x20 (as \u00XX). Tool names and details come from `doctor --tools --json`
+# and are embedded as that JSON, never re-escaped here.
+json_string() {
+    local s=$1 out="" c n i
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
+        case "$c" in
+            '\') out+='\\';;
+            '"') out+='\"';;
+            *)
+                printf -v n '%d' "'$c"
+                if [ "$n" -lt 32 ]; then printf -v c '\\u%04x' "$n"; fi
+                out+=$c;;
+        esac
+    done
+    printf '"%s"' "$out"
+}
+if [ "${1:-}" = bootstrap ]; then
+    BOOT_JSON=0
+    if [ "${2:-}" = --json ]; then BOOT_JSON=1; fi
+    command -v cargo >/dev/null || {
+        if [ "$BOOT_JSON" = 1 ]; then
+            printf '%s\n' '{"schema_version":1,"kind":"bootstrap","status":"blocked","exit_code":2,"log":"","ready":null,"prerequisites":null,"errors":["install Rust/cargo, then tools/harness.sh bootstrap"]}'
+        fi
+        echo 'BLOCKED: install Rust/cargo, then tools/harness.sh bootstrap' >&2; exit 2
+    }
+    mkdir -p "$STATE"
+    LOG="$STATE/bootstrap.log"
+    before="$(source_hash)" || before=""
+    # Cargo decides freshness by mtime, so sources copied with old mtimes (rsync -t, cp -p, restore) make
+    # it skip the rebuild and exit 0. When the content hash differs from the stamp (or no stamp exists),
+    # drop the local crates' build products and the binary first, so a stale binary can never be stamped.
+    clean_local_crates() {
+        cargo clean --release --manifest-path "$ROOT/tools/harness-cli/Cargo.toml" -p harness-cli -p harness-core -p harness-adapters -p harness-client-claude >>"$LOG" 2>&1 || return $?
+        if [ -f "$ROOT/tools/harness/Cargo.toml" ]; then
+            cargo clean --release --manifest-path "$ROOT/tools/harness/Cargo.toml" -p pubnub-checks >>"$LOG" 2>&1 || return $?
+        fi
+        rm -f "$BIN"
+    }
+    : >"$LOG"
+    PREVIOUS="$BIN.previous"
+    if [ ! -x "$BIN" ] && [ -x "$PREVIOUS" ]; then
+        mv -f "$PREVIOUS" "$BIN"
+        if [ -f "$PREVIOUS.srchash" ]; then mv -f "$PREVIOUS.srchash" "$STAMP"; fi
+    fi
+    # Decided after the restore above, so the stamp read here belongs to the binary now in place.
+    # An empty hash (no hash tool, or the hash failed) or an empty stamp never counts as a match.
+    if [ -z "$before" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$before" ]; then CLEAN=clean_local_crates; else CLEAN=true; fi
+    rm -f "$PREVIOUS" "$PREVIOUS.srchash"
+    if [ -x "$BIN" ]; then
+        cp -p "$BIN" "$PREVIOUS"
+        if [ -f "$STAMP" ]; then cp -p "$STAMP" "$PREVIOUS.srchash"; fi
+    fi
+    # Until the build has finished, any way out of bootstrap (a failed build, an exit, INT, TERM or
+    # HUP) puts the previous binary and its stamp back, once. Armed only now, when the copy is whole.
+    RESTORE_PREVIOUS=1
+    restore_previous_once() {
+        if [ "$RESTORE_PREVIOUS" != 1 ]; then return 0; fi
+        RESTORE_PREVIOUS=0
+        if [ -x "$PREVIOUS" ]; then
+            mv -f "$PREVIOUS" "$BIN"
+            if [ -f "$PREVIOUS.srchash" ]; then mv -f "$PREVIOUS.srchash" "$STAMP"; else rm -f "$STAMP"; fi
+        fi
+    }
+    bootstrap_interrupted() {
+        restore_previous_once
+        # End by the same signal, so the caller sees an interrupted bootstrap and not a failed build.
+        trap - EXIT "$1"
+        kill -s "$1" "$$"
+        exit 1
+    }
+    trap restore_previous_once EXIT
+    trap 'bootstrap_interrupted INT' INT
+    trap 'bootstrap_interrupted TERM' TERM
+    trap 'bootstrap_interrupted HUP' HUP
+    # The repository check utility is optional: build it only when the repository ships its crate.
+    # The stamp is written only when the rebuilt runner exists and answers `version`.
+    if "$CLEAN" && cargo build --locked --release --manifest-path "$ROOT/tools/harness-cli/Cargo.toml" -p harness-cli --bin harness >>"$LOG" 2>&1 && { [ ! -f "$ROOT/tools/harness/Cargo.toml" ] || cargo build --locked --release --manifest-path "$ROOT/tools/harness/Cargo.toml" --bin pubnub-checks >>"$LOG" 2>&1; } && [ -x "$BIN" ] && "$BIN" --root "$ROOT" version >>"$LOG" 2>&1; then
+        # Remove only obsolete local build products, after the replacement built successfully.
+        rm -f "$ROOT/tools/harness/target/release/harness" \
+            "$ROOT/tools/harness/target/release/harness.srchash" \
+            "$ROOT/tools/harness/target/release/harness.exe" \
+            "$ROOT/tools/harness/target/release/harness.exe.srchash"
+        # Without a hash there is nothing to record. The stamp of the replaced binary stays, and an
+        # empty hash never matches a stamp, so the new binary is not reported fresh. Without any hash
+        # tool the binary can never be marked current: fail, and put the previous binary back.
+        if [ -n "$before" ]; then
+            printf '%s\n' "$before" >"$STAMP"
+        elif command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || command -v cksum >/dev/null 2>&1; then
+            echo 'bootstrap: the source hash could not be computed; the binary stays marked stale.' >&2
+        else
+            restore_previous_once
+            echo 'bootstrap: no hash tool found (need shasum or sha256sum); the binary cannot be marked current' >&2
+            if [ "$BOOT_JSON" = 1 ]; then
+                printf '{"schema_version":1,"kind":"bootstrap","status":"failed","exit_code":2,"log":%s,"ready":null,"prerequisites":null,"errors":["bootstrap: no hash tool found (need shasum or sha256sum); the binary cannot be marked current"]}\n' "$(json_string "$LOG")"
+            fi
+            exit 2
+        fi
+        RESTORE_PREVIOUS=0
+        rm -f "$PREVIOUS" "$PREVIOUS.srchash"
+        # Read-only report of missing external tools; bootstrap installs nothing (see doctor --fix).
+        # Run through the launcher so the pinned-prettier lookup below applies to the report.
+        if [ "$BOOT_JSON" = 1 ]; then
+            # `doctor --tools --json` exits 0 when every tool is present; its object is embedded as is.
+            if report="$(HARNESS_BIN="$BIN" bash "$0" doctor --tools --json 2>/dev/null)"; then ready=true; else ready=false; fi
+            case "$report" in
+                '{'*'}') ;;
+                *) report=null; ready=null;;
+            esac
+            printf '{"schema_version":1,"kind":"bootstrap","status":"passed","exit_code":0,"log":%s,"ready":%s,"prerequisites":%s}\n' "$(json_string "$LOG")" "$ready" "$report"
+        else
+            echo "bootstrap: PASSED log=$LOG"
+            HARNESS_BIN="$BIN" bash "$0" doctor --tools || true
+        fi
+        exit 0
+    else
+        rc=$?
+        restore_previous_once
+        if [ "$BOOT_JSON" = 1 ]; then
+            errors=""
+            while IFS= read -r line; do
+                if [ -n "$errors" ]; then errors="$errors,"; fi
+                errors="$errors$(json_string "$line")"
+            done < <(grep -m 5 '^error' "$LOG" || true)
+            printf '{"schema_version":1,"kind":"bootstrap","status":"failed","exit_code":%s,"log":%s,"ready":null,"prerequisites":null,"errors":[%s]}\n' "$rc" "$(json_string "$LOG")" "$errors"
+            echo "bootstrap: FAILED log=$LOG" >&2
+        else
+            echo "bootstrap: FAILED log=$LOG"
+            grep -m 5 '^error' "$LOG" >&2 || true
+        fi
+        exit "$rc"
+    fi
+fi
+if [ -n "${HARNESS_BIN:-}" ]; then BIN="$HARNESS_BIN"; fi
+unavailable() {
+    if [ "${1:-}" = hook ]; then
+        case "${2:-}" in
+            session-start) event=SessionStart;;
+            prompt-start) exit 0;;
+            pre-tool)
+                input="$(cat)"
+                if ! tool="$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)"; then
+                    echo 'BLOCKED: harness unavailable; jq is missing or the hook input is invalid.' >&2
+                    exit 2
+                fi
+                deny='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Harness unavailable. Run `bash tools/harness.sh bootstrap` first. Until then only reads and that command are allowed."}}'
+                case "$tool" in
+                    Read) ;;
+                    Bash)
+                        command="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)" || command=""
+                        case "$command" in
+                            'bash tools/harness.sh bootstrap'|'bash tools/harness.sh bootstrap --json') ;;
+                            *) printf '%s\n' "$deny"; exit 0;;
+                        esac;;
+                    # A tool that no rule judges (TodoWrite, a tool of an MCP server) is left alone.
+                    Edit|MultiEdit|Write|NotebookEdit|Agent|Task|'') printf '%s\n' "$deny"; exit 0;;
+                    *) exit 0;;
+                esac
+                event=PreToolUse;;
+            post-edit) event=PostToolUse;;
+            stop)
+                # Stop.additionalContext asks Claude to continue. A setup warning must not.
+                printf '%s\n' '{"systemMessage":"Harness binary missing or stale; verification is unavailable. Run bash tools/harness.sh bootstrap before implementation verification. This notice does not block a read-only response or establish verified completion."}'
+                exit 0;;
+            session-end|subagent-start|subagent-stop|plan-approved) exit 0;;
+            *) echo 'BLOCKED: unknown hook event' >&2; exit 2;;
+        esac
+        printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"Harness binary missing or stale. Run tools/harness.sh bootstrap before coding; verification is unavailable."}}\n' "$event"
+        exit 0
+    fi
+    echo 'BLOCKED: run tools/harness.sh bootstrap, or set HARNESS_BIN to an installed shared harness' >&2
+    exit 2
+}
+if [ ! -x "$BIN" ]; then
+    unavailable "$@"
+fi
+STALE=0
+# Never inherit the marker from the environment; only this launcher sets it.
+unset HARNESS_STALE_BINARY
+unset HARNESS_STALE_NOTICE
+# HARNESS_STALE_OK is honoured only for the three calls the commit hook makes: `hook ...`,
+# `check index`, and `verify ... --staged`. Anywhere else it is ignored.
+stale_ok_allowed() {
+    case "${1:-}" in
+        hook) return 0;;
+        check) [ "${2:-}" = index ];;
+        verify)
+            for arg in "$@"; do
+                if [ "$arg" = --staged ]; then return 0; fi
+            done
+            return 1;;
+        *) return 1;;
+    esac
+}
+# Tool-call and prompt hooks run constantly, and a stale binary keeps running for them anyway
+# (see the STALE case below). Hashing every harness source file there changes nothing.
+# Staleness is still decided for session-start, stop, the subagent events and every command.
+NEEDS_STALE_CHECK=1
+if [ "${1:-}" = hook ]; then
+    case "${2:-}" in
+        pre-tool|post-edit|prompt-start|session-end) NEEDS_STALE_CHECK=0;;
+    esac
+fi
+if [ -z "${HARNESS_BIN:-}" ] && [ "$NEEDS_STALE_CHECK" = 1 ]; then
+    # With a stamp, staleness is always decided by content (mtimes can be preserved by cp -p, rsync -t
+    # or restore, or change during a build). Without a stamp, fall back to mtime against the binary.
+    # An empty hash (no hash tool, or the hash failed) or an empty stamp is never a match: stale.
+    if [ -f "$STAMP" ]; then
+        CURRENT="$(source_hash)" || CURRENT=""
+        if [ -z "$CURRENT" ] || [ "$(cat "$STAMP")" != "$CURRENT" ]; then STALE=1; fi
+    elif ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1 && ! command -v cksum >/dev/null 2>&1; then
+        # A bootstrap without a hash tool writes no stamp; the mtime fallback must not call it fresh.
+        STALE=1
+    else
+        NEWER=0
+        for source in "$ROOT/tools/harness/Cargo.toml" "$ROOT/tools/harness/Cargo.lock" "$ROOT/tools/harness-cli/Cargo.toml" "$ROOT/tools/harness-cli/Cargo.lock"; do
+            if [ "$source" -nt "$BIN" ]; then NEWER=1; fi
+        done
+        if [ -d "$ROOT/tools/harness-cli/crates" ] && [ -n "$(find "$ROOT/tools/harness-cli/crates" -type f \( -name '*.rs' -o -name Cargo.toml \) -newer "$BIN" -print -quit)" ]; then NEWER=1; fi
+        if [ -d "$ROOT/tools/harness-cli/schemas" ] && [ -n "$(find "$ROOT/tools/harness-cli/schemas" -name '*.json' -newer "$BIN" -print -quit)" ]; then NEWER=1; fi
+        if [ -d "$ROOT/tools/harness/checks" ] && [ -n "$(find "$ROOT/tools/harness/checks" -name '*.rs' -newer "$BIN" -print -quit)" ]; then NEWER=1; fi
+        if [ "$NEWER" = 1 ]; then STALE=1; fi
+    fi
+fi
+if [ "$STALE" = 1 ] && [ "${1:-}" != hook ]; then
+    echo 'NOTICE: harness sources differ in content from the installed binary; run tools/harness.sh bootstrap.' >&2
+    if [ "${HARNESS_AUTO_BOOTSTRAP:-}" = 1 ] && [ "${HARNESS_STALE_OK:-}" != 1 ]; then
+        # Opt-in implicit rebuild for the interactive CLI only; hooks and CI never compile implicitly.
+        # HARNESS_STALE_OK=1 (the commit hook) wins: a commit must not rebuild from a stash-rewritten
+        # tree. Bootstrap output goes to stderr so the triggering command's stdout stays clean JSON.
+        bash "$0" bootstrap >&2 || exit "$?"
+        STALE=0
+    elif [ "${HARNESS_STALE_OK:-}" = 1 ] && stale_ok_allowed "$@"; then
+        # Used by the pre-commit hook: a stash rewrites the sources, a commit must not need a rebuild.
+        echo 'WARNING: HARNESS_STALE_OK=1: using the last built harness binary; new harness code is not applied.' >&2
+        export HARNESS_STALE_BINARY=1
+        STALE=0
+    fi
+fi
+if [ "$STALE" = 1 ]; then
+    case "${1:-}" in
+        hook)
+            if [ "${2:-}" = stop ]; then
+                printf '%s\n' '{"systemMessage":"Harness binary is stale. Maintenance may continue with installed guards; bootstrap before verification or a verified-completion claim."}'
+                exit 0
+            fi
+            if [ "${2:-}" = subagent-start ] || [ "${2:-}" = subagent-stop ] || [ "${2:-}" = plan-approved ]; then
+                # An older binary rejects this event; the rules resume after bootstrap.
+                exit 0
+            fi
+            if [ "${2:-}" = session-start ]; then export HARNESS_STALE_NOTICE=1; fi
+            # Do not consume stdin or mix a notice into hook decision JSON.
+            # Existing guards remain active; source changes take effect after bootstrap.
+            ;;
+        check)
+            case "${2:-}" in
+                rustfmt|markdown) echo 'NOTICE: formatting uses the installed runner; bootstrap before verification.' >&2;;
+                *) unavailable "$@";;
+            esac;;
+        self-check)
+            printf '%s\n' '{"ready":false,"runner_fresh":false,"note":"Harness sources are newer than the installed binary. Maintenance may continue; run bootstrap before verification. Current guard behavior is the installed version."}'
+            exit 1;;
+        plan|inspect|doctor|recommend|activity|progress|job|timings|explain|help|version|task-assess)
+            echo 'NOTICE: discovery may reflect the previous implementation until bootstrap.' >&2;;
+        *) unavailable "$@";;
+    esac
+fi
+# `check markdown` needs the prettier version pinned in .pre-commit-config.yaml. When HARNESS_PRETTIER is
+# unset, use the newest pre-commit cache install whose `--version` equals that pin. Never override an
+# explicit value; stay quiet when nothing matches (the runner then reports the missing prettier).
+find_pinned_prettier() {
+    local pin="" line cand best="" cache
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ prettier@([0-9]+\.[0-9]+\.[0-9]+) ]]; then pin="${BASH_REMATCH[1]}"; break; fi
+    done 2>/dev/null <"$ROOT/.pre-commit-config.yaml" || return 0
+    [ -n "$pin" ] || return 0
+    cache="${PRE_COMMIT_HOME:-${HOME:-}/.cache/pre-commit}"
+    for cand in "$cache"/repo*/node_env-default/bin/prettier; do
+        [ -x "$cand" ] || continue
+        if [ -n "$best" ] && ! [ "$cand" -nt "$best" ]; then continue; fi
+        if [ "$("$cand" --version 2>/dev/null)" = "$pin" ]; then best="$cand"; fi
+    done
+    if [ -n "$best" ]; then HARNESS_PRETTIER="$best"; export HARNESS_PRETTIER; fi
+}
+# Only `check markdown` and `doctor` read HARNESS_PRETTIER. The lookup starts Node once per
+# cached install, so every other command skips it.
+if [ -z "${HARNESS_PRETTIER:-}" ]; then
+    case "${1:-} ${2:-}" in
+        "check markdown"|"doctor "*) find_pinned_prettier;;
+    esac
+fi
+export HARNESS_LAUNCHER=tools/harness.sh
+export HARNESS_REQUIRED=1
+export HARNESS_CONFIG="${HARNESS_CONFIG:-tools/harness/harness.json}"
+# Keep input on stdin intact. Failed Stop adapters must not become continuation loops.
+if [ "${1:-}" = hook ]; then
+    if "$BIN" --root "$ROOT" "$@"; then
+        exit 0
+    else
+        status=$?
+    fi
+    if [ "${2:-}" = stop ]; then
+        printf '%s\n' '{"systemMessage":"Harness Stop adapter failed; verification is unavailable. Inspect its diagnostic and report any unverified implementation honestly. This notice does not block the response."}'
+        exit 0
+    fi
+    exit "$status"
+fi
+exec "$BIN" --root "$ROOT" "$@"

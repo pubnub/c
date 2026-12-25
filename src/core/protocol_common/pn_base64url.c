@@ -54,10 +54,10 @@ pubnub_res_t pn_base64url_encode(const uint8_t* input,
         const uint32_t triplet = ((uint32_t)input[i] << 16)
                                | ((uint32_t)input[i + 1] << 8)
                                | (uint32_t)input[i + 2];
-        output[j]     = kB64UrlAlphabet[(triplet >> 18) & 0x3F];
-        output[j + 1] = kB64UrlAlphabet[(triplet >> 12) & 0x3F];
-        output[j + 2] = kB64UrlAlphabet[(triplet >> 6) & 0x3F];
-        output[j + 3] = kB64UrlAlphabet[triplet & 0x3F];
+        output[j]              = kB64UrlAlphabet[(triplet >> 18) & 0x3F];
+        output[j + 1]          = kB64UrlAlphabet[(triplet >> 12) & 0x3F];
+        output[j + 2]          = kB64UrlAlphabet[(triplet >> 6) & 0x3F];
+        output[j + 3]          = kB64UrlAlphabet[triplet & 0x3F];
         i += 3;
         j += 4;
     }

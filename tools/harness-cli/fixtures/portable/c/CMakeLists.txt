@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(harness_c_fixture C)
+enable_testing()
+add_executable(arithmetic arithmetic.c)
+add_test(NAME arithmetic COMMAND arithmetic)

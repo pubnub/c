@@ -199,6 +199,14 @@ struct pn_request {
      *  pn_process_tick and runs the transport cancel there. */
     uint8_t cancel_requested;
 
+    /** 1 when @ref on_complete is a step continuation of a multi-step
+     *  operation (send_file) that re-arms this slot for its next request.
+     *  The intermediate completions then publish neither the readiness gate
+     *  nor the @ref async_cb: only the operation's final step does, through
+     *  pn_request_finish_multi_step(). Set at dispatch, read-only afterwards.
+     *  pubnub_async keeps such an @ref on_complete instead of replacing it. */
+    uint8_t multi_step;
+
     /** Lazily-parsed JSON tree of the response body, or NULL. */
     pubnub_json_value_t* parsed_body_tree;
 
@@ -220,13 +228,13 @@ struct pn_request {
      *  compares it with the current generation to detect origin changes. */
     uint16_t origin_generation;
 
-    /** Cached service-error classification (cast to pn_service_error_kind_t).
-     */
-    uint8_t svc_error_kind;
-
-    /** 1 once service-error classification has been performed.
+    /** Cached service-error classification as (pn_service_error_kind_t + 1);
+     *  0 means not yet classified. A single atomic carries both the kind and
+     *  the "classified" state, so there is no plain field to race on.
      *  Write with release semantics; read with acquire semantics via
-     *  PUBNUB_ATOMIC_STORE_U8 / PUBNUB_ATOMIC_LOAD_U8. */
+     *  PUBNUB_ATOMIC_STORE_U8 / PUBNUB_ATOMIC_LOAD_U8. Concurrent first calls
+     *  may classify redundantly; the result is deterministic, so the
+     *  duplicate store is idempotent. */
     PUBNUB_ATOMIC_UINT8 svc_error_classified;
 
     /** Publication gate for state/result/parsed_body_tree. Set to 1
@@ -418,6 +426,30 @@ void pn_request_log_net_terminal(const pn_request_t*       req,
 void pn_request_deliver_notification(pn_request_t* req);
 
 /**
+ * @brief Fire on_complete of a COMPLETING request; first half of
+ *        @ref pn_request_deliver_notification.
+ *
+ * Must be called WITHOUT the context lock held. No-op if @p req is NULL or
+ * not in COMPLETING state. Pair with @ref pn_request_settle; a caller that
+ * shares the request with other threads takes the context lock around the
+ * settle only, because settle writes the slot state they read under it.
+ *
+ * @param req Request to deliver the callback for.
+ */
+void pn_request_run_completion(pn_request_t* req);
+
+/**
+ * @brief Move a still-COMPLETING request to its terminal state; second half
+ *        of @ref pn_request_deliver_notification.
+ *
+ * Leaves the state alone if the completion callback re-armed the slot. No-op
+ * if @p req is NULL.
+ *
+ * @param req Request to settle.
+ */
+void pn_request_settle(pn_request_t* req);
+
+/**
  * @brief Parse the slot's response body (idempotent, cached).
  *
  * Must NOT be called while holding the pool lock.
@@ -431,6 +463,8 @@ pubnub_json_value_t* pn_request_get_parsed_body(pn_request_t* req,
 
 /**
  * @brief Destroy the slot's cached parse tree and clear the cache.
+ *
+ * Reset the cached tree with this function; assigning NULL to the cache pointers leaks it.
  *
  * @param req Slot whose parse cache is released (borrowed, may be NULL).
  */

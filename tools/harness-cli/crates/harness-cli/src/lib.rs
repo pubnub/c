@@ -1,0 +1,40 @@
+//! Application assembly only: the single executable installs adapters around the shared engine.
+mod language;
+/// Assemble the shared engine, built-in languages, client adapter and optional project extension.
+pub fn entry() {
+    let client: &'static dyn harness_core::extensions::ClientAdapter =
+        match std::env::var("HARNESS_CLIENT").as_deref() {
+            Ok("none") => harness_core::extensions::no_client(),
+            Ok("claude") | Err(_) => &harness_client_claude::CLAUDE,
+            Ok(other) => {
+                eprintln!("BLOCKED: unknown HARNESS_CLIENT {other}; use claude or none");
+                std::process::exit(2);
+            }
+        };
+    let setup = harness_core::extensions::install(harness_core::extensions::Services {
+        languages: &language::LANGUAGES,
+        client,
+    });
+    if let Err(e) = setup {
+        eprintln!("BLOCKED: {e}");
+        std::process::exit(2);
+    }
+    match harness_core::cli::main_inner() {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            let words: Vec<String> = std::env::args().filter(|a| a != "--json").collect();
+            if words.iter().rev().take(2).collect::<Vec<_>>() == ["stop", "hook"] {
+                println!(
+                    "{}",
+                    serde_json::json!({"systemMessage":format!("Harness Stop adapter unavailable: {e}. No verification success is established; use explicit verification/complete for implementation work.")})
+                );
+                std::process::exit(0);
+            }
+            if std::env::args().any(|a| a == "--json") {
+                println!("{}", harness_core::blocked::envelope(&*e));
+            }
+            eprintln!("{}", harness_core::blocked::text(&*e));
+            std::process::exit(2);
+        }
+    }
+}

@@ -1001,6 +1001,72 @@ static void emit_connected_status(pn_subscribe_manager_t* mgr)
     pn_subscribe_emit_status(mgr, &effect);
 }
 
+/* A status listener that re-enters pn_subscribe_emit_status from its own
+ * callback (a callback that pumps the SDK does this) and removes another
+ * listener inside the nested callback. */
+typedef struct nested_status {
+    pn_subscribe_manager_t* mgr;
+    pn_listener_handle_t    victim;
+    int                     calls;
+    int                     depth;
+    int                     pending_after_nested;
+    int                     victim_active_after_nested;
+} nested_status_t;
+
+static void cb_nested_status(const pubnub_subscribe_status_event_t* event, void* ud)
+{
+    nested_status_t* ns = (nested_status_t*)ud;
+
+    (void)event;
+    ns->calls++;
+    if (0 == ns->depth) {
+        ns->depth++;
+        emit_connected_status(ns->mgr);
+        ns->depth--;
+        /* The nested emit must not have ended the outer cycle. */
+        ns->pending_after_nested =
+            (int)PUBNUB_ATOMIC_LOAD_U8(&ns->mgr->invoke_pending);
+        ns->victim_active_after_nested = ns->mgr->listeners[ns->victim].active;
+    } else {
+        pn_subscribe_listener_remove(ns->mgr, ns->victim);
+    }
+}
+
+static void test_emit_status_nested_keeps_outer_cycle_protection(void** state)
+{
+    (void)state;
+    pn_subscribe_manager_t      mgr;
+    nested_status_t             ns     = {0};
+    callback_record_t           victim = {0};
+    pubnub_subscribe_listener_t outer  = {0};
+    pubnub_subscribe_listener_t doomed = {0};
+
+    create_test_manager(&mgr);
+    ns.mgr = &mgr;
+
+    outer.on_status  = cb_nested_status;
+    outer.user_data  = &ns;
+    doomed.on_status = cb_on_status;
+    doomed.user_data = &victim;
+    pn_subscribe_listener_add(&mgr, &outer);
+    ns.victim = pn_subscribe_listener_add(&mgr, &doomed);
+
+    emit_connected_status(&mgr);
+
+    assert_int_equal(2, ns.calls);
+    /* Still inside the outer cycle after the nested emit returned: the flag
+     * stayed set and the deferred removal was not swept under the outer loop. */
+    assert_int_equal(1, ns.pending_after_nested);
+    assert_int_equal(1, ns.victim_active_after_nested);
+    assert_int_equal(0, victim.status_count);
+    /* The outer cycle swept the removal and cleared the flag. */
+    assert_int_equal(0, (int)PUBNUB_ATOMIC_LOAD_U8(&mgr.invoke_pending));
+    assert_int_equal(0, mgr.listeners[ns.victim].active);
+    assert_int_equal(1, mgr.listener_count);
+
+    destroy_test_manager(&mgr);
+}
+
 static void test_emit_status_channels_match_subscription(void** state)
 {
     (void)state;
@@ -2291,13 +2357,13 @@ static void test_same_name_channel_and_metadata_route_to_both(void** state)
     callback_record_t           rec_ch = {0};
     callback_record_t           rec_md = {0};
     pubnub_subscribe_listener_t l_ch   = {
-          .on_message        = cb_on_message,
-          .on_signal         = cb_on_signal,
-          .on_presence       = cb_on_presence,
-          .on_app_context    = cb_on_app_context,
-          .on_file           = cb_on_file,
-          .on_message_action = cb_on_message_action,
-          .user_data         = &rec_ch,
+        .on_message        = cb_on_message,
+        .on_signal         = cb_on_signal,
+        .on_presence       = cb_on_presence,
+        .on_app_context    = cb_on_app_context,
+        .on_file           = cb_on_file,
+        .on_message_action = cb_on_message_action,
+        .user_data         = &rec_ch,
     };
     pubnub_subscribe_listener_t l_md = l_ch;
     l_md.user_data                   = &rec_md;
@@ -4407,6 +4473,7 @@ int main(void)
         cmocka_unit_test(test_emit_status_empty_yields_no_views),
         cmocka_unit_test(test_emit_status_groups_only),
         cmocka_unit_test(test_emit_status_channels_and_groups),
+        cmocka_unit_test(test_emit_status_nested_keeps_outer_cycle_protection),
 #if PUBNUB_CFG_THREAD_SAFETY && !defined(_WIN32)
         cmocka_unit_test(test_emit_status_channel_build_is_race_free),
         cmocka_unit_test(test_emit_message_match_is_race_free),

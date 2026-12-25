@@ -140,7 +140,8 @@ static void build_set_state_adds_channel_group(void** state)
 
     int found = 0;
     for (unsigned int i = 0; i < request.query_param_count; i++) {
-        if (0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
+        if (13 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
             assert_memory_equal(request.query_params[i].value.ptr, "grp1", 4);
             found = 1;
         }
@@ -212,7 +213,8 @@ static void build_set_state_channel_groups_only_uses_comma_placeholder(void** st
 
     int found = 0;
     for (unsigned int i = 0; i < request.query_param_count; i++) {
-        if (0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
+        if (13 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
             found = 1;
         }
     }
@@ -265,7 +267,8 @@ static void build_get_state_adds_channel_group(void** state)
 
     int found = 0;
     for (unsigned int i = 0; i < request.query_param_count; i++) {
-        if (0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
+        if (13 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
             assert_memory_equal(request.query_params[i].value.ptr, "grp1", 4);
             found = 1;
         }
@@ -295,7 +298,8 @@ static void build_get_state_channel_groups_only_uses_comma_placeholder(void** st
 
     int found = 0;
     for (unsigned int i = 0; i < request.query_param_count; i++) {
-        if (0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
+        if (13 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "channel-group", 13)) {
             assert_memory_equal(request.query_params[i].value.ptr, "grp1", 4);
             found = 1;
         }

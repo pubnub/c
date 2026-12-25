@@ -6,3 +6,4 @@ definitions:
   - cmake
   - src/providers/CMakeLists.txt
   - tests/CMakeLists.txt
+  - tools/harness/checks/config-contracts.cmake

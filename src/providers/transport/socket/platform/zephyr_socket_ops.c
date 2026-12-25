@@ -711,9 +711,7 @@ static int zephyr_dns_discover_servers(const pn_socket_platform_ops_t* self,
 
 #if !PUBNUB_ENABLE_CUSTOM_DNS
 
-#if defined(CONFIG_SMP)
 #include <zephyr/sys/atomic.h>
-#endif
 
 /**
  * @brief Per-instance state for Zephyr platform-native DNS resolution.
@@ -732,26 +730,51 @@ typedef struct pn_zephyr_dns_state {
     size_t        count;
     uint8_t       v4_count;
 #if defined(CONFIG_SMP)
-    atomic_t          complete;   /**< 1 = done, 0 = pending. */
-    atomic_t          error;      /**< 1 = at least one query failed, 0 = ok. */
-    struct k_spinlock addrs_lock; /**< Guards count + addrs[] on SMP. */
+    /** 1 = done, 0 = pending. */
+    atomic_t complete;
+    /** 1 = at least one query failed, 0 = ok. */
+    atomic_t error;
+    /** Guards count + addrs[] on SMP. */
+    struct k_spinlock addrs_lock;
 #else
-    volatile int complete; /**< 1 = done, 0 = pending. */
-    volatile int error;    /**< 1 = at least one query failed, 0 = ok. */
+    /** 1 = done, 0 = pending. */
+    volatile int complete;
+    /** 1 = at least one query failed, 0 = ok. */
+    volatile int error;
 #endif
-    uint16_t dns_id_a;        /**< Zephyr DNS query ID for A (IPv4). */
-    uint16_t dns_id_aaaa;     /**< Zephyr DNS query ID for AAAA (IPv6). */
-#if defined(CONFIG_SMP)
-    atomic_t queries_pending; /**< Outstanding queries (1 or 2). */
-#else
-    uint8_t queries_pending; /**< Outstanding queries (1 or 2). */
-#endif
+    /** Zephyr DNS query ID for A (IPv4). */
+    uint16_t dns_id_a;
+    /** Zephyr DNS query ID for AAAA (IPv6). */
+    uint16_t dns_id_aaaa;
+    /** Outstanding queries (1 or 2). Atomic because both the network thread
+     *  and the SDK thread (failed AAAA submit) decrement it. */
+    atomic_t queries_pending;
 } pn_zephyr_dns_state_t;
 
 #include "pubnub/pubnub_compat.h"
 PUBNUB_STATIC_ASSERT(
     sizeof(pn_zephyr_dns_state_t) <= PUBNUB_CFG_DNS_PLATFORM_STATE_SIZE,
     "Zephyr DNS state exceeds PUBNUB_CFG_DNS_PLATFORM_STATE_SIZE");
+
+/**
+ * @brief Sort the collected addresses and publish the lookup as complete.
+ *
+ * Call only when the last outstanding query has finished and `addrs_lock`
+ * is not held. The sort takes the lock so that a concurrent reader never
+ * sees a half-sorted list; `complete` is set after the lock is released.
+ */
+static void zephyr_dns_complete(pn_zephyr_dns_state_t* st)
+{
+#if defined(CONFIG_SMP)
+    k_spinlock_key_t key = k_spin_lock(&st->addrs_lock);
+    pn_sort_addrs_ipv4_first(st->addrs, st->count);
+    k_spin_unlock(&st->addrs_lock, key);
+    atomic_set(&st->complete, 1);
+#else
+    pn_sort_addrs_ipv4_first(st->addrs, st->count);
+    st->complete = 1;
+#endif
+}
 
 /**
  * @brief Zephyr DNS resolution callback.
@@ -804,19 +827,9 @@ static void zephyr_dns_callback(enum dns_resolve_status status,
     }
 
     if (DNS_EAI_ALLDONE == status) {
-#if defined(CONFIG_SMP)
-        atomic_val_t prev = atomic_sub(&st->queries_pending, 1);
-        if (1 == prev) {
-            pn_sort_addrs_ipv4_first(st->addrs, st->count);
-            atomic_set(&st->complete, 1);
+        if (1 == atomic_sub(&st->queries_pending, 1)) {
+            zephyr_dns_complete(st);
         }
-#else
-        st->queries_pending--;
-        if (0 == st->queries_pending) {
-            pn_sort_addrs_ipv4_first(st->addrs, st->count);
-            st->complete = 1;
-        }
-#endif
         return;
     }
 
@@ -824,19 +837,12 @@ static void zephyr_dns_callback(enum dns_resolve_status status,
      * Mark error but allow the other query to still contribute results. */
 #if defined(CONFIG_SMP)
     atomic_set(&st->error, 1);
-    {
-        atomic_val_t prev = atomic_sub(&st->queries_pending, 1);
-        if (1 == prev) {
-            atomic_set(&st->complete, 1);
-        }
-    }
 #else
     st->error = 1;
-    st->queries_pending--;
-    if (0 == st->queries_pending) {
-        st->complete = 1;
-    }
 #endif
+    if (1 == atomic_sub(&st->queries_pending, 1)) {
+        zephyr_dns_complete(st);
+    }
 }
 
 static size_t zephyr_dns_state_size(const pn_socket_platform_ops_t* self)
@@ -855,12 +861,20 @@ static int zephyr_dns_resolve_start(const pn_socket_platform_ops_t* self,
     pn_zephyr_dns_state_t* st = (pn_zephyr_dns_state_t*)dns_ctx;
 
     /* Cancel any outstanding queries to prevent stale callbacks from a
-     * previous timed-out resolution corrupting the new query's state. */
-    if (0 != st->dns_id_a) {
-        dns_cancel_addr_info(st->dns_id_a);
-    }
-    if (0 != st->dns_id_aaaa) {
-        dns_cancel_addr_info(st->dns_id_aaaa);
+     * previous timed-out resolution corrupting the new query's state. A
+     * completed lookup has none left in the resolver. */
+#if defined(CONFIG_SMP)
+    const int prev_done = (0 != atomic_get(&st->complete));
+#else
+    const int prev_done = (0 != st->complete);
+#endif
+    if (0 == prev_done) {
+        if (0 != st->dns_id_a) {
+            dns_cancel_addr_info(st->dns_id_a);
+        }
+        if (0 != st->dns_id_aaaa) {
+            dns_cancel_addr_info(st->dns_id_aaaa);
+        }
     }
 
     st->count       = 0;
@@ -879,18 +893,10 @@ static int zephyr_dns_resolve_start(const pn_socket_platform_ops_t* self,
      * issuing any query. On SMP, the callback may fire on another core
      * before dns_get_addr_info returns — the counter must already
      * reflect the total expected completions. */
-#if defined(CONFIG_SMP)
 #if defined(CONFIG_NET_IPV6) && PUBNUB_ENABLE_IPV6
     atomic_set(&st->queries_pending, 2);
 #else
     atomic_set(&st->queries_pending, 1);
-#endif
-#else
-#if defined(CONFIG_NET_IPV6) && PUBNUB_ENABLE_IPV6
-    st->queries_pending = 2;
-#else
-    st->queries_pending = 1;
-#endif
 #endif
 
     uint16_t dns_id = 0;
@@ -901,11 +907,7 @@ static int zephyr_dns_resolve_start(const pn_socket_platform_ops_t* self,
     int rc = dns_get_addr_info(
         hostname, DNS_QUERY_TYPE_A, &dns_id, zephyr_dns_callback, st, timeout);
     if (0 != rc) {
-#if defined(CONFIG_SMP)
         atomic_set(&st->queries_pending, 0);
-#else
-        st->queries_pending = 0;
-#endif
         return -1;
     }
     st->dns_id_a = dns_id;
@@ -918,12 +920,10 @@ static int zephyr_dns_resolve_start(const pn_socket_platform_ops_t* self,
         hostname, DNS_QUERY_TYPE_AAAA, &dns_id_v6, zephyr_dns_callback, st, timeout);
     if (0 == rc_v6) {
         st->dns_id_aaaa = dns_id_v6;
-    } else {
-#if defined(CONFIG_SMP)
-        atomic_set(&st->queries_pending, 1);
-#else
-        st->queries_pending = 1;
-#endif
+    } else if (1 == atomic_sub(&st->queries_pending, 1)) {
+        /* The A query already finished, so this thread owns completion.
+         * With a previous value of 2 the A callback completes the lookup. */
+        zephyr_dns_complete(st);
     }
 #endif /* CONFIG_NET_IPV6 && PUBNUB_ENABLE_IPV6 */
 
@@ -942,7 +942,10 @@ static int zephyr_dns_resolve_poll(const pn_socket_platform_ops_t* self, void* d
     }
     /* Report failure only when error is set AND no addresses were
      * collected (e.g. AAAA failed but A returned results is success). */
-    if (0 != atomic_get(&st->error) && 0 == st->count) {
+    k_spinlock_key_t key   = k_spin_lock(&st->addrs_lock);
+    const size_t     count = st->count;
+    k_spin_unlock(&st->addrs_lock, key);
+    if (0 != atomic_get(&st->error) && 0 == count) {
         return -1;
     }
     return 1;
@@ -967,12 +970,18 @@ static int zephyr_dns_resolve_get_results(const pn_socket_platform_ops_t* self,
 
     pn_zephyr_dns_state_t* st = (pn_zephyr_dns_state_t*)dns_ctx;
 
+#if defined(CONFIG_SMP)
+    k_spinlock_key_t key = k_spin_lock(&st->addrs_lock);
+#endif
     size_t to_copy = st->count;
     if (to_copy > max_addrs) {
         to_copy = max_addrs;
     }
 
     memcpy(addrs, st->addrs, to_copy * sizeof(pn_sockaddr_t));
+#if defined(CONFIG_SMP)
+    k_spin_unlock(&st->addrs_lock, key);
+#endif
     *out_count = to_copy;
 
     return 0;
@@ -985,15 +994,18 @@ static void zephyr_dns_resolve_cancel(const pn_socket_platform_ops_t* self,
 
     pn_zephyr_dns_state_t* st = (pn_zephyr_dns_state_t*)dns_ctx;
 
+    /* A finished lookup has no live query ids left in the resolver, so
+     * there is nothing to cancel; just drop the stale ids. */
 #if defined(CONFIG_SMP)
-    if (0 != atomic_get(&st->complete)) {
-        return;
-    }
+    const int done = (0 != atomic_get(&st->complete));
 #else
-    if (0 != st->complete) {
+    const int done = (0 != st->complete);
+#endif
+    if (0 != done) {
+        st->dns_id_a    = 0;
+        st->dns_id_aaaa = 0;
         return;
     }
-#endif
 
     if (0 != st->dns_id_a) {
         dns_cancel_addr_info(st->dns_id_a);

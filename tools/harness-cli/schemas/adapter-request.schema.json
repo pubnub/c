@@ -1,0 +1,2153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Language operation request v1",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "configure",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "args": {
+              "items": {
+                "type": "string",
+                "description": "One argument token."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Additional CMake -D definitions; arbitrary command switches are rejected."
+            },
+            "build": {
+              "minLength": 1,
+              "type": "string",
+              "description": "CMake build directory for configuration, compilation or analysis."
+            },
+            "preset": {
+              "minLength": 1,
+              "type": "string",
+              "description": "CMake configure preset name."
+            }
+          },
+          "required": [
+            "build"
+          ],
+          "type": "object",
+          "description": "Options for the c configure operation."
+        }
+      },
+      "description": "c configure operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "build",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "build": {
+              "minLength": 1,
+              "type": "string",
+              "description": "CMake build directory for configuration, compilation or analysis."
+            },
+            "target": {
+              "minLength": 1,
+              "type": "string",
+              "description": "CMake build target name; omit to use the native default."
+            }
+          },
+          "required": [
+            "build"
+          ],
+          "type": "object",
+          "description": "Options for the c build operation."
+        }
+      },
+      "description": "c build operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "build": {
+              "minLength": 1,
+              "type": "string",
+              "description": "CMake build directory for configuration, compilation or analysis."
+            },
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "CTest test-name regular expression passed through -R."
+            }
+          },
+          "required": [
+            "build"
+          ],
+          "type": "object",
+          "description": "Options for the c test operation."
+        }
+      },
+      "description": "c test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit source or test file paths for this operation."
+            }
+          },
+          "required": [
+            "files"
+          ],
+          "type": "object",
+          "description": "Options for the c format operation."
+        }
+      },
+      "description": "c format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "build": {
+              "minLength": 1,
+              "type": "string",
+              "description": "CMake build directory for configuration, compilation or analysis."
+            },
+            "files": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit source or test file paths for this operation."
+            }
+          },
+          "required": [
+            "build",
+            "files"
+          ],
+          "type": "object",
+          "description": "Options for the c lint operation."
+        }
+      },
+      "description": "c lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "analyze",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "build": {
+              "minLength": 1,
+              "type": "string",
+              "description": "CMake build directory for configuration, compilation or analysis."
+            }
+          },
+          "required": [
+            "build"
+          ],
+          "type": "object",
+          "description": "Options for the c analyze operation."
+        }
+      },
+      "description": "c analyze operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "objective-c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "build",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "destination": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode destination specifier passed to xcodebuild."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode project path; select project or workspace as appropriate."
+            },
+            "scheme": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode scheme to build, test or analyze."
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode workspace path; select workspace or project as appropriate."
+            }
+          },
+          "required": [
+            "scheme",
+            "destination"
+          ],
+          "type": "object",
+          "description": "Options for the objective-c build operation."
+        }
+      },
+      "description": "objective-c build operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "objective-c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "destination": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode destination specifier passed to xcodebuild."
+            },
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode test selector (-only-testing) or SwiftPM test filter (--filter)."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode project path; select project or workspace as appropriate."
+            },
+            "scheme": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode scheme to build, test or analyze."
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode workspace path; select workspace or project as appropriate."
+            }
+          },
+          "required": [
+            "scheme",
+            "destination"
+          ],
+          "type": "object",
+          "description": "Options for the objective-c test operation."
+        }
+      },
+      "description": "objective-c test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "objective-c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "analyze",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "destination": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode destination specifier passed to xcodebuild."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode project path; select project or workspace as appropriate."
+            },
+            "scheme": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode scheme to build, test or analyze."
+            },
+            "workspace": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode workspace path; select workspace or project as appropriate."
+            },
+            "analyzer": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Analyzer: \"scan-build\" (default) or \"xcodebuild\" (xcodebuild analyze)."
+            }
+          },
+          "required": [
+            "scheme",
+            "destination"
+          ],
+          "type": "object",
+          "description": "Options for the objective-c analyze operation."
+        }
+      },
+      "description": "objective-c analyze operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "objective-c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit source or test file paths for this operation."
+            }
+          },
+          "required": [
+            "files"
+          ],
+          "type": "object",
+          "description": "Options for the objective-c format operation."
+        }
+      },
+      "description": "objective-c format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "objective-c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint-swiftlint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the objective-c lint-swiftlint operation."
+        }
+      },
+      "description": "objective-c lint-swiftlint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "objective-c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format-swift",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the objective-c format-swift operation."
+        }
+      },
+      "description": "objective-c format-swift operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "objective-c",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test-spm",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Xcode test selector (-only-testing) or SwiftPM test filter (--filter)."
+            },
+            "package_path": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Repository-local Swift package directory passed through --package-path."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the objective-c test-spm operation."
+        }
+      },
+      "description": "objective-c test-spm operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "go",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Go test name regular expression passed through -run."
+            },
+            "packages": {
+              "items": {
+                "description": "One Go package pattern.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Go package patterns passed to go build, go test or go vet; default ./..."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the go test operation."
+        }
+      },
+      "description": "go test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "go",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "packages": {
+              "items": {
+                "description": "One Go package pattern.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Go package patterns passed to go build, go test or go vet; default ./..."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the go lint operation."
+        }
+      },
+      "description": "go lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "go",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "build",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "packages": {
+              "items": {
+                "description": "One Go package pattern.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Go package patterns passed to go build, go test or go vet; default ./..."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the go build operation."
+        }
+      },
+      "description": "go build operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "go",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the go format operation."
+        }
+      },
+      "description": "go format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "dart",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Dart test name regular expression passed through --name."
+            },
+            "flutter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "\"true\" runs flutter test --machine for Flutter packages; default dart test."
+            },
+            "profile": {
+              "minLength": 1,
+              "type": "string",
+              "description": "dart_test.yaml preset passed to dart run test -P (for example unit or integration)."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Package directory the command runs in; paths are relative to it."
+            },
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the dart test operation."
+        }
+      },
+      "description": "dart test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "dart",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Package directory the command runs in; paths are relative to it."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the dart lint operation."
+        }
+      },
+      "description": "dart lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "dart",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Package directory the command runs in; paths are relative to it."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the dart format operation."
+        }
+      },
+      "description": "dart format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "php",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "PHPUnit test name filter passed through --filter."
+            },
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the php test operation."
+        }
+      },
+      "description": "php test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "php",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            },
+            "base": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Git ref; lint only PHP files committed between it and HEAD, as the pubnub/php CI does."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the php lint operation."
+        }
+      },
+      "description": "php lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "ruby",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "cucumber",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "features": {
+              "minLength": 1,
+              "type": "string",
+              "description": "sdk-specifications feature directory: the cucumber path (Ruby) or -Dcucumber.features (Kotlin). May be outside the repository."
+            },
+            "profile": {
+              "minLength": 1,
+              "type": "string",
+              "description": "cucumber.yml profile: mock (local mock server, default) or prod (live services)."
+            }
+          },
+          "required": [
+            "features"
+          ],
+          "type": "object",
+          "description": "Options for the ruby cucumber operation."
+        }
+      },
+      "description": "ruby cucumber operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "kotlin",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "cucumber",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "features": {
+              "minLength": 1,
+              "type": "string",
+              "description": "sdk-specifications feature directory: the cucumber path (Ruby) or -Dcucumber.features (Kotlin). May be outside the repository."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Gradle project directory passed through -p."
+            }
+          },
+          "required": [
+            "features",
+            "project"
+          ],
+          "type": "object",
+          "description": "Options for the kotlin cucumber operation."
+        }
+      },
+      "description": "kotlin cucumber operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "php",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "analyze",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the php analyze operation."
+        }
+      },
+      "description": "php analyze operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "javascript",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Mocha test title pattern passed through --grep."
+            },
+            "mocha_config": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Repository-local Mocha config file passed to mocha --config (for example the live endpoints tier)."
+            },
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the javascript test operation."
+        }
+      },
+      "description": "javascript test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "javascript",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "config": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Repository-local config file passed through --config."
+            },
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the javascript lint operation."
+        }
+      },
+      "description": "javascript lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "javascript",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "build",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "TypeScript project file passed to tsc -p; default tsconfig.json."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the javascript build operation."
+        }
+      },
+      "description": "javascript build operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "javascript",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "analyze",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "TypeScript project file passed to tsc -p; default tsconfig.json."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the javascript analyze operation."
+        }
+      },
+      "description": "javascript analyze operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "javascript",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "description": "One repository-local path.",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the javascript format operation."
+        }
+      },
+      "description": "javascript format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "javascript",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test-web",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "karma_config": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Repository-local Karma config file passed to karma start."
+            },
+            "results": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Repository-local JUnit XML directory written by the test tool."
+            }
+          },
+          "required": [
+            "karma_config",
+            "results"
+          ],
+          "type": "object",
+          "description": "Options for the javascript test-web operation."
+        }
+      },
+      "description": "javascript test-web operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "csharp",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Test filter expression passed through dotnet test --filter."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Project or solution file passed to dotnet build and dotnet test."
+            }
+          },
+          "required": [
+            "project"
+          ],
+          "type": "object",
+          "description": "Options for the csharp test operation."
+        }
+      },
+      "description": "csharp test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "csharp",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "build",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "configuration": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Build configuration passed through -c; default Release."
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Project or solution file passed to dotnet build and dotnet test."
+            }
+          },
+          "required": [
+            "project"
+          ],
+          "type": "object",
+          "description": "Options for the csharp build operation."
+        }
+      },
+      "description": "csharp build operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "csharp",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Git ref whose merge base with HEAD defines changed lines; default origin/master."
+            },
+            "config": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Repository-local critical-warnings.json: project list and critical warning IDs, as in the pubnub/c-sharp CI gate."
+            }
+          },
+          "required": [
+            "config"
+          ],
+          "type": "object",
+          "description": "Options for the csharp lint operation."
+        }
+      },
+      "description": "csharp lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "kotlin",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Gradle project directory passed through -p."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the kotlin lint operation."
+        }
+      },
+      "description": "kotlin lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "kotlin",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Gradle project directory passed through -p."
+            },
+            "results": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Repository-local JUnit XML directory written by the test tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the kotlin test operation."
+        }
+      },
+      "description": "kotlin test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "kotlin",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "build",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Gradle project directory passed through -p."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the kotlin build operation."
+        }
+      },
+      "description": "kotlin build operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "kotlin",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Gradle project directory passed through -p."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the kotlin format operation."
+        }
+      },
+      "description": "kotlin format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "kotlin",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "analyze",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Gradle project directory passed through -p."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the kotlin analyze operation."
+        }
+      },
+      "description": "kotlin analyze operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "rust",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "build",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "features": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo feature selection passed through --features."
+            },
+            "manifest": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo.toml path passed through --manifest-path."
+            },
+            "package": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo package selection passed through -p."
+            },
+            "locked": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo lock mode: \"true\" (default) passes --locked, \"false\" omits it."
+            },
+            "no_default_features": {
+              "minLength": 1,
+              "type": "string",
+              "description": "\"true\" passes --no-default-features; \"false\" or omit keeps defaults."
+            },
+            "target": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo target triple passed through --target."
+            },
+            "test": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo test target name passed through --test."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the rust build operation."
+        }
+      },
+      "description": "rust build operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "rust",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "features": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo feature selection passed through --features."
+            },
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo test name filter."
+            },
+            "manifest": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo.toml path passed through --manifest-path."
+            },
+            "package": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo package selection passed through -p."
+            },
+            "locked": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo lock mode: \"true\" (default) passes --locked, \"false\" omits it."
+            },
+            "no_default_features": {
+              "minLength": 1,
+              "type": "string",
+              "description": "\"true\" passes --no-default-features; \"false\" or omit keeps defaults."
+            },
+            "target": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo target triple passed through --target."
+            },
+            "test": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo test target name passed through --test."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the rust test operation."
+        }
+      },
+      "description": "rust test operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "rust",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "features": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo feature selection passed through --features."
+            },
+            "manifest": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo.toml path passed through --manifest-path."
+            },
+            "package": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo package selection passed through -p."
+            },
+            "locked": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo lock mode: \"true\" (default) passes --locked, \"false\" omits it."
+            },
+            "no_default_features": {
+              "minLength": 1,
+              "type": "string",
+              "description": "\"true\" passes --no-default-features; \"false\" or omit keeps defaults."
+            },
+            "target": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo target triple passed through --target."
+            },
+            "test": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo test target name passed through --test."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the rust lint operation."
+        }
+      },
+      "description": "rust lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "rust",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "manifest": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Cargo.toml path passed through --manifest-path."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the rust format operation."
+        }
+      },
+      "description": "rust format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "ruby",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test-rspec",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "RSpec example filter passed through --example."
+            },
+            "paths": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the ruby test-rspec operation."
+        }
+      },
+      "description": "ruby test-rspec operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "ruby",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test-minitest",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit source or test file paths for this operation."
+            }
+          },
+          "required": [
+            "files"
+          ],
+          "type": "object",
+          "description": "Options for the ruby test-minitest operation."
+        }
+      },
+      "description": "ruby test-minitest operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "ruby",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the ruby lint operation."
+        }
+      },
+      "description": "ruby lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "ruby",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the ruby format operation."
+        }
+      },
+      "description": "ruby format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "python",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test-pytest",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "minLength": 1,
+              "type": "string",
+              "description": "pytest selection expression passed through -k."
+            },
+            "ignore": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Repository-local path excluded from pytest collection through --ignore."
+            },
+            "paths": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the python test-pytest operation."
+        }
+      },
+      "description": "python test-pytest operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "python",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "test-unittest",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "pattern": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Filename pattern for unittest discovery."
+            },
+            "start": {
+              "minLength": 1,
+              "type": "string",
+              "description": "Directory where unittest discovery begins."
+            }
+          },
+          "required": [
+            "start"
+          ],
+          "type": "object",
+          "description": "Options for the python test-unittest operation."
+        }
+      },
+      "description": "python test-unittest operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "python",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "lint",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [],
+          "type": "object",
+          "description": "Options for the python lint operation."
+        }
+      },
+      "description": "python lint operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "python",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "format",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the python format operation."
+        }
+      },
+      "description": "python format operation request."
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "operation",
+        "options"
+      ],
+      "properties": {
+        "adapter": {
+          "const": "python",
+          "description": "Language adapter that validates and plans this operation."
+        },
+        "operation": {
+          "const": "typecheck",
+          "description": "Native operation to plan or execute; not a task-completion claim."
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "type": "string",
+                "description": "One repository-local path."
+              },
+              "minItems": 1,
+              "type": "array",
+              "description": "Explicit files or directories passed to the selected native tool."
+            }
+          },
+          "required": [
+            "paths"
+          ],
+          "type": "object",
+          "description": "Options for the python typecheck operation."
+        }
+      },
+      "description": "python typecheck operation request."
+    }
+  ],
+  "description": "One native language operation request; executing it alone does not establish task completion."
+}

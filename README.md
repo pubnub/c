@@ -37,6 +37,41 @@ target_link_libraries(my_app PRIVATE pubnub)
 For other installation methods,
 see [environment setup](https://www.pubnub.com/docs/sdks/c/environment-setup).
 
+### Using the SDK without the source tree
+
+Build and install the SDK once, then consume it from any CMake project. Add
+`-DPUBNUB_ENABLE_CPP_WRAPPER=ON` to also install the header-only C++ wrapper (it requires C++11 and
+rejects `PUBNUB_CFG_NO_HEAP=1` and the `arena` allocator).
+
+```sh
+cmake -S pubnub-c -B build -DPUBNUB_ENABLE_CPP_WRAPPER=ON
+cmake --build build
+cmake --install build --prefix /opt/pubnub
+```
+
+```cmake
+# Consumer project: CMAKE_PREFIX_PATH=/opt/pubnub
+find_package(PubNub CONFIG REQUIRED)                 # C library: pubnub::pubnub
+target_link_libraries(app PRIVATE pubnub::pubnub)    # C
+
+find_package(PubNub CONFIG REQUIRED COMPONENTS cpp)  # C++ wrapper: pubnub::cpp
+target_link_libraries(app PRIVATE pubnub::cpp)       # C++
+```
+
+The install places the C headers in `include/pubnub/*.h`, the generated `include/pubnub/config.h`,
+the C++ headers in `include/pubnub/cpp/*.hpp` (wrapper build only), the library in `lib` (`bin` for
+a Windows DLL) and the CMake package in `lib/cmake/PubNub`. `pubnub::cpp_nlohmann` is available when
+the SDK was built with `PUBNUB_CPP_NLOHMANN_JSON=ON`; the consumer then needs `nlohmann_json` 3.
+
+The CMake package is skipped when the library's link closure holds a dependency built inside the SDK
+tree (for example a fetched libcurl): the headers and library are still installed, the configure
+prints `CMake package not installed` with the reason, and `pubnub_package_skipped.txt` in the build
+directory repeats it. Build against a system libcurl to get the package. A static `pubnub` carries
+its link closure in the package; a shared build (`PUBNUB_BUILD_SHARED=ON`) hides it.
+
+Vendoring through `add_subdirectory` stays supported. Projects that embed the SDK this way now also
+get the headers and the package in their own `cmake --install`.
+
 ## Quickstart
 
 This example runs in the hosted `full` CMake profile. It subscribes to `hello_world`, publishes one

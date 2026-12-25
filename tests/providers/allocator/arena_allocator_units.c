@@ -138,7 +138,7 @@ static void buf_acquire_obj_pool_has_in_flight_plus_pending_slots(void** state)
     (void)state;
     pubnub_allocator_provider_t* alloc = test_arena();
     const size_t                 n = (size_t)PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS
-                   + (size_t)PUBNUB_CFG_MAX_PENDING_REQUESTS;
+                                   + (size_t)PUBNUB_CFG_MAX_PENDING_REQUESTS;
     pubnub_buffer_t bufs[PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS + PUBNUB_CFG_MAX_PENDING_REQUESTS];
 
     for (size_t i = 0; i < n; ++i) {

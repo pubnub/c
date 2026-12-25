@@ -1,0 +1,171 @@
+---
+# C++ wrapper clang-tidy configuration (headers under include/pubnub/cpp).
+#
+# Inherits the C-oriented root file and overrides only what is wrong for C++. clang-tidy picks the
+# configuration of the file it is run on, so a translation unit under tests/cpp uses
+# tests/cpp/.clang-tidy, also for the wrapper headers it includes. The cpp-tidy gate analyses the
+# headers only through the tests/cpp units, so tests/cpp/.clang-tidy is the configuration that
+# decides what the gate reports for them; this file applies only when clang-tidy is run directly
+# on a file under include/pubnub/cpp or src/cpp. The shared sections of both files (the Checks
+# entries of this file as a prefix of the other, and everything from HeaderFilterRegex on) must stay
+# identical: the harness contract test cpp_nested_tidy_configs_share_checks_and_options enforces it.
+InheritParentConfig: true
+
+Checks: >
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  -modernize-avoid-c-arrays,
+  -modernize-use-nodiscard,
+  -modernize-use-designated-initializers,
+
+  performance-*,
+  -performance-enum-size,
+
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-prefer-member-initializer,
+  cppcoreguidelines-rvalue-reference-param-not-moved,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-virtual-class-destructor,
+
+  -misc-non-private-member-variables-in-classes,
+  -misc-use-anonymous-namespace,
+  -misc-no-recursion,
+  -misc-const-correctness,
+  -misc-use-internal-linkage,
+  -modernize-return-braced-init-list,
+  -modernize-raw-string-literal,
+  -modernize-use-auto,
+  -modernize-use-emplace,
+  -modernize-loop-convert,
+  -modernize-concat-nested-namespaces,
+  -modernize-redundant-void-arg,
+  -modernize-use-default-member-init,
+  -modernize-pass-by-value,
+  -modernize-make-unique,
+  -modernize-use-scoped-lock,
+  -modernize-type-traits,
+  -performance-no-int-to-ptr,
+  -bugprone-casting-through-void,
+  -readability-isolate-declaration,
+  -clang-analyzer-*,
+  -bugprone-exception-escape
+
+# Disabled above, with the reason:
+#  - bugprone-exception-escape: open maintainer decision, see docs/engineering/cpp-wrapper.md
+#    ("Open maintainer decision").
+#    Enabled once, it reports 14 sites (3 in wrapper headers: listener.hpp adopt, result.hpp
+#    operator= and Result constructor; 11 in test code), so it stays off until the maintainer
+#    decides the policy.
+#  - clang-analyzer-*: path-sensitive analysis of the template-heavy wrapper costs minutes per
+#    translation unit (145 s against 7 s without it for tests/cpp/features/files/basic_units.cpp)
+#    and is off in the gating cpp-tidy and cpp-tidy-full runs. The opt-in profile
+#    cpp-tidy-analyzer runs only clang-analyzer-* with one compile entry per file, which is where
+#    moved-from use in the wrapper headers is checked (see the test-only note in
+#    tests/cpp/.clang-tidy). Leaks are also exercised by the asan/tsan wrapper profiles. The C
+#    sources keep the analyzer.
+#  - misc-no-recursion: the Json tree is recursive by design. kJsonMaxDepth bounds only tree
+#    conversion (build_tree, copy_node, the nlohmann adapter); Json::operator== and the implicit
+#    copy and destructor of Json recurse without a depth check on hand-built trees. The container
+#    instantiations from the standard library cannot be annotated either.
+#  - misc-const-correctness, misc-use-internal-linkage, modernize-return-braced-init-list,
+#    modernize-raw-string-literal, modernize-use-auto, modernize-use-emplace, modernize-loop-convert,
+#    modernize-concat-nested-namespaces, modernize-redundant-void-arg,
+#    modernize-use-default-member-init, readability-isolate-declaration: style only, hundreds of
+#    hits and no defect found; the wrapper style is covered by the formatter.
+#  - modernize-pass-by-value: the parameters mirror the C API and are copied on purpose.
+#  - modernize-make-unique, modernize-use-scoped-lock, modernize-type-traits: need C++14/C++17 and
+#    the wrapper builds as C++11.
+#  - performance-no-int-to-ptr, bugprone-casting-through-void: needed for the tests only (cmocka and
+#    the opaque-handle mocks cast integers to pointers on purpose; tests/.clang-tidy disables them,
+#    but the performance-* and bugprone-* globs above re-enable them). They are disabled here too
+#    because both files share the list, so library-header hits of these two checks are not reported.
+#  - Not enabled (no entry above): cppcoreguidelines-pro-type-member-init (91 hits: C provider
+#    structs declared and filled by the test before use, plus the Json scalar union and the Result
+#    storage) and cppcoreguidelines-special-member-functions (29 hits: provider interface bases and
+#    copy-only helpers that declare a destructor or copy operations and rely on the copy fallback
+#    for move). Neither was triaged per site.
+#  - modernize-use-trailing-return-type: the wrapper uses leading return types throughout.
+#  - modernize-avoid-c-arrays: fixed buffers mirror the C API (and cmocka arrays in tests).
+#  - modernize-use-nodiscard: Result and Future carry [[nodiscard]] semantics by type, not per member.
+#  - modernize-use-designated-initializers: C++20 only; the wrapper builds as C++11.
+#  - performance-enum-size: enum base types are deliberate (they mirror the C enum values).
+#  - misc-non-private-member-variables-in-classes: option structs are plain aggregates with public
+#    members by design.
+#  - misc-use-anonymous-namespace: the test files use static helpers like the C unit tests.
+
+# A C++ translation unit also includes the C headers; the C++ checks (modernize-use-using and
+# others) are wrong for them and they are analysed under their C sources, so analyse only the
+# wrapper headers and tests here.
+HeaderFilterRegex: '.*/include/pubnub/cpp/.*\.hpp$|.*/tests/cpp/.*'
+
+CheckOptions:
+  # Type traits follow the standard library (is_json_int, value).
+  - key:   readability-identifier-naming.StructIgnoredRegexp
+    value: '^is_[a-z_]+$'
+  - key:   readability-identifier-naming.ConstexprVariableIgnoredRegexp
+    value: '^value$'
+  # The root C naming rules do not apply: wrapper types are CamelCase, functions and members are
+  # lower_case, private members end in an underscore, constants start with k, globals with g_.
+  - key:   readability-identifier-naming.NamespaceCase
+    value: lower_case
+  - key:   readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key:   readability-identifier-naming.StructCase
+    value: CamelCase
+  - key:   readability-identifier-naming.UnionCase
+    value: CamelCase
+  - key:   readability-identifier-naming.EnumCase
+    value: CamelCase
+  # Scoped enums use CamelCase (Fcm, Production); unscoped bit-flag enums mirror the C names
+  # (read, write, del), so unscoped constants accept any case.
+  - key:   readability-identifier-naming.ScopedEnumConstantCase
+    value: CamelCase
+  - key:   readability-identifier-naming.EnumConstantCase
+    value: aNy_CasE
+  - key:   readability-identifier-naming.TypedefCase
+    value: CamelCase
+  - key:   readability-identifier-naming.TypedefSuffix
+    value: ''
+  - key:   readability-identifier-naming.TypeAliasCase
+    value: CamelCase
+  - key:   readability-identifier-naming.TemplateParameterCase
+    value: CamelCase
+  - key:   readability-identifier-naming.FunctionCase
+    value: lower_case
+  - key:   readability-identifier-naming.GlobalFunctionCase
+    value: lower_case
+  - key:   readability-identifier-naming.MethodCase
+    value: lower_case
+  - key:   readability-identifier-naming.MemberCase
+    value: lower_case
+  - key:   readability-identifier-naming.PrivateMemberSuffix
+    value: '_'
+  - key:   readability-identifier-naming.ProtectedMemberSuffix
+    value: '_'
+  - key:   readability-identifier-naming.ParameterCase
+    value: lower_case
+  - key:   readability-identifier-naming.LocalVariableCase
+    value: lower_case
+  - key:   readability-identifier-naming.LocalConstantCase
+    value: aNy_CasE
+  - key:   readability-identifier-naming.ConstexprVariableCase
+    value: CamelCase
+  - key:   readability-identifier-naming.ConstexprVariablePrefix
+    value: k
+  - key:   readability-identifier-naming.GlobalConstantCase
+    value: CamelCase
+  - key:   readability-identifier-naming.GlobalConstantPrefix
+    value: k
+  - key:   readability-identifier-naming.ClassConstantCase
+    value: CamelCase
+  - key:   readability-identifier-naming.ClassConstantPrefix
+    value: k
+  - key:   readability-identifier-naming.GlobalVariableCase
+    value: lower_case
+  - key:   readability-identifier-naming.GlobalVariablePrefix
+    value: g_
+  - key:   readability-identifier-naming.MacroDefinitionCase
+    value: UPPER_CASE

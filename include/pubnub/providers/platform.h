@@ -208,6 +208,11 @@ typedef struct pubnub_platform_provider {
      * targets. When @c NULL, pubnub_async degrades to
      * callback-registration-only (user must drive pubnub_process manually).
      *
+     * @note The SDK calls this under the context lock, from the stack of the
+     *       thread that asked for the background thread (possibly the end of
+     *       a pump). It must return without waiting for the new thread to
+     *       run and without calling back into the SDK.
+     *
      * @note The allocator's free() may be invoked from the spawned
      *       thread to release internal bookkeeping. Ensure the
      *       allocator is safe for cross-thread deallocation when
@@ -251,7 +256,10 @@ typedef struct pubnub_platform_provider {
      * Lets the SDK avoid a self-join during teardown: joining the calling
      * thread returns @c EDEADLK on POSIX (silently doing nothing) and
      * deadlocks on Windows/Zephyr. Called before thread_join() when a
-     * context is torn down.
+     * context is torn down. It also lets @c pubnub_await recognise a wait made
+     * from the background thread's own callback and refuse it with
+     * @c PUBNUB_ERR_INVALID_ARGUMENT; without it that wait cannot be detected
+     * and blocks forever.
      *
      * Standalone optional: may be @c NULL even when thread_create and
      * thread_join are provided. When @c NULL the SDK skips the self-join

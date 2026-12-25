@@ -190,6 +190,33 @@ static pubnub_res_t add_content_encoding_header(pubnub_http_request_t* request)
     return PUBNUB_OK;
 }
 
+/**
+ * @brief Emit a DEBUG-level text log entry for the compression middleware.
+ *
+ * Compiled to a no-op when DEBUG logging is disabled.
+ *
+ * @param mw      Middleware instance (@b borrowed).
+ * @param message Static message text (@b borrowed, must outlive the call).
+ */
+static void compression_log_debug(const pn_middleware_compression_t* mw,
+                                  const char*                        message)
+{
+#if PUBNUB_LOG_ENABLED(DEBUG)
+    if (NULL != mw->logger && NULL != mw->logger->log) {
+        pubnub_log_entry_text_t log_e = {0};
+        log_e.base.type               = PUBNUB_LOG_ENTRY_TEXT;
+        log_e.base.level              = PUBNUB_LOG_LEVEL_DEBUG;
+        log_e.base.file               = __FILE__;
+        log_e.base.line               = __LINE__;
+        log_e.message                 = message;
+        mw->logger->log(mw->logger, (const pubnub_log_entry_t*)&log_e);
+    }
+#else
+    (void)mw;
+    (void)message;
+#endif
+}
+
 static pubnub_transport_handle_t* compression_send(pubnub_transport_provider_t* self,
                                                    pubnub_http_request_t* request,
                                                    pubnub_http_response_t* response)
@@ -220,19 +247,7 @@ static pubnub_transport_handle_t* compression_send(pubnub_transport_provider_t* 
     /* Find a free slot. Degrade gracefully if none available. */
     pn_compression_slot_t* slot = find_empty_slot(mw);
     if (NULL == slot) {
-#if PUBNUB_LOG_ENABLED(DEBUG)
-        if (NULL != mw->logger && NULL != mw->logger->log) {
-            pubnub_log_entry_text_t log_e = {0};
-            log_e.base.type               = PUBNUB_LOG_ENTRY_TEXT;
-            log_e.base.level              = PUBNUB_LOG_LEVEL_DEBUG;
-            log_e.base.file               = __FILE__;
-            log_e.base.line               = __LINE__;
-            log_e.message                 = "compression: no free"
-                                            " slot, sending"
-                                            " uncompressed";
-            mw->logger->log(mw->logger, (const pubnub_log_entry_t*)&log_e);
-        }
-#endif
+        compression_log_debug(mw, "compression: no free slot, sending uncompressed");
         return mw->next->send(mw->next, request, response);
     }
 
@@ -241,19 +256,8 @@ static pubnub_transport_handle_t* compression_send(pubnub_transport_provider_t* 
      * in-flight request when compression is enabled. */
     pubnub_buffer_t buf = mw->allocator->buf_acquire(mw->allocator, PUBNUB_BUF_OBJ);
     if (NULL == buf.data || 0 == buf.cap) {
-#if PUBNUB_LOG_ENABLED(DEBUG)
-        if (NULL != mw->logger && NULL != mw->logger->log) {
-            pubnub_log_entry_text_t log_e = {0};
-            log_e.base.type               = PUBNUB_LOG_ENTRY_TEXT;
-            log_e.base.level              = PUBNUB_LOG_LEVEL_DEBUG;
-            log_e.base.file               = __FILE__;
-            log_e.base.line               = __LINE__;
-            log_e.message                 = "compression: OBJ buffer"
-                                            " pool exhausted,"
-                                            " sending uncompressed";
-            mw->logger->log(mw->logger, (const pubnub_log_entry_t*)&log_e);
-        }
-#endif
+        compression_log_debug(
+            mw, "compression: OBJ buffer pool exhausted, sending uncompressed");
         return mw->next->send(mw->next, request, response);
     }
 
@@ -264,20 +268,8 @@ static pubnub_transport_handle_t* compression_send(pubnub_transport_provider_t* 
      * per zlib's compressBound formula. */
     const size_t needed = (size_t)compressBound((uLong)request->body_len) + 16;
     if (buf.cap < needed) {
-#if PUBNUB_LOG_ENABLED(DEBUG)
-        if (NULL != mw->logger && NULL != mw->logger->log) {
-            pubnub_log_entry_text_t log_e = {0};
-            log_e.base.type               = PUBNUB_LOG_ENTRY_TEXT;
-            log_e.base.level              = PUBNUB_LOG_LEVEL_DEBUG;
-            log_e.base.file               = __FILE__;
-            log_e.base.line               = __LINE__;
-            log_e.message                 = "compression: OBJ buffer"
-                                            " too small for"
-                                            " compressed output,"
-                                            " sending uncompressed";
-            mw->logger->log(mw->logger, (const pubnub_log_entry_t*)&log_e);
-        }
-#endif
+        compression_log_debug(
+            mw, "compression: OBJ buffer too small for compressed output, sending uncompressed");
         mw->allocator->buf_release(mw->allocator, &buf);
         return mw->next->send(mw->next, request, response);
     }
@@ -285,19 +277,8 @@ static pubnub_transport_handle_t* compression_send(pubnub_transport_provider_t* 
     /* Compress the body into the acquired buffer. */
     pubnub_res_t rc = compress_gzip_into(&buf, request->body, request->body_len);
     if (PUBNUB_OK != rc) {
-#if PUBNUB_LOG_ENABLED(DEBUG)
-        if (NULL != mw->logger && NULL != mw->logger->log) {
-            pubnub_log_entry_text_t log_e = {0};
-            log_e.base.type               = PUBNUB_LOG_ENTRY_TEXT;
-            log_e.base.level              = PUBNUB_LOG_LEVEL_DEBUG;
-            log_e.base.file               = __FILE__;
-            log_e.base.line               = __LINE__;
-            log_e.message                 = "compression: gzip"
-                                            " deflate failed,"
-                                            " sending uncompressed";
-            mw->logger->log(mw->logger, (const pubnub_log_entry_t*)&log_e);
-        }
-#endif
+        compression_log_debug(
+            mw, "compression: gzip deflate failed, sending uncompressed");
         mw->allocator->buf_release(mw->allocator, &buf);
         return mw->next->send(mw->next, request, response);
     }

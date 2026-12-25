@@ -488,14 +488,14 @@ static int windows_socket_set_keepalive(const pn_socket_platform_ops_t* self,
 
     DWORD bytes_returned = 0;
     rc                   = WSAIoctl(s,
-                  SIO_KEEPALIVE_VALS,
-                  &keepalive_vals,
-                  sizeof(keepalive_vals),
-                  NULL,
-                  0,
-                  &bytes_returned,
-                  NULL,
-                  NULL);
+                                    SIO_KEEPALIVE_VALS,
+                                    &keepalive_vals,
+                                    sizeof(keepalive_vals),
+                                    NULL,
+                                    0,
+                                    &bytes_returned,
+                                    NULL,
+                                    NULL);
 
     if (0 != rc) {
         return -WSAGetLastError();

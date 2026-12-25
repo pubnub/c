@@ -83,8 +83,8 @@ int main(void)
         PUBNUB_GET_ALL_UUID_METADATA_OPTS_INIT;
     opts.include = PUBNUB_APP_CONTEXT_INCLUDE_CUSTOM
                  | PUBNUB_APP_CONTEXT_INCLUDE_TOTAL_COUNT;
-    opts.limit = 10;
-    opts.sort  = "updated:desc";
+    opts.limit   = 10;
+    opts.sort    = "updated:desc";
 
     pubnub_future_t fut = pubnub_get_all_uuid_metadata(ctx, &opts);
 

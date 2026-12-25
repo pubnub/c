@@ -132,12 +132,12 @@ static pubnub_res_t sign_and_append(pn_middleware_signature_t* mw,
     uint8_t digest[PN_SIG_HMAC_LEN];
     size_t  digest_len = sizeof(digest);
     rc                 = crypto->hmac_sha256(crypto,
-                             (const uint8_t*)secret_key,
-                             strlen(secret_key),
-                             sign_buf,
-                             written,
-                             digest,
-                             &digest_len);
+                                             (const uint8_t*)secret_key,
+                                             strlen(secret_key),
+                                             sign_buf,
+                                             written,
+                                             digest,
+                                             &digest_len);
     PN_FREE(alloc, sign_buf);
     if (PUBNUB_OK != rc) {
         return rc;

@@ -63,10 +63,10 @@ pubnub_res_t pn_base64_encode(const uint8_t* input,
         const uint32_t triplet = ((uint32_t)input[i] << 16)
                                | ((uint32_t)input[i + 1] << 8)
                                | (uint32_t)input[i + 2];
-        output[j]     = pn_b64_alphabet[(triplet >> 18) & 0x3F];
-        output[j + 1] = pn_b64_alphabet[(triplet >> 12) & 0x3F];
-        output[j + 2] = pn_b64_alphabet[(triplet >> 6) & 0x3F];
-        output[j + 3] = pn_b64_alphabet[triplet & 0x3F];
+        output[j]              = pn_b64_alphabet[(triplet >> 18) & 0x3F];
+        output[j + 1]          = pn_b64_alphabet[(triplet >> 12) & 0x3F];
+        output[j + 2]          = pn_b64_alphabet[(triplet >> 6) & 0x3F];
+        output[j + 3]          = pn_b64_alphabet[triplet & 0x3F];
         i += 3;
         j += 4;
     }
@@ -162,9 +162,9 @@ pubnub_res_t pn_base64_decode(const char* input,
 
         const uint32_t triplet = ((uint32_t)a << 18) | ((uint32_t)b << 12)
                                | ((uint32_t)c << 6) | (uint32_t)d;
-        output[di]     = (uint8_t)((triplet >> 16) & 0xFF);
-        output[di + 1] = (uint8_t)((triplet >> 8) & 0xFF);
-        output[di + 2] = (uint8_t)(triplet & 0xFF);
+        output[di]             = (uint8_t)((triplet >> 16) & 0xFF);
+        output[di + 1]         = (uint8_t)((triplet >> 8) & 0xFF);
+        output[di + 2]         = (uint8_t)(triplet & 0xFF);
         di += 3;
     }
 

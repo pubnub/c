@@ -171,6 +171,19 @@ if(PUBNUB_CFG_THREAD_SAFETY AND PUBNUB_ENABLE_PUBLISH)
     )
 endif()
 
+# Waiting from a pump-delivered callback is refused, a background thread cannot
+# start under a cooperative tick, and a deferred release leaves a re-armed slot.
+if(PUBNUB_CFG_THREAD_SAFETY)
+    find_package(Threads REQUIRED)
+    pubnub_add_unit_test(
+        test_core_future_reentry_units
+        SOURCES future_reentry_units.c
+        LIBS pubnub Threads::Threads
+    )
+else()
+    pubnub_add_unit_test(test_core_future_reentry_units SOURCES future_reentry_units.c LIBS pubnub)
+endif()
+
 # Feature-registry scan vs lazy registration under the context lock.
 if(PUBNUB_CFG_THREAD_SAFETY)
     find_package(Threads REQUIRED)

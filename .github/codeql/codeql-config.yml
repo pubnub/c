@@ -1,0 +1,5 @@
+# CodeQL analysis scope. Shipped source stays analysed; test code under tests/ is excluded.
+name: "PubNub C SDK CodeQL config"
+
+paths-ignore:
+  - tests/**

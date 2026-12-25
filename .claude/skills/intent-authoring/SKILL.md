@@ -1,0 +1,283 @@
+---
+name: intent-authoring
+description: Create, inflate, or finalize an intent.md (stage 1 of the intent → spec → plan pipeline) for software projects. Use when a product owner or engineer wants to write a new intent, turn a GitHub issue / JIRA ticket / idea into an intent, or take a product owner's base intent and inflate it with engineering context in a target project.
+version: 1.1.0
+metadata:
+  schema_version: 1
+  min_model: haiku
+---
+
+# Intent authoring
+
+Produce `intent.md`: the approved WHAT and WHY of a change. Spec (`spec.md`) and plan (`plan.md`)
+are later stages. Do not write them here.
+
+This skill is written as a strict procedure. Follow steps in order. Do not skip steps. Do not
+improvise sections. When this file and your own judgment disagree, this file wins.
+
+## Files in this skill
+
+- `templates/intent.md` — the required template for all projects. Part A (base) + Part B
+  (engineering).
+- `references/sections.md` — required content per section, environment profiles. Read it in Step 3.
+- `scripts/sdlc_check.py` — shared checks for intent, spec and plan: `validate`, `freeze`, `gate`,
+  `link`, `hash`, `digest`, `publish`, `finalize`, and `reopen`. Identical copy in intent-authoring,
+  spec-authoring and plan-authoring. Python 3.8+, standard library only.
+- `scripts/document_approval.py` — approval, digest and publish helpers that `sdlc_check.py`
+  imports; not run on its own. Identical copy in the same three skills.
+- `examples/approved-sdk-intent.md` — short valid approved example. Format only, never content.
+
+`<skill_dir>` below means the directory that holds this file.
+
+## Hard rules
+
+1. **No invention.** Every fact comes from the user, a source you read, or code you read. If you do
+   not know, add an open question. Never fill a gap with a plausible guess.
+2. **Inaccessible source = stop.** If the user gives a source (URL, issue, ticket, file) and you
+   cannot read it, stop at Step 2 with the blocked report. Do not continue from the title alone.
+3. **Part A is frozen once approved.** A product owner's base is frozen at the end of `base` mode.
+   In `full` mode Part A is frozen together with Part B at final approval. In `inflate` mode never
+   edit text between `<!-- BASE:BEGIN -->` and `<!-- BASE:END -->`. Problems in Part A become `EOQ`
+   items with `to: base-author`.
+4. **No HOW.** No design, task lists, class names to create, or code. Existing code and API facts
+   are allowed in Part B (B2, B3).
+5. **Review destination.** Resolve storage in Step 8 before drafting when the project requires
+   on-disk review. Keep that draft up to date. Otherwise, use scratch until approval. Use the
+   bundled template in either case.
+6. **Questions until closed.** The document is final only when `open_questions: 0`.
+7. **Schema check.** If an input intent has `schema_version` other than `1`, stop and tell the user
+   that this skill version supports schema 1 only.
+
+## Host plan mode (interactive sessions only)
+
+Use this section when a person is present and the host offers a plan mode with an approval dialog.
+In any other case (another client, or no person present) skip it and follow the steps as written. In
+this section "the plan file" is the host's plan file, not `plan.md`.
+
+1. Enter the host's plan mode where the route below says. The host then blocks file edits while you
+   read and draft.
+2. The plan file is your review copy and your scratch draft. It holds this skill's bundled template
+   and nothing else: exact headings, front matter, no notes to yourself. On a resume, and in the
+   intent skill's `inflate` mode (which works on the given base intent, not on the template), start
+   the plan file from the stored file (copy it) instead of the template. The rule about keeping the
+   draft at the review destination does not apply while this section is in use.
+3. Do the research, drafting, question-loop and validation steps in plan mode, with the plan file
+   wherever a step names the draft, the temporary file or the review copy. The plan file is not
+   beside the upstream documents, so pass `--base-dir "<folder of the upstream documents>"` to every
+   script command that accepts it. Ask questions with the host's question tool where it has one.
+4. Resolve the destination as the Store step says, without creating anything. Run `finalize` as the
+   approval step says, with the plan file as the review copy and a new file under the temporary
+   folder as the preview.
+5. Make the plan file byte-identical to the preview: copy the preview over it, or make the same
+   changes with the file tools. Run `cmp "<plan file>" "<preview>"`. Do not continue until it
+   reports no difference.
+6. Take `digest` of the plan file and of the destination, as the review step says. State the
+   destination, the difference from any stored draft, and the downstream approvals affected. Then
+   present the plan for approval. The host's dialog replaces "show the exact preview and ask once to
+   publish".
+7. "Keep planning" with feedback is one more round: run `reopen` on the plan file, apply the change,
+   validate, run `finalize` to a new preview path, repeat steps 5 and 6.
+8. After approval, the plan file is the preview. The engineer may have edited it in the dialog: run
+   `validate` on it and take its `digest` again. If validation fails, say what failed, return to
+   plan mode and go to step 7. Otherwise run `publish` with the plan file as the preview, validate
+   the stored file (an intent needs `--part all`), and record the decision through the project's
+   recorder as the steps say.
+9. The approval covers this document only. Do not draft the next document or edit any source in the
+   same step; the project's own gates decide what comes next.
+
+| Mode      | Enter plan mode                                                                             | Done in plan mode                                                                                     | Present for approval                 | After approval                                                                  |
+| --------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------- |
+| `full`    | After Step 1                                                                                | Step 2, Step 6.1 to 6.4, Step 3, Step 4, Step 7.1 to 7.3, Step 8.1 to 8.3 without creating the folder | In place of the question in Step 8.4 | Create the folder if needed, Step 8.5, then the recording in Step 7.5, Step 8.6 |
+| `inflate` | After the checksum check in Step 1                                                          | Step 2, Step 6, Step 4, Step 7.1 to 7.3, Step 8.1 to 8.3 without creating the folder                  | In place of the question in Step 8.4 | The same                                                                        |
+| `resume`  | When the route it resolves to reaches Step 4; not used when it resolves to the `base` route | The rest of that route up to Step 7.3 and Step 8.3                                                    | In place of the question in Step 8.4 | The same                                                                        |
+| `base`    | Not used: often there is no project, and nothing to protect                                 | n/a                                                                                                   | n/a                                  | n/a                                                                             |
+
+## Mode routes
+
+Determine the mode in Step 1, then follow only that mode's route.
+
+| Mode      | Route                                                                                                                                          |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base`    | Step 2 → Step 3 (Part A) → Step 4 → Step 5 → Step 8                                                                                            |
+| `full`    | Step 2 → Step 6.1–6.4 (project context) → Step 3 (Part A + Part B together) → Step 4 → Step 7 → Step 8                                         |
+| `inflate` | Step 1 checksum check → Step 2 (new sources only) → Step 6 → Step 4 → Step 7 → Step 8                                                          |
+| `resume`  | Read file `stage`: `base` without checksum → `base` route from Step 4; `base` with checksum → `inflate` route; `inflated` → Step 4 then Step 7 |
+
+## Step 1 — Determine role and mode
+
+Find role and mode from the user's message. If either is missing or unclear, ask ONE question with
+these options and wait:
+
+| Option                                    | Role          | Mode      | Result                                                           |
+| ----------------------------------------- | ------------- | --------- | ---------------------------------------------------------------- |
+| Product owner, new intent                 | product_owner | `base`    | Part A only, stage `base`                                        |
+| Engineer, new intent (no base exists)     | engineer      | `full`    | Part A + Part B drafted together, one approval, stage `approved` |
+| Engineer, inflate an existing base intent | engineer      | `inflate` | Part B on given base, stage `approved`                           |
+| Continue an unfinished intent             | from file     | `resume`  | Continue from file's `stage`                                     |
+
+Rules:
+
+- `inflate` and `resume` need a path or URL to the existing intent. Ask for it if missing.
+- A product owner never answers Part B questions. Do not start Part B in `base` mode.
+- In `inflate`, read the base file now. Run
+  `python3 "<skill_dir>/scripts/sdlc_check.py" freeze --verify "<base_path>"`.
+  - Exit 0: base is intact. Continue.
+  - Exit 2 (no checksum stored): base was never frozen. Run Step 4 and Step 5 on Part A with the
+    base author's role from the file, then freeze it (Step 5). Tell the user you did this.
+  - Exit 1 (mismatch): stop. Tell the user Part A changed after freezing and ask who owns the
+    change. Continue only after the user restores the base or confirms a new base freeze.
+
+## Step 2 — Collect input and read sources
+
+1. Collect the user's own description of the change.
+2. List every source the user gave: GitHub issues/PRs, JIRA keys or URLs, docs URLs, local files.
+3. Read each source with the matching tool:
+   - GitHub: `gh issue view <ref> --comments` or `gh pr view <ref> --comments`.
+   - JIRA / Confluence / other systems: the connected MCP tool for that system.
+   - Public URL: web fetch tool.
+   - Local file: Read tool.
+4. Record each source in A12 as `read`, `inaccessible`, or `not-provided`.
+5. If any source is `inaccessible`, STOP and output this report, then end the turn:
+
+   ```
+   BLOCKED: cannot read source(s)
+   - <source> — <tool used> — <exact error, shortest decisive line>
+   Needed: grant access / connect the tool / paste the content here.
+   Nothing was drafted from this source.
+   ```
+
+   Resume only when the user gives access or pastes the content. If the user explicitly says to drop
+   the source, mark it `not-provided — dropped by <role> on <date>` and continue.
+
+You MAY do extra research beyond given sources (e.g. public REST API docs for the relevant service,
+the target codebase, related issues) when it answers an open question. List every extra source in
+A12.
+
+## Step 3 — Draft
+
+1. Read `<skill_dir>/templates/intent.md` and `<skill_dir>/references/sections.md`.
+2. Set front matter: `intent_id` = `INT-<YYYYMMDD>-<kebab-slug>` (today's date, slug ≤ 5 words),
+   `title`, `base_author`, `sources`.
+3. Fill sections allowed by the mode:
+   - `base`: Part A only. Part B stays as template.
+   - `full`: Part A and Part B in one pass. Set `engineering_author`, `target_environment`,
+     `target_products`, `stage: inflated`. Fill Part B as in Step 6.5.
+4. In `full` mode keep the two parts separate in content, even though one person writes both:
+   - Part A: product-level WHAT and WHY only. No repository names, languages, file paths, endpoints,
+     or semver. Part A must still make sense if another team later inflates it for a different
+     environment (for example the same feature in another SDK).
+   - Part B: everything specific to this project and environment.
+   - When a fact fits both, put the product-level statement in Part A and the project detail in Part
+     B.
+5. For every gap, write an open question instead of content: `OQ-n` in A13 (Part A) or `EOQ-n` in
+   B12 (Part B). Keep the section body as `Pending — see OQ-n`.
+
+## Step 4 — Question loop
+
+Repeat until every question in the parts being written is `[RESOLVED]`:
+
+1. Show the user at most 4 `[OPEN]` questions per round. Most blocking first. Use a multiple-choice
+   question tool if available; offer concrete options when possible. In `full` mode, mix `OQ` and
+   `EOQ` items in the same rounds; Part A questions first when they change requirements.
+2. Write each answer into the question line and into the affected sections.
+3. An answer that creates new uncertainty adds a new question with the next free id.
+4. If the user says "unknown" for a question that blocks a MUST requirement or an AC, keep it
+   `[OPEN]` and tell the user the intent cannot be finalized without it.
+5. Who answers:
+   - `base`: product owner answers `OQ` items.
+   - `full`: the engineer answers both `OQ` and `EOQ` items (the engineer is the base author).
+   - `inflate`: engineer answers `EOQ` items. An `EOQ` with `to: base-author` is resolved only when
+     the engineer states the base author's answer or accepts ownership; record
+     `answered by: <name/role>`.
+
+Update `open_questions` in front matter after every round.
+
+## Step 5 — Validate and freeze Part A (`base` mode only)
+
+1. Write the draft to a temp file: `"${TMPDIR:-/tmp}/<intent_id>.md"`.
+2. Run `python3 "<skill_dir>/scripts/sdlc_check.py" validate --kind intent --part A "<temp_file>"`.
+3. Fix every reported error. Re-run until exit code 0. Never edit the script to pass.
+4. Run the per-section checklist from `references/sections.md` for Part A yourself.
+5. Prepare a private review copy. Remove only template guidance comments from Part A and preserve
+   the BEGIN/END markers. Prepare the preview with:
+   `python3 "<skill_dir>/scripts/sdlc_check.py" finalize --kind intent --mode base "<review-copy>" --output "<new-preview>"`.
+   Show Part A in full and request approval using the publication review in Step 8.
+6. Only after explicit approval, publish the reviewed bytes through Step 8 with stage `base`. Verify
+   the stored Part A checksum with `freeze --verify`. The preview's checksum does not freeze the
+   canonical draft before the engineer approves it.
+
+## Step 6 — Engineering context and inflation (engineer only)
+
+1. Confirm you are inside the target project (git repository root or the folder the engineer names).
+   If not, ask for the project path.
+2. Read the target project's contributor instructions and applicable scoped rules. Follow their
+   references to any local development workflow. Note the instructions relevant to the intent.
+3. Set `target_environment` (`sdk` | `tooling` | `example-app` | `poc`) from the rules
+   (`intent_environment:` key) or the repository content. If unclear, ask the engineer.
+4. Set `target_products`, `engineering_author`, `stage: inflated`. `full` mode: return to Step 3
+   now.
+5. Fill B1–B12 using the environment profile in `references/sections.md`.
+   - B2: read the code. Cite file paths. Only verified facts.
+   - B3: when new or existing behavior relies on a REST API endpoint, read the OpenAPI specification
+     covering it. Ask for the file or URL if missing and confirm the HTTP method and path if
+     ambiguous. Cite the version or revision when available. Resolve pending endpoint facts before
+     approval and apply Step 2 if a required source is inaccessible.
+   - B11: list every `R-n` from A6 exactly once.
+6. Continue with Step 4 on `EOQ` items.
+
+## Step 7 — Validate, approve, freeze
+
+1. Finish the question loop and run the relevant per-section checklists.
+2. Remove template guidance comments in the parts authored in this session. Keep the section markers
+   and leave frozen Part A untouched in inflate mode.
+3. Run
+   `finalize --kind intent --mode full|inflate "<review-copy>" --approver "<name>" --date YYYY-MM-DD --output "<new-preview>"`.
+   The tool validates the whole candidate, freezes or verifies Part A, and fills B13.
+4. Present the exact preview for the publication review in Step 8. If the approver or date changes,
+   regenerate the preview and present it again.
+5. On approval, publish those exact bytes through Step 8 and use the project's approval recorder
+   where configured. Wait for successful recording before the next stage.
+6. For an explicitly requested revision, `reopen --kind intent --part B "<intent.md>"` clears B13
+   and preserves frozen Part A. Reopen Part A with `--part A` only with the base owner's
+   authorization. Revalidate Part B against the new base before seeking approval again.
+
+## Step 8 — Store
+
+1. Use the exact path supplied by the user or invoking workflow when available. Otherwise, look up
+   the project's storage path using the sources below. Do not ask the user in this sub-step.
+   Sources, in this order:
+   1. A path the user or the invoking orchestrator gave in this conversation.
+   2. `intent_storage:` key in project rules (files from Step 6.2).
+   3. Coordinator memory or instructions that name an intent storage path for this project. Keep
+      only real paths (no placeholders). Replace `<intent_id>` in a path with the real id. Remove
+      duplicates.
+2. If the destination is still unresolved, ask where to save intent.md. Options, in this order:
+   1. Each path from 8.1, label `<path>` with description "from <source>". First one marked
+      "(Recommended)". Skip if 8.1 found none.
+   2. `docs/intents/<intent_id>/` (real id), description "suggested default". Product owner without
+      a project: use `./<intent_id>/` instead.
+   3. "Enter a path" — then ask the user to type the folder path and wait. If the question tool has
+      an automatic free-text option, do not add option 3 twice.
+3. The selected or typed path is the final folder. Use `<folder>/intent.md` for the review. Do not
+   append `<intent_id>` or any other folder to it. Rules for the folder:
+   - Relative paths are relative to the project root (Step 6.1) or the current folder.
+   - Create the folder if it does not exist.
+   - If `<folder>` already contains an `intent.md` with a different `intent_id`, stop and ask for
+     another folder. One folder holds one intent, because `spec.md` and `plan.md` are written next
+     to it later.
+4. Before requesting approval, use `digest` on the preview and destination and keep both results.
+   Show the exact preview, destination, diff against the stored draft, and any downstream approval
+   affected. Ask once to publish that revision at that path. If the preview or destination changes
+   during review, show the new diff and request approval again.
+5. Run `publish --kind intent "<preview>" --output "<destination>"` with `--preview-digest` and
+   `--expected-destination` from the review. Run `validate --kind intent` on the stored file
+   (`--part A` at stage `base`, otherwise `--part all`). If project recording is interrupted, check
+   whether the same revision was already recorded before retrying with the original decision.
+6. Report in at most 6 lines: path, stage, intent_id, base checksum (first 12 chars), question
+   counts (resolved / total), next pipeline stage.
+
+## Report formats
+
+- Blocked source: Step 2.5 format.
+- Validation failure you cannot fix: quote the validator lines, state which question would fix it.
+- Never report success before Step 8.5 passes.

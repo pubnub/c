@@ -272,18 +272,20 @@ pn_request_get_service_error_kind(pn_request_t*                    req,
 
     /* Lock-free cache: classification runs outside any SDK lock because
      * serialization vtable calls cannot be made while holding a lock
-     * (lock-discipline rule). The acquire-load / release-store pair
-     * ensures the svc_error_kind write is visible before the flag. */
-    if (PUBNUB_ATOMIC_LOAD_U8(&req->svc_error_classified)) {
-        return (pn_service_error_kind_t)req->svc_error_kind;
+     * (lock-discipline rule). The kind is stored as a single atomic
+     * (kind + 1, 0 = unclassified) so no plain field is shared between
+     * threads. Racing callers may classify redundantly; the result is
+     * deterministic for a given body, so the duplicate store is idempotent. */
+    const uint8_t cached = PUBNUB_ATOMIC_LOAD_U8(&req->svc_error_classified);
+    if (0 != cached) {
+        return (pn_service_error_kind_t)(cached - 1U);
     }
 
     pubnub_json_value_t*    tree = pn_request_get_parsed_body(req, serial);
     pn_service_error_kind_t k =
         (NULL == tree) ? PN_SVC_ERR_KIND_RAW_TEXT : classify_tree(serial, tree);
 
-    req->svc_error_kind = (uint8_t)k;
-    PUBNUB_ATOMIC_STORE_U8(&req->svc_error_classified, 1);
+    PUBNUB_ATOMIC_STORE_U8(&req->svc_error_classified, (uint8_t)((uint8_t)k + 1U));
     return k;
 }
 
@@ -345,7 +347,9 @@ static void fold_envelope(pubnub_serialization_provider_t* serial,
         const pubnub_json_value_t* second = serial->array_get(root, 1);
         if (NULL != second && PUBNUB_JSON_STRING == serial->value_type(second)) {
             size_t      n = 0;
-            const char* p = serial->value_as_string(second, &n);
+            const char* p = (NULL != serial->value_as_string)
+                              ? serial->value_as_string(second, &n)
+                              : NULL;
             if (NULL != p) {
                 out->message = (pubnub_string_view_t){p, n};
             }

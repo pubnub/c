@@ -1,0 +1,11 @@
+# Tests run in parallel, one thread per logical CPU of the machine. Each test owns a temporary
+# repository, so tests do not share state.
+[profile.default]
+test-threads = "num-cpus"
+
+[profile.ci]
+test-threads = "num-cpus"
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

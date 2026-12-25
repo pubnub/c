@@ -1,0 +1,258 @@
+# Install the harness in another repository
+
+This guide is for an agent that sets up the shared harness in a host repository. Each section ends
+in something you can check; the [checklist](#checklist) at the end collects them. Command names
+below are written without a launcher prefix: run them as `harness COMMAND` with the built
+executable, or through the host's launcher.
+
+## What you are installing
+
+- The `harness` executable, built from this workspace.
+- A policy file: stages, profiles, task kinds, reviews and hook rules, written for the host. The
+  executable reads `tools/harness/harness.json` unless the global option `--config FILE` names
+  another file.
+- A launcher: a small script that finds the executable and passes calls through.
+- Optional client hooks: a Claude Code settings block that sends tool calls to `hook` events.
+
+Not copied from the PubNub C SDK: its profiles, task kinds, review roles, agents and skills. The SDK
+names them for its own lanes and reviewers; a host writes its own.
+
+## Prerequisites
+
+- Rust 1.85 or later: the `rust-version` of the crates, the oldest supported version. This workspace
+  builds with the version pinned in its `rust-toolchain.toml`, which `rustup` installs (see
+  [Rust version](maintenance.md#rust-version)).
+- cargo-nextest for the test stages: `verify.sh` runs the suite through it, and the stages collect
+  `target/nextest/ci/junit.xml`. Each suite has its own Nextest configuration file; in the SDK they
+  are `tools/harness-cli/.config/nextest.toml` and `tools/harness/nextest.toml`.
+- `jq` for the launcher: the SDK's launcher reads the hook input with it and blocks a tool call with
+  "jq is missing or the hook input is invalid" when it cannot.
+- The tools each stage runs. Nothing is installed implicitly. A repository check that needs a fixed
+  tool version takes it from `repository_tool.options` in the policy; the SDK pins
+  `prettier_version`, `gersemi_version` and `tidy_major` there.
+
+## Build or pin the executable
+
+Build from this workspace, as the [README](../README.md) shows:
+
+```sh
+cargo build --locked --release -p harness-cli --bin harness
+./target/release/harness help --json
+```
+
+Pin the build by source hash: at build time, write a hash of the Rust sources, `Cargo.toml` and
+`Cargo.lock` beside the binary, and treat the binary as stale when the hash of the current sources
+differs. The SDK's `tools/harness.sh` writes `harness.srchash` in `bootstrap` and compares it on
+every call; content decides, so a checkout that rewrites file times does not make a binary stale.
+
+## Generate the starter policy
+
+```sh
+harness adapter init --language python --output tools/harness/harness.json \
+  --source-dir src --test-dir tests
+harness check config
+```
+
+`adapter init` takes `--language`, `--output` (a path relative to the repository root),
+`--framework`, `--source-dir` and `--test-dir`. Run it inside the host's Git checkout. It never
+overwrites an existing policy, `--source-dir` and `--test-dir` go together, and Python needs both.
+It prints the policy path, `"ready": false`, the language's `notices` and the next step. The Python
+starter has a `lint` stage over both folders and a pytest `test` stage over the test folder, the
+profiles `edit` and `commit` (lint) and `phase` (lint and test), and one task kind `change` that
+requires the coverage label `unit-tests` and the reviews `general` and `compatibility`. Review every
+stage, path, profile and review role before use: the file is a starting point, not a verified
+policy. `check config` validates the shape, include fragments, templates and the dependency graph
+without running a stage.
+
+## Launcher
+
+A launcher must:
+
+- find the executable, and refuse with a clear message when it is missing;
+- refuse verification with a stale binary: `verify`, `task-verify` and `complete` must not run on a
+  binary built from other sources;
+- pass hook input through unchanged on standard input, and pass the exit code and output back.
+
+The SDK's `tools/harness.sh` is one example, not a requirement: it adds `bootstrap`, a fallback to
+`HARNESS_BIN`, and its own handling of hook events. For `pre-tool`, `post-edit`, `prompt-start` and
+`session-end` it skips the stale check: they run on the installed binary with no notice. When the
+binary is stale, `session-start` still runs and adds a notice to the session context, `stop` exits 0
+with a system message that the binary is stale and runs no check, and `subagent-start`,
+`subagent-stop` and `plan-approved` exit 0 silently without calling the binary. No stale check
+happens at all when `HARNESS_BIN` is set.
+
+## Client hooks
+
+The template [claude-hooks.example.json](claude-hooks.example.json) is the hooks block of the SDK's
+`.claude/settings.json` with the launcher path replaced by `<launcher>`. Replace `<launcher>` with
+the host's launcher path and merge the block into the project's `.claude/settings.json`. It
+registers `session-start`, `pre-tool`, `post-edit`, `plan-approved` (`PostToolUse` with matcher
+`ExitPlanMode`), `stop`, `subagent-start`, `subagent-stop`, `session-end` and `prompt-start`. The
+`pre-tool` hook has `"onFailure": "block"`, so a hook that fails or times out blocks the call; this
+needs Claude Code 2.1.295 or later, and an older host lets the call through. The SDK's extra file
+guard `.claude/hooks/protect-files.sh` is repository-specific and is not in the template.
+
+The `pre-tool` matcher of the template names the host's own tools. A tool of an MCP server (named
+`mcp__<server>__<tool>`) does not reach the hook, so a server that writes files or runs commands can
+pass every gate. Tell the agents of the repository, in the instruction file that every session
+loads, that a denied edit or command is not retried through an MCP tool, another shell spelling or a
+script.
+
+List the registrations the host requires in `hooks.required_matchers`: each entry has `event`,
+`marker` (a substring of the hook command) and `tools` (the tool names the matcher must hold).
+`self-check` compares them with the settings file and reports a registration whose matcher lacks a
+tool, or a tool name the client does not know. A matcher that is empty, `*` or absent matches every
+tool. The hook rules also deny a shell command that sends a hook event itself (`hook-forgery`): hook
+events come from the host.
+
+## Permissions the host repository needs
+
+Write three groups into the project's own client settings (`.claude/settings.json` § `permissions`
+for Claude Code), not into anyone's local settings:
+
+- **allow** the launcher, so harness commands run without a prompt and in a session without a
+  person; the hook still checks each one.
+- **deny** reads of secret files and edits of files only a release process writes.
+- **ask** for edits of the launcher, the policy and CI files, for commit, and for the command that
+  archives a task.
+
+A `deny` rule refuses the call before any hook runs. An `ask` rule prompts in every interactive
+mode, accept-edits and auto included; a local allow rule does not silence it, and with no person
+present the call is refused.
+
+The rules every host needs, with `<launcher>` for the launcher path (as the hooks template uses it)
+and `<policy>` for the policy file path, both relative to the repository root:
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(bash <launcher> *)"],
+    "deny": [
+      "Read(/.env)",
+      "Read(/.env.*)",
+      "Read(/**/*.pem)",
+      "Read(/**/*.key)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/gh/**)"
+    ],
+    "ask": [
+      "Edit(/<launcher>)",
+      "Edit(/<policy>)",
+      "Edit(/.github/workflows/**)",
+      "Bash(git commit)",
+      "Bash(git commit *)",
+      "Bash(git * commit)",
+      "Bash(git * commit *)",
+      "Bash(bash <launcher> task-archive *)",
+      "Bash(bash <launcher> task-attempt *--extend*)",
+      "Bash(bash <launcher> task-open *--replace*)",
+      "Bash(bash <launcher> prune *--apply*)"
+    ]
+  }
+}
+```
+
+With the SDK's paths, `<launcher>` is `tools/harness.sh` and `<policy>` is
+`tools/harness/harness.json`. Write these rules into the host's settings; do not copy the SDK's
+`permissions` block, which also names SDK files. A host adds deny or ask rules for its own
+release-owned files (a changelog, a release manifest) and for the other files that hold its policy,
+such as included policy fragments and the commit hook configuration.
+
+Why the less obvious rules exist:
+
+- Commit has four spellings because a Bash rule matches only the spelled start of a command: a
+  global option between `git` and `commit` escapes `Bash(git commit *)`, and a rule that ends in
+  ` *` does not match the bare command. Commit authority stays with the engineer.
+- `task-archive` asks because archiving ends a task.
+- `task-attempt … --extend` asks because it lifts the repair limit of a blocked problem, which is
+  the engineer's decision. The allow rule for the launcher would otherwise let it through without a
+  prompt; an ask rule wins over an allow rule. Where the host does not prompt, set the policy key
+  `repair_extensions` to `"never"` or to a number of extensions per problem: the CLI then enforces
+  it ([reference](reference.md)). The default `"ask"` relies on this rule alone.
+- The edit rules for the launcher, the policy and the workflow files keep an agent from changing its
+  own controls without a person seeing it.
+
+List the same rules in the policy under `hooks.required_permissions`: an object with the arrays
+`allow`, `ask` and `deny`, each holding rule strings. `self-check` compares each array with the list
+of the same name in the project's `.claude/settings.json` as exact strings, so a rule that differs
+by one character counts as missing; write the same strings into both files. When a rule is missing,
+`self-check` reports `ready: false` and an entry in `missing_permission_rules` with the `kind` and
+the `count` of missing rules, not the rule text. It also counts broad local allow rules by category.
+
+The worked example is the PubNub C SDK's `docs/development/enforcement.md` § Host permission rules.
+For a client other than Claude Code, state the same three groups in that client's permission
+mechanism; the hook rules do not depend on them.
+
+## Task kinds, profiles, reviews
+
+The host defines them in the policy. A profile is a named set of stages; `completion_profile` is the
+profile `complete` requires, globally or per task kind in `task_types`. In a task kind,
+`required_approvals` lists the stages (`intent`, `spec`, `plan`) that need a human approval record,
+and `required_reviews` the review roles that must approve before `complete` exits 0. The task
+commands are the same in every host: `task-init`, `task-approve`, `task-plan`, `task-open` (which
+refuses to replace another open task without `--replace`), `task-red`, `task-deviation`,
+`task-attempt`, `task-verify`, `task-review`, `task-assess` (its JSON has a `transition` object with
+the next action), `complete` and `task-archive` (its entry stores the approved documents, approvals,
+deviations, amendments, Red, attempts, breaking changes, reviews and the commit). Run
+`harness help --json --command ID` for each.
+
+## Runtime files
+
+`paths --json` prints the runtime folder as `runtime`. Records that only the harness writes live
+there under `records/<kind>/<task id>.json`; the kinds are `approvals`, `red`, `deviations`,
+`amendments` and `attempts`, written by the task commands, and `abi`, which the SDK's repository
+check `check abi-layout --from-task` writes. An agent's shell command may write under the runtime
+folder in one place only: the output folder that `paths --json` prints as `output`; a write
+elsewhere there is denied (`runtime-record-write`). Point any captured output at the output folder.
+`prune` removes expired runs, jobs, iterations, edit-call and command folders, and only with
+`--apply`; it never touches the records, the task drafts, the output folder or the shared store
+([reference](reference.md) § Retention of runtime folders). A hook event is sent by the host only: a
+Bash command that sends one is denied (`hook-forgery`).
+
+## Commit hooks and CI
+
+Pre-commit calls, as the SDK's `.pre-commit-config.yaml` makes them: `check index` (the staged-index
+guard) on every commit, `verify --profile commit --staged` for staged sources, and
+`check commit-message --file` at the commit message. The first two run with `HARNESS_STALE_OK=1`, so
+a commit made from a stash does not rebuild the binary; the SDK's launcher honours the variable only
+for `hook`, `check index` and `verify … --staged`. In CI, run both test suites on every pull request
+that touches the harness. The SDK also runs a ratchet that flags weakening changes to policy,
+settings and tests: the scripts `tools/check-harness-ratchet.py` and `tools/harness_policy.py`, at
+commit and in the workflow `.github/workflows/harness-ratchet.yml`.
+
+## When the host carries this workspace
+
+A host that vendors this workspace and changes it collects this suite as its own evidence: format,
+Clippy, test and focused test stages, a profile for the full test stage, and a required
+recommendation rule for the workspace path. [Maintenance](maintenance.md) § Host repositories that
+carry the shared workspace gives the stages.
+
+## Changed-line coverage
+
+The coverage check is repository policy, not part of the shared adapters. The SDK's
+`tools/harness/docs/coverage.md` lists its readers: LLVM source-based coverage for C,
+`--coverage-json` (coverage.py) for Python, `--go-profile` for Go, and `--lang-report` or
+`--lang-test` for the other languages. Each task requirement's `coverage_paths` limits that
+requirement to its own changed files, and the stage gets the requirements from the task.
+
+## Checklist
+
+1. Is every part present: does `harness version` answer, is there a policy file and a launcher?
+2. Does each prerequisite answer: `cargo --version` (1.85 or later), `cargo nextest --version`,
+   `jq --version`?
+3. Is the binary pinned: does a hash file sit beside it, and does the launcher refuse `verify` after
+   a source change until a rebuild?
+4. Was the starter policy reviewed, and does `harness check config` exit 0?
+5. Does the launcher find the executable, refuse a stale one for `verify`, and pass hook input
+   through?
+6. Does `harness self-check` show the hooks registered and no matcher gaps?
+7. Are the allow, deny and ask groups in the project settings, and is `missing_permission_rules`
+   empty in `self-check`?
+8. Does every task kind name its `completion_profile`, `required_approvals` and `required_reviews`,
+   and does `harness check config` accept them?
+9. Does `.pre-commit-config.yaml` (or the host's hook manager) call `check index` and the commit
+   profile, and does CI run both suites on pull requests?
+10. If the host vendors this workspace: does a task that changes it fail `complete` without the
+    workspace's own suite?
+11. Does a coverage stage exist for the host's language, or is it recorded as not used?

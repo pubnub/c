@@ -819,6 +819,8 @@ void pn_subscribe_emit_status(pn_subscribe_manager_t*         mgr,
     pubnub_allocator_provider_t*    alloc    = NULL;
     char*                           ch_str   = NULL;
     char*                           gr_str   = NULL;
+    uint8_t should_dispatch[PUBNUB_CFG_MAX_SUBSCRIBE_LISTENERS];
+    uint8_t outer_cycle;
 
     if (NULL == mgr || NULL == effect) {
         return;
@@ -850,22 +852,43 @@ void pn_subscribe_emit_status(pn_subscribe_manager_t*         mgr,
         }
     }
 
+    /* See pn_subscribe_emit_message: a nested emit leaves the outer cycle's
+     * protection and sweep alone. */
+    outer_cycle = PUBNUB_ATOMIC_LOAD_U8(&mgr->invoke_pending);
     PUBNUB_ATOMIC_STORE_U8(&mgr->invoke_pending, 1);
 
+    /* Select the recipients under the lock, as pn_subscribe_emit_message does:
+     * a remove that ran before invoke_pending was set clears its slot under the
+     * lock, so reading active/binding fields without it races with that clear.
+     * Removes after this point are deferred and keep the slot intact until the
+     * sweep below; the loop re-checks pending_remove before each call. */
+    pn_ctx_lock(platform, lock_mem);
     for (i = 0; i < PUBNUB_CFG_MAX_SUBSCRIBE_LISTENERS; ++i) {
-        if (0 == mgr->listeners[i].active
+        /* Status events dispatch to context-level listeners only. */
+        should_dispatch[i] =
+            (0 != mgr->listeners[i].active
+             && 0 == PUBNUB_ATOMIC_LOAD_U8(&mgr->listeners[i].pending_remove)
+             && UINT16_MAX == mgr->listeners[i].bound_slot_index
+             && UINT16_MAX == mgr->listeners[i].bound_set_index
+             && NULL != mgr->listeners[i].on_status)
+                ? (uint8_t)1
+                : (uint8_t)0;
+    }
+    pn_ctx_unlock(platform, lock_mem);
+
+    for (i = 0; i < PUBNUB_CFG_MAX_SUBSCRIBE_LISTENERS; ++i) {
+        pubnub_subscribe_status_cb_t on_status;
+
+        if (0 == should_dispatch[i]
             || PUBNUB_ATOMIC_LOAD_U8(&mgr->listeners[i].pending_remove)) {
             continue;
         }
-        /* Status events dispatch to context-level listeners only. */
-        if (UINT16_MAX != mgr->listeners[i].bound_slot_index
-            || UINT16_MAX != mgr->listeners[i].bound_set_index) {
-            continue;
+        /* Re-read once: the slot is protected from clearing, but a missing
+         * status handler must never be called. */
+        on_status = mgr->listeners[i].on_status;
+        if (NULL != on_status) {
+            on_status(&evt, mgr->listeners[i].user_data);
         }
-        if (NULL == mgr->listeners[i].on_status) {
-            continue;
-        }
-        mgr->listeners[i].on_status(&evt, mgr->listeners[i].user_data);
     }
 
     /* Free allocator-backed strings after all callbacks complete
@@ -878,12 +901,15 @@ void pn_subscribe_emit_status(pn_subscribe_manager_t*         mgr,
     }
 
     /* Sweep deferred removals under lock before clearing invoke_pending so
-     * the remove-side never races with the memset. */
-    pn_ctx_lock(platform, lock_mem);
-    pn_listener_sweep_pending_locked(mgr);
-    pn_ctx_unlock(platform, lock_mem);
+     * the remove-side never races with the memset. A nested emit leaves
+     * both to the outer cycle, which is still iterating the listeners. */
+    if (0 == outer_cycle) {
+        pn_ctx_lock(platform, lock_mem);
+        pn_listener_sweep_pending_locked(mgr);
+        pn_ctx_unlock(platform, lock_mem);
 
-    PUBNUB_ATOMIC_STORE_U8(&mgr->invoke_pending, 0);
+        PUBNUB_ATOMIC_STORE_U8(&mgr->invoke_pending, 0);
+    }
 }
 
 static int pn_entity_is_metadata(pn_subscribe_entity_type_t etype);
@@ -1161,6 +1187,7 @@ void pn_subscribe_emit_message(pn_subscribe_manager_t*         mgr,
     void*                       lock_mem = NULL;
     size_t                      sub_base_len;
     uint8_t  should_dispatch[PUBNUB_CFG_MAX_SUBSCRIBE_LISTENERS];
+    uint8_t  outer_cycle;
     uint16_t i;
 
     if (NULL == mgr || NULL == event) {
@@ -1172,6 +1199,9 @@ void pn_subscribe_emit_message(pn_subscribe_manager_t*         mgr,
     sub_base_len =
         pn_pnpres_base_len(event->subscription.ptr, event->subscription.len);
 
+    /* An emit nested in a listener callback (it pumps the SDK) must not end
+     * the outer cycle's protection: remember whether one was running. */
+    outer_cycle = PUBNUB_ATOMIC_LOAD_U8(&mgr->invoke_pending);
     PUBNUB_ATOMIC_STORE_U8(&mgr->invoke_pending, 1);
 
     pn_ctx_lock(platform, lock_mem);
@@ -1197,12 +1227,15 @@ void pn_subscribe_emit_message(pn_subscribe_manager_t*         mgr,
     }
 
     /* Sweep deferred removals under lock before clearing invoke_pending
-     * so the remove-side never races with the memset. */
-    pn_ctx_lock(platform, lock_mem);
-    pn_listener_sweep_pending_locked(mgr);
-    pn_ctx_unlock(platform, lock_mem);
+     * so the remove-side never races with the memset. A nested emit leaves
+     * both to the outer cycle, which is still iterating the listeners. */
+    if (0 == outer_cycle) {
+        pn_ctx_lock(platform, lock_mem);
+        pn_listener_sweep_pending_locked(mgr);
+        pn_ctx_unlock(platform, lock_mem);
 
-    PUBNUB_ATOMIC_STORE_U8(&mgr->invoke_pending, 0);
+        PUBNUB_ATOMIC_STORE_U8(&mgr->invoke_pending, 0);
+    }
 }
 
 /**

@@ -737,6 +737,14 @@ static int posix_dns_discover_servers(const pn_socket_platform_ops_t* self,
 
 #if !PUBNUB_ENABLE_CUSTOM_DNS && defined(__APPLE__)
 
+#include <stdint.h>
+#include <time.h>
+
+#ifndef PN_MACOS_DNS_V4_GRACE_MS
+/** @brief How long a list holding only IPv6 answers waits for IPv4 answers. */
+#define PN_MACOS_DNS_V4_GRACE_MS 500
+#endif
+
 typedef struct pn_macos_dns_state {
     pn_sockaddr_t addrs[PUBNUB_CFG_MAX_DNS_RESULTS];
     size_t        count;
@@ -744,6 +752,11 @@ typedef struct pn_macos_dns_state {
     uint8_t       complete;
     uint8_t       error;
     DNSServiceRef service_ref;
+    uint8_t       v4_none;
+    uint8_t       v6_none;
+    uint8_t       batch_end;
+    uint64_t      grace_end_ms;
+    uint64_t      cap_ms;
 } pn_macos_dns_state_t;
 
 #include "pubnub/pubnub_compat.h"
@@ -762,46 +775,172 @@ static void macos_dns_callback(DNSServiceRef          sd_ref,
 {
     pn_macos_dns_state_t* st = (pn_macos_dns_state_t*)context;
 
-    (void)sd_ref;
     (void)interface_index;
     (void)hostname;
     (void)ttl;
 
-    if (kDNSServiceErr_NoError != error_code) {
-        if (!(flags & kDNSServiceFlagsMoreComing)) {
-            st->error    = (0 == st->count) ? 1 : 0;
-            st->complete = 1;
-        }
+    (void)sd_ref;
+
+    /* Answers that arrive after the lookup is settled must not alter the
+       list the resolver is about to copy. */
+    if (st->complete) {
         return;
     }
 
-    if (st->count >= PUBNUB_CFG_MAX_DNS_RESULTS) {
-        goto check_done;
-    }
-
-    if (AF_INET == address->sa_family) {
-        struct sockaddr_in* sin     = (struct sockaddr_in*)address;
-        st->addrs[st->count].family = PN_AF_INET;
-        memcpy(st->addrs[st->count].addr.ipv4, &sin->sin_addr.s_addr, 4);
-        ++st->v4_count;
-        ++st->count;
-    } else if (PUBNUB_ENABLE_IPV6 && AF_INET6 == address->sa_family) {
-        struct sockaddr_in6* sin6 = (struct sockaddr_in6*)address;
-        /* Cap IPv6 at half the buffer to guarantee IPv4 room. */
-        if ((st->count - st->v4_count) >= PUBNUB_CFG_MAX_DNS_RESULTS / 2U) {
-            goto check_done;
+    if (kDNSServiceErr_NoError != error_code) {
+        /* With intermediate results a family without a record reports once
+           and names itself in the address family. */
+        int family = (NULL != address) ? (int)address->sa_family : AF_UNSPEC;
+        if (AF_INET == family) {
+            st->v4_none = 1;
+        } else if (AF_INET6 == family) {
+            st->v6_none = 1;
+        } else {
+            st->v4_none = 1;
+            st->v6_none = 1;
         }
-        st->addrs[st->count].family = PN_AF_INET6;
-        memcpy(st->addrs[st->count].addr.ipv6, sin6->sin6_addr.s6_addr, 16);
-        ++st->count;
+    } else if (NULL == address) {
+        /* Nothing to store or remove. */
+    } else if (flags & kDNSServiceFlagsAdd) {
+        if (st->count < PUBNUB_CFG_MAX_DNS_RESULTS) {
+            if (AF_INET == address->sa_family) {
+                const struct sockaddr_in* sin = (const struct sockaddr_in*)address;
+                st->addrs[st->count].family = PN_AF_INET;
+                memcpy(st->addrs[st->count].addr.ipv4, &sin->sin_addr.s_addr, 4);
+                ++st->v4_count;
+                ++st->count;
+            } else if (PUBNUB_ENABLE_IPV6 && AF_INET6 == address->sa_family) {
+                const struct sockaddr_in6* sin6 =
+                    (const struct sockaddr_in6*)address;
+                /* Cap IPv6 at half the buffer to guarantee IPv4 room. */
+                if ((st->count - st->v4_count) < PUBNUB_CFG_MAX_DNS_RESULTS / 2U) {
+                    st->addrs[st->count].family = PN_AF_INET6;
+                    memcpy(st->addrs[st->count].addr.ipv6,
+                           sin6->sin6_addr.s6_addr,
+                           16);
+                    ++st->count;
+                }
+            }
+        }
+    } else {
+        /* The service withdrew an address: drop one matching entry and keep
+           the list dense. */
+        size_t i;
+        for (i = 0; i < st->count; ++i) {
+            int match = 0;
+            if (AF_INET == address->sa_family && PN_AF_INET == st->addrs[i].family) {
+                const struct sockaddr_in* sin = (const struct sockaddr_in*)address;
+                match =
+                    (0 == memcmp(st->addrs[i].addr.ipv4, &sin->sin_addr.s_addr, 4));
+            } else if (AF_INET6 == address->sa_family
+                       && PN_AF_INET6 == st->addrs[i].family) {
+                const struct sockaddr_in6* sin6 =
+                    (const struct sockaddr_in6*)address;
+                match =
+                    (0 == memcmp(st->addrs[i].addr.ipv6, sin6->sin6_addr.s6_addr, 16));
+            }
+            if (match) {
+                if (PN_AF_INET == st->addrs[i].family) {
+                    --st->v4_count;
+                }
+                memmove(&st->addrs[i],
+                        &st->addrs[i + 1U],
+                        (st->count - i - 1U) * sizeof(st->addrs[0]));
+                --st->count;
+                break;
+            }
+        }
     }
 
-check_done:
     if (!(flags & kDNSServiceFlagsMoreComing)) {
-        pn_sort_addrs_ipv4_first(st->addrs, st->count);
-        st->error    = (0 == st->count) ? 1 : 0;
-        st->complete = 1;
+        st->batch_end = 1;
     }
+}
+
+static void macos_dns_release_refs(pn_macos_dns_state_t* st)
+{
+    if (NULL != st->service_ref) {
+        DNSServiceRefDeallocate(st->service_ref);
+        st->service_ref = NULL;
+    }
+}
+
+static void macos_dns_begin(pn_macos_dns_state_t* st, uint64_t now_ms, uint32_t timeout_ms)
+{
+    st->count        = 0;
+    st->v4_count     = 0;
+    st->complete     = 0;
+    st->error        = 0;
+    st->batch_end    = 0;
+    st->v4_none      = 0;
+    st->v6_none      = 0;
+    st->grace_end_ms = 0;
+    /* Leave room before the resolver deadline for the caller to react. Without
+       time information there is no cap to compute. */
+    st->cap_ms = (0U != timeout_ms && UINT64_MAX != now_ms)
+                   ? now_ms + ((uint64_t)timeout_ms * 3U) / 4U
+                   : 0;
+}
+
+static void macos_dns_finish(pn_macos_dns_state_t* st)
+{
+    pn_sort_addrs_ipv4_first(st->addrs, st->count);
+    st->error    = (0 == st->count) ? 1 : 0;
+    st->complete = 1;
+}
+
+static int macos_dns_settle(pn_macos_dns_state_t* st, uint64_t now_ms)
+{
+    if (st->complete) {
+        return st->error ? -1 : 1;
+    }
+
+    if (st->batch_end) {
+        st->batch_end = 0;
+        /* Finish when IPv4 is enough to connect (do not wait for IPv6), when
+           IPv4 is known to have no answer, or when both families ended with
+           nothing. */
+        if (st->v4_count > 0 || (st->count > 0 && st->v4_none)
+            || (0 == st->count && st->v4_none && st->v6_none)) {
+            macos_dns_finish(st);
+        } else if (UINT64_MAX != now_ms && st->count > 0 && 0 == st->grace_end_ms) {
+            /* IPv6 answers can arrive before IPv4 ones: give IPv4 a short
+               time to show up, but never past the lookup cap. */
+            st->grace_end_ms = now_ms + PN_MACOS_DNS_V4_GRACE_MS;
+            if (0 != st->cap_ms && st->cap_ms < st->grace_end_ms) {
+                st->grace_end_ms = st->cap_ms;
+            }
+        }
+    }
+
+    if (!st->complete) {
+        /* Without time information no deadline can be compared: use the
+           entries received so far. */
+        if ((UINT64_MAX == now_ms && st->count > 0)
+            || (UINT64_MAX != now_ms
+                && ((0 != st->grace_end_ms && now_ms >= st->grace_end_ms)
+                    || (0 != st->cap_ms && now_ms >= st->cap_ms && st->count > 0)))) {
+            macos_dns_finish(st);
+        }
+    }
+
+    if (!st->complete) {
+        return 0;
+    }
+    return st->error ? -1 : 1;
+}
+
+/** Milliseconds from a monotonic clock. A failed read yields UINT64_MAX, which
+    means "no time information": it is never added to or compared with a
+    deadline. The lookup then starts with no cap, and settling completes with
+    the entries already received. */
+static uint64_t macos_dns_now_ms(void)
+{
+    struct timespec ts;
+    if (0 != clock_gettime(CLOCK_MONOTONIC, &ts)) {
+        return UINT64_MAX;
+    }
+    return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
 }
 
 static size_t macos_dns_state_size(const pn_socket_platform_ops_t* self)
@@ -816,37 +955,35 @@ static int macos_dns_resolve_start(const pn_socket_platform_ops_t* self,
                                    uint32_t                        timeout_ms)
 {
     (void)self;
-    (void)timeout_ms;
 
     pn_macos_dns_state_t* st = (pn_macos_dns_state_t*)dns_ctx;
 
-    if (NULL != st->service_ref) {
-        DNSServiceRefDeallocate(st->service_ref);
-    }
+    macos_dns_release_refs(st);
+    macos_dns_begin(st, macos_dns_now_ms(), timeout_ms);
 
-    st->count       = 0;
-    st->v4_count    = 0;
-    st->complete    = 0;
-    st->error       = 0;
-    st->service_ref = NULL;
-
-    DNSServiceProtocol protocol = kDNSServiceProtocol_IPv4;
+    DNSServiceProtocol protocols = kDNSServiceProtocol_IPv4;
     if (PUBNUB_ENABLE_IPV6) {
-        protocol |= kDNSServiceProtocol_IPv6;
+        protocols |= kDNSServiceProtocol_IPv6;
+    } else {
+        /* Only IPv4 is asked for, so IPv6 can never report an answer. */
+        st->v6_none = 1;
     }
 
-    DNSServiceErrorType err = DNSServiceGetAddrInfo(&st->service_ref,
-                                                    0,
-                                                    kDNSServiceInterfaceIndexAny,
-                                                    protocol,
-                                                    hostname,
-                                                    macos_dns_callback,
-                                                    st);
-
+    /* One query for both families. Intermediate results make a family
+       without a record report itself, so the lookup need not wait for a
+       silent family. */
+    DNSServiceErrorType err =
+        DNSServiceGetAddrInfo(&st->service_ref,
+                              kDNSServiceFlagsReturnIntermediates,
+                              kDNSServiceInterfaceIndexAny,
+                              protocols,
+                              hostname,
+                              macos_dns_callback,
+                              st);
     if (kDNSServiceErr_NoError != err || NULL == st->service_ref) {
-        st->error    = 1;
-        st->complete = 1;
-        return 0;
+        st->service_ref = NULL;
+        st->error       = 1;
+        st->complete    = 1;
     }
 
     return 0;
@@ -859,10 +996,7 @@ static int macos_dns_resolve_poll(const pn_socket_platform_ops_t* self, void* dn
     pn_macos_dns_state_t* st = (pn_macos_dns_state_t*)dns_ctx;
 
     if (st->complete) {
-        if (NULL != st->service_ref) {
-            DNSServiceRefDeallocate(st->service_ref);
-            st->service_ref = NULL;
-        }
+        macos_dns_release_refs(st);
         return st->error ? -1 : 1;
     }
 
@@ -870,22 +1004,24 @@ static int macos_dns_resolve_poll(const pn_socket_platform_ops_t* self, void* dn
         return -1;
     }
 
-    int dns_fd = DNSServiceRefSockFD(st->service_ref);
-    if (dns_fd < 0) {
+    int fd = DNSServiceRefSockFD(st->service_ref);
+    if (fd < 0) {
         st->error    = 1;
         st->complete = 1;
+        macos_dns_release_refs(st);
         return -1;
     }
 
-    struct pollfd pfd = {.fd = dns_fd, .events = POLLIN, .revents = 0};
-    int           sel = poll(&pfd, 1, 0);
-    if (sel > 0 && (pfd.revents & POLLIN)) {
+    struct pollfd pfd;
+    pfd.fd      = fd;
+    pfd.events  = POLLIN;
+    pfd.revents = 0;
+    if (poll(&pfd, 1, 0) > 0 && (pfd.revents & POLLIN)) {
         DNSServiceProcessResult(st->service_ref);
     }
 
-    if (st->complete) {
-        DNSServiceRefDeallocate(st->service_ref);
-        st->service_ref = NULL;
+    if (0 != macos_dns_settle(st, macos_dns_now_ms())) {
+        macos_dns_release_refs(st);
         return st->error ? -1 : 1;
     }
 
@@ -922,10 +1058,7 @@ static void macos_dns_resolve_cancel(const pn_socket_platform_ops_t* self,
 
     pn_macos_dns_state_t* st = (pn_macos_dns_state_t*)dns_ctx;
 
-    if (NULL != st->service_ref) {
-        DNSServiceRefDeallocate(st->service_ref);
-        st->service_ref = NULL;
-    }
+    macos_dns_release_refs(st);
 }
 
 #endif /* !PUBNUB_ENABLE_CUSTOM_DNS && __APPLE__ */

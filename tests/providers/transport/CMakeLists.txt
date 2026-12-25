@@ -153,6 +153,24 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
                 $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
                 $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
         )
+
+        # Built-in resolver IPv4-first ordering and IPv6 cap (scripted socket ops, no network).
+        pubnub_add_unit_test(
+            test_provider_transport_socket_dns_udp_ipv4_first
+            SOURCES socket/test_dns_udp_ipv4_first.c
+            LIBS pubnub
+        )
+        target_include_directories(
+            test_provider_transport_socket_dns_udp_ipv4_first
+            PRIVATE ${PN_PROVIDERS_SRC_DIR}/transport/socket/dns ${CMAKE_CURRENT_SOURCE_DIR}/socket
+        )
+        target_compile_definitions(
+            test_provider_transport_socket_dns_udp_ipv4_first
+            PRIVATE
+                $<$<NOT:$<PLATFORM_ID:Windows>>:_POSIX_C_SOURCE=200809L>
+                $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
+                $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
+        )
     endif()
 
     # Platform-native DNS test — exercises dns_resolve_start/poll/get_results
@@ -314,12 +332,18 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
             SOURCES socket/test_network_change.c
             LIBS pubnub
         )
+        pubnub_add_unit_test(
+            test_provider_transport_socket_dual_stack_request
+            SOURCES socket/test_dual_stack_request.c
+            LIBS pubnub
+        )
         # Give each test the same feature-test macros that platform_posix.c needs.
         # _DARWIN_C_SOURCE keeps BSD symbols visible on Apple platforms when _POSIX_C_SOURCE is set.
         set(_pn_posix_tests
             test_provider_transport_socket_high_fd
             test_provider_transport_socket_ipv6_fallback
             test_provider_transport_socket_network_change
+            test_provider_transport_socket_dual_stack_request
         )
         if(PUBNUB_ENABLE_CUSTOM_DNS)
             list(APPEND _pn_posix_tests test_provider_transport_socket_dns_txn_id)
@@ -354,6 +378,96 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
                 $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
                 $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
         )
+    endif()
+
+    # Platform resolver deadline/deinit cancel test (mock platform DNS ops, no network).
+    if(NOT WIN32 AND NOT PUBNUB_ENABLE_CUSTOM_DNS)
+        pubnub_add_unit_test(
+            test_provider_transport_socket_dns_resolver_platform_cancel
+            SOURCES socket/test_dns_resolver_platform_cancel.c
+            LIBS pubnub
+        )
+        target_include_directories(
+            test_provider_transport_socket_dns_resolver_platform_cancel
+            PRIVATE ${PN_PROVIDERS_SRC_DIR}/transport/socket/dns
+        )
+        target_compile_definitions(
+            test_provider_transport_socket_dns_resolver_platform_cancel
+            PRIVATE
+                $<$<NOT:$<PLATFORM_ID:Windows>>:_POSIX_C_SOURCE=200809L>
+                $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
+                $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
+        )
+
+        # Zephyr DNS ops tests: host build against a fake Zephyr API (zephyr_stub). The stub
+        # directory must precede system includes so its headers shadow the host ones.
+        find_package(Threads REQUIRED)
+        foreach(_pn_zephyr_dns_variant nosmp smp)
+            set(_pn_zephyr_dns_target
+                test_provider_transport_socket_zephyr_dns_${_pn_zephyr_dns_variant}
+            )
+            pubnub_add_unit_test(
+                ${_pn_zephyr_dns_target}
+                SOURCES socket/test_zephyr_dns_ops.c socket/zephyr_stub/zephyr_stub.c
+                LIBS pubnub
+            )
+            target_include_directories(
+                ${_pn_zephyr_dns_target}
+                BEFORE
+                PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/socket/zephyr_stub
+                    ${PN_PROVIDERS_SRC_DIR}/transport/socket/platform
+            )
+            target_compile_definitions(
+                ${_pn_zephyr_dns_target}
+                PRIVATE
+                    __ZEPHYR__
+                    CONFIG_NET_IPV6
+                    $<$<STREQUAL:${_pn_zephyr_dns_variant},smp>:CONFIG_SMP>
+                    $<$<NOT:$<PLATFORM_ID:Windows>>:_POSIX_C_SOURCE=200809L>
+                    $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
+                    $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
+            )
+            target_link_libraries(${_pn_zephyr_dns_target} PRIVATE Threads::Threads)
+        endforeach()
+    endif()
+
+    # Apple getaddrinfo_async callback tests: one target per case, selected by PN_MACOS_DNS_CASE.
+    if(APPLE AND NOT PUBNUB_ENABLE_CUSTOM_DNS)
+        set(_pn_macos_dns_case_names
+            v4_batch
+            v4_none
+            v6_first
+            grace_cap
+            both_none
+            remove
+            late_callback
+            cancel_idempotent
+            clock_start
+            clock_settle
+        )
+        foreach(_pn_macos_dns_case RANGE 1 10)
+            math(EXPR _pn_macos_dns_index "${_pn_macos_dns_case} - 1")
+            list(GET _pn_macos_dns_case_names ${_pn_macos_dns_index} _pn_macos_dns_name)
+            set(_pn_macos_dns_target test_provider_transport_socket_macos_dns_${_pn_macos_dns_name})
+            pubnub_add_unit_test(
+                ${_pn_macos_dns_target}
+                SOURCES socket/test_macos_dns_completion.c
+                LIBS pubnub
+            )
+            target_include_directories(
+                ${_pn_macos_dns_target}
+                PRIVATE ${PN_PROVIDERS_SRC_DIR}/transport/socket/platform
+            )
+            target_compile_definitions(
+                ${_pn_macos_dns_target}
+                PRIVATE
+                    PN_MACOS_DNS_CASE=${_pn_macos_dns_case}
+                    _POSIX_C_SOURCE=200809L
+                    _DEFAULT_SOURCE
+                    _DARWIN_C_SOURCE
+            )
+        endforeach()
     endif()
 
     # Windows socket platform ops tests (Windows targets only)
@@ -427,6 +541,56 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
                 $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
                 $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
         )
+
+        # Generated CA loader (tls/certs/sources.cmake) tolerance: fixtures are
+        # derived from the bundled roots, one block deliberately truncated.
+        set(_pn_roots_pem "${PN_PROVIDERS_SRC_DIR}/transport/socket/tls/certs/pubnub_roots.pem")
+        file(STRINGS "${_pn_roots_pem}" _pn_root_lines)
+        set(_pn_good_blocks "")
+        set(_pn_bad_block "")
+        set(_pn_cur "")
+        set(_pn_idx 0)
+        set(_pn_line_no 0)
+        foreach(_l IN LISTS _pn_root_lines)
+            if(_l MATCHES "BEGIN CERTIFICATE")
+                set(_pn_cur "")
+                set(_pn_line_no 0)
+            endif()
+            math(EXPR _pn_line_no "${_pn_line_no} + 1")
+            # Drop one base64 body line of the second certificate: valid base64,
+            # but the DER length no longer matches, so mbedTLS rejects the block.
+            if(NOT (_pn_idx EQUAL 1 AND _pn_line_no EQUAL 5))
+                string(APPEND _pn_cur "${_l}\n")
+            endif()
+            if(_l MATCHES "END CERTIFICATE")
+                if(_pn_idx EQUAL 1)
+                    set(_pn_bad_block "${_pn_cur}")
+                else()
+                    string(APPEND _pn_good_blocks "${_pn_cur}")
+                endif()
+                math(EXPR _pn_idx "${_pn_idx} + 1")
+            endif()
+        endforeach()
+        set(_pn_fx_dir "${CMAKE_CURRENT_BINARY_DIR}/ca_loader_fixtures")
+        file(WRITE "${_pn_fx_dir}/mixed.pem" "${_pn_bad_block}${_pn_good_blocks}")
+        file(WRITE "${_pn_fx_dir}/all_bad.pem" "${_pn_bad_block}")
+
+        function(pn_add_ca_loader_case case_name pem expect_ok)
+            set(PN_CA_LOADER_CASE "${case_name}")
+            set(PN_CA_LOADER_EXPECT_OK "${expect_ok}")
+            set(PUBNUB_TLS_CA_CERT_FILE "${pem}")
+            add_subdirectory(socket/ca_loader "${CMAKE_CURRENT_BINARY_DIR}/ca_loader_${case_name}")
+        endfunction()
+        # Imported mbedTLS targets are directory-scoped, so resolve them here with the
+        # same helper the transport uses (system package or the FetchContent fallback).
+        # Skip, never fail, when the targets these tests link are unavailable.
+        pubnub_resolve_mbedtls()
+        if(TARGET MbedTLS::mbedx509 AND TARGET MbedTLS::mbedcrypto)
+            pn_add_ca_loader_case(partial "${_pn_fx_dir}/mixed.pem" 1)
+            pn_add_ca_loader_case(all_invalid "${_pn_fx_dir}/all_bad.pem" 0)
+        else()
+            message(STATUS "[PubNub] MbedTLS::mbedx509 not available -- CA loader tests skipped")
+        endif()
     endif()
 
     # Proxy CONNECT module tests (white-box: includes proxy_connect.c directly)

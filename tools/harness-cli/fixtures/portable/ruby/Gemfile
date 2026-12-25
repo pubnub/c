@@ -1,0 +1,4 @@
+source 'https://rubygems.org'
+gem 'minitest', '~> 5.25'
+gem 'rspec', '~> 3.13'
+gem 'rubocop', '~> 1.75'

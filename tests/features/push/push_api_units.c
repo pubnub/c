@@ -44,10 +44,10 @@ static void build_path_rejects_null_device(void** state)
     (void)state;
     pubnub_http_request_t request = make_request();
     pn_push_path_inputs_t in      = {
-             .subscribe_key = "sub-c-key",
-             .device        = NULL,
-             .gateway       = PUBNUB_PUSH_FCM,
-             .append_remove = 0,
+        .subscribe_key = "sub-c-key",
+        .device        = NULL,
+        .gateway       = PUBNUB_PUSH_FCM,
+        .append_remove = 0,
     };
     assert_int_equal(pn_push_build_path(&request, &in), PUBNUB_ERR_INVALID_ARGUMENT);
 }

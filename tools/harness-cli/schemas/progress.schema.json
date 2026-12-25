@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:progress:1",
+  "title": "Harness progress snapshot",
+  "type": "object",
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "description": "Verification run this snapshot describes."
+    },
+    "profile": {
+      "type": "string",
+      "description": "Profile the run verifies."
+    },
+    "status": {
+      "type": "string",
+      "description": "running while stages execute; otherwise the final verdict such as passed, failed or blocked."
+    },
+    "owner_pid": {
+      "type": "integer",
+      "description": "Process that owns the run; used to detect an orphaned run."
+    },
+    "owner_context": {
+      "type": ["string", "null"],
+      "description": "PID namespace of the owner when the host exposes one."
+    },
+    "updated_unix_ms": {
+      "type": "integer",
+      "description": "Milliseconds since the Unix epoch when the snapshot was written."
+    },
+    "finished_stages": {
+      "type": "integer",
+      "description": "Stages with a result; a stage count, not a test count."
+    },
+    "total_stages": {
+      "type": "integer",
+      "description": "Stages selected for the profile, dependencies included."
+    },
+    "stages": {
+      "type": "array",
+      "description": "Per-stage state in stage-id order.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stage identifier."
+          },
+          "status": {
+            "type": "string",
+            "description": "pending, running or the stage's final status."
+          }
+        },
+        "required": ["id", "status"],
+        "additionalProperties": true,
+        "description": "State of one stage."
+      }
+    },
+    "owner_observable": {
+      "type": "boolean",
+      "description": "Present while waiting: whether the owner process can be probed from this PID namespace."
+    },
+    "orphaned": {
+      "type": "boolean",
+      "description": "Present and true when a waiter found the owner process dead before the run finished."
+    },
+    "timed_out": {
+      "type": "boolean",
+      "description": "Present and true when a wait ended by timeout; the run itself is not cancelled."
+    },
+    "error": {
+      "type": "string",
+      "description": "Present when a detached run could not start; the reason it failed."
+    },
+    "note": {
+      "type": "string",
+      "description": "Reminder that stage counts are not test counts."
+    }
+  },
+  "required": ["run_id", "status", "finished_stages", "total_stages", "stages"],
+  "additionalProperties": true,
+  "description": "Atomic snapshot of one verification run; exit 0 of progress needs status passed."
+}

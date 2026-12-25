@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:explain:1",
+  "title": "Harness explain",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "description": "Version of this result shape."
+    },
+    "run_id": {
+      "type": "string",
+      "description": "Verification run whose diagnostics are returned."
+    },
+    "status": {
+      "type": "string",
+      "description": "Verdict recorded for the run; reading it does not change it."
+    },
+    "stale_binary": {
+      "type": "boolean",
+      "description": "True when the run used a harness binary older than the sources, so it is not current evidence."
+    },
+    "stages": {
+      "type": "array",
+      "description": "Selected stages with bounded log excerpts.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stage identifier."
+          },
+          "status": {
+            "type": "string",
+            "description": "Final status of the stage."
+          },
+          "exit_code": {
+            "type": ["integer", "null"],
+            "description": "Process exit code, or null when the stage did not exit normally."
+          },
+          "diagnostics": {
+            "type": "array",
+            "description": "Parsed failure excerpts the runner extracted; read these before the log.",
+            "items": {
+              "type": "string",
+              "description": "One diagnostic line."
+            }
+          },
+          "logs": {
+            "type": "array",
+            "description": "Bounded excerpts of the stage's stderr and stdout logs.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "stream": {
+                  "enum": ["stderr", "stdout"],
+                  "description": "Which log the excerpt comes from."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Full log on disk."
+                },
+                "offset": {
+                  "type": "integer",
+                  "description": "First line index of the excerpt."
+                },
+                "limit": {
+                  "type": "integer",
+                  "description": "Maximum number of lines returned."
+                },
+                "lines": {
+                  "type": "array",
+                  "description": "The excerpt.",
+                  "items": {
+                    "type": "string",
+                    "description": "One log line."
+                  }
+                },
+                "more": {
+                  "type": "boolean",
+                  "description": "True when lines remain after this excerpt; raise offset to read them."
+                },
+                "total_lines": {
+                  "type": "integer",
+                  "description": "Lines in the whole log, so a consumer can compute offsets."
+                },
+                "tail": {
+                  "type": "boolean",
+                  "description": "True when the excerpt is the last lines (explain --tail N); offset then locates its first line."
+                }
+              },
+              "required": ["stream", "path", "lines", "more"],
+              "additionalProperties": true,
+              "description": "One bounded log excerpt."
+            }
+          }
+        },
+        "required": ["id", "status", "logs"],
+        "additionalProperties": true,
+        "description": "Diagnostics of one stage."
+      }
+    }
+  },
+  "required": ["schema_version", "run_id", "status", "stages"],
+  "additionalProperties": true,
+  "description": "Bounded diagnostics for a recorded verification run; it never changes the run's verdict."
+}

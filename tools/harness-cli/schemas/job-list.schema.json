@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:job-list:1",
+  "title": "Harness job list",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "description": "Version of this result."
+    },
+    "kind": {
+      "const": "job_list",
+      "description": "Marks the job list result."
+    },
+    "active_job_id": {
+      "type": ["string", "null"],
+      "description": "The running task job of this checkout, or null when none runs."
+    },
+    "jobs": {
+      "type": "array",
+      "description": "Task jobs, newest first, limited by --limit (default 10, at most 100).",
+      "items": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "description": "Identifier to pass to job status, wait or cancel."
+          },
+          "status": {
+            "type": "string",
+            "description": "running, passed, failed, cancelled or orphaned; a dead running worker reads orphaned, as in job status."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "True for the running job that this checkout's active pointer names."
+          },
+          "started_unix_ms": {
+            "type": ["integer", "null"],
+            "description": "Start time derived from the job ID."
+          },
+          "owner_observable": {
+            "type": ["boolean", "null"],
+            "description": "For a running job, whether its owner can be probed from this PID namespace."
+          },
+          "exit_code": {
+            "type": ["integer", "null"],
+            "description": "Worker exit code once the job ended."
+          },
+          "error": {
+            "type": ["string", "null"],
+            "description": "Why the worker stopped without a verdict."
+          },
+          "profiles": {
+            "type": "array",
+            "description": "Per-profile results recorded so far.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Result of one profile: profile, exit_code, run_id, fresh_run_id, reused and next_argv for a failed row."
+            }
+          },
+          "next_argv": {
+            "type": "array",
+            "description": "The command that continues with this job: job wait while running, job status afterwards.",
+            "items": {
+              "type": "string",
+              "description": "One argument of the next command."
+            }
+          }
+        },
+        "required": ["job_id", "status", "active", "next_argv"],
+        "additionalProperties": true,
+        "description": "One task job."
+      }
+    }
+  },
+  "required": ["kind", "active_job_id", "jobs"],
+  "additionalProperties": true,
+  "description": "Task jobs of this checkout; inspection only, exit 0."
+}

@@ -741,10 +741,15 @@ static int pn_tls_openssl_session_create(void**      out_session,
         return -1;
     }
 
-    /* Set hostname verification (OpenSSL 1.1.0+). */
-    if (1 != SSL_set1_host(ssl, hostname)) {
-        SSL_free(ssl);
-        return -1;
+    /* Set hostname verification: an IP literal is matched against IP SANs,
+     * anything else against DNS SANs. Same semantics as SSL_set1_host(),
+     * which OpenSSL 4.x deprecates. */
+    X509_VERIFY_PARAM* vparam = SSL_get0_param(ssl);
+    if (1 != X509_VERIFY_PARAM_set1_ip_asc(vparam, hostname)) {
+        if (1 != X509_VERIFY_PARAM_set1_host(vparam, hostname, 0)) {
+            SSL_free(ssl);
+            return -1;
+        }
     }
 
     /* Mark as client. */

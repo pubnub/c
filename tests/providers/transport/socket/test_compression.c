@@ -48,12 +48,12 @@ static void test_inflate_gzip(void** state)
 
     size_t decompressed_len = 0;
     ret                     = pn_inflate_gzip(compressed,
-                          compressed_len,
-                          decompressed,
-                          original_len + 100,
-                          &decompressed_len,
-                          NULL,
-                          NULL);
+                                              compressed_len,
+                                              decompressed,
+                                              original_len + 100,
+                                              &decompressed_len,
+                                              NULL,
+                                              NULL);
 
     assert_int_equal(ret, 0);
     assert_int_equal(decompressed_len, original_len);
@@ -99,12 +99,12 @@ static void test_inflate_deflate(void** state)
 
     size_t decompressed_len = 0;
     ret                     = pn_inflate_deflate(compressed,
-                             compressed_len,
-                             decompressed,
-                             original_len + 100,
-                             &decompressed_len,
-                             NULL,
-                             NULL);
+                                                 compressed_len,
+                                                 decompressed,
+                                                 original_len + 100,
+                                                 &decompressed_len,
+                                                 NULL,
+                                                 NULL);
 
     assert_int_equal(ret, 0);
     assert_int_equal(decompressed_len, original_len);

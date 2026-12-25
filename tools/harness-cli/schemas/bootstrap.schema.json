@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:bootstrap:1",
+  "title": "Harness bootstrap",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "description": "Version of this result."
+    },
+    "kind": {
+      "const": "bootstrap",
+      "description": "Marks the bootstrap result printed by the launcher with --json."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["passed", "failed", "blocked"],
+      "description": "passed when both builds succeeded; failed when a build failed; blocked when cargo is missing."
+    },
+    "exit_code": {
+      "type": "integer",
+      "description": "Exit status of the bootstrap: 0 for passed, the build status for failed, 2 for blocked. A missing external tool does not change it."
+    },
+    "log": {
+      "type": "string",
+      "description": "Path of the full build log; empty when the build did not start."
+    },
+    "ready": {
+      "type": ["boolean", "null"],
+      "description": "True when every external tool the repository needs is present; null when the tools were not inspected."
+    },
+    "prerequisites": {
+      "type": ["object", "null"],
+      "description": "The result of doctor --tools --json, embedded unchanged; null when the build did not pass or the report was unavailable. Bootstrap installs nothing.",
+      "properties": {
+        "ready": {
+          "type": "boolean",
+          "description": "True when every external tool is present."
+        },
+        "tools": {
+          "type": "array",
+          "description": "Read-only report of external tools.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Tool and required version."
+              },
+              "status": {
+                "type": "string",
+                "enum": ["ok", "missing"],
+                "description": "ok when the tool is present and acceptable, otherwise missing."
+              },
+              "ready": {
+                "type": "boolean",
+                "description": "The same verdict as status, as a boolean."
+              },
+              "detail": {
+                "type": "string",
+                "description": "Where the tool was found or what is missing."
+              }
+            },
+            "required": ["name", "status", "detail"],
+            "additionalProperties": true,
+            "description": "One external tool."
+          }
+        },
+        "proposed_install_argv": {
+          "type": "array",
+          "description": "Commands doctor --fix would run for the missing tools; nothing was run.",
+          "items": {
+            "type": "array",
+            "description": "One command as argv.",
+            "items": {
+              "type": "string",
+              "description": "One argument."
+            }
+          }
+        }
+      },
+      "required": ["ready", "tools"],
+      "additionalProperties": true
+    },
+    "errors": {
+      "type": "array",
+      "description": "Present after a failed or blocked bootstrap: the first error lines.",
+      "items": {
+        "type": "string",
+        "description": "One error line."
+      }
+    }
+  },
+  "required": ["kind", "status", "exit_code", "log", "ready", "prerequisites"],
+  "additionalProperties": true,
+  "description": "Outcome of tools/harness.sh bootstrap --json; the text form stays the default."
+}

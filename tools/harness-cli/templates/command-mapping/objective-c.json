@@ -1,0 +1,3 @@
+{"command_mapping":[
+ {"id":"objc-test","adapter":"objective-c","operation":"test","options":{"scheme":"REPLACE-SCHEME","destination":"platform=macOS"},"source":".github/workflows/REPLACE-CI-FILE.yml","expect":"REPLACE-CI-COMMAND","allowed_extra":[],"allowed_missing":[],"note":"Placeholder: set source, expect and options from the CI run step, or delete this entry."}
+]}

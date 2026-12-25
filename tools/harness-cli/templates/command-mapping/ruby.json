@@ -1,0 +1,4 @@
+{"command_mapping":[
+ {"id":"ruby-test","adapter":"ruby","operation":"test-rspec","options":{"paths":["spec"]},"source":".github/workflows/REPLACE-CI-FILE.yml","expect":"REPLACE-CI-COMMAND","allowed_extra":[],"allowed_missing":[],"note":"Placeholder: set source, expect and options from the CI run step, or delete this entry."},
+ {"id":"ruby-lint","adapter":"ruby","operation":"lint","options":{"paths":["lib"]},"source":".github/workflows/REPLACE-CI-FILE.yml","expect":"REPLACE-CI-COMMAND","allowed_extra":[],"allowed_missing":[],"note":"Placeholder: set source, expect and options from the CI run step, or delete this entry."}
+]}
