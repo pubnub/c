@@ -25,6 +25,8 @@
  *   6 - removal callbacks (T-6).
  *   7 - callbacks after completion change nothing (T-7).
  *   8 - cancel on zeroed, repeated and completed state (T-9).
+ *   9 - failed clock read at begin: no cap, the IPv4 wait still applies (T-1).
+ *  10 - failed clock read in settle: complete with the entries, arm nothing (T-2).
  *
  * The state holds a non-NULL sentinel as service_ref in the cases that deliver
  * callbacks. The sentinel is not a real DNSServiceRef: no case passes it to
@@ -36,9 +38,9 @@
 #if defined(__APPLE__)
 
 #if !defined(PN_MACOS_DNS_CASE)
-#error "PN_MACOS_DNS_CASE must be defined as 1 to 8"
-#elif PN_MACOS_DNS_CASE < 1 || PN_MACOS_DNS_CASE > 8
-#error "PN_MACOS_DNS_CASE must be 1 to 8"
+#error "PN_MACOS_DNS_CASE must be defined as 1 to 10"
+#elif PN_MACOS_DNS_CASE < 1 || PN_MACOS_DNS_CASE > 10
+#error "PN_MACOS_DNS_CASE must be 1 to 10"
 #endif
 
 #include "providers/transport/socket/platform/posix_socket_ops.c"
@@ -527,6 +529,76 @@ static void test_macos_dns_cancel_idempotent(void** state)
     assert_true(NULL == g_st.service_ref);
 }
 
+#elif PN_MACOS_DNS_CASE == 9
+
+/**
+ * @brief T-1: a failed clock read at begin (UINT64_MAX) leaves no cap and the
+ *        500 ms IPv4 wait still applies when later reads succeed.
+ */
+static void test_macos_dns_clock_start(void** state)
+{
+    (void)state;
+
+    if (!PUBNUB_ENABLE_IPV6) {
+        skip();
+    }
+    assert_true(PN_TEST_HALF > 0);
+
+    memset(&g_st, 0, sizeof(g_st));
+    g_st.service_ref = PN_TEST_REF;
+    macos_dns_begin(&g_st, UINT64_MAX, PN_TEST_TIMEOUT_MS);
+
+    /* The failed read must not produce a (wrapped) cap. */
+    assert_true(0 == g_st.cap_ms);
+
+    feed_v6_batch(&g_st, 1, PN_TEST_HALF);
+
+    /* The grace is armed at 1000 + 500 and nothing completes before it. */
+    assert_int_equal(0, macos_dns_settle(&g_st, 1000));
+    assert_true(1500 == g_st.grace_end_ms);
+    assert_int_equal(0, g_st.complete);
+    assert_int_equal(0, macos_dns_settle(&g_st, 1499));
+    assert_int_equal(0, g_st.complete);
+
+    assert_int_equal(1, macos_dns_settle(&g_st, 1500));
+    assert_completed(&g_st, 0, PN_TEST_HALF);
+}
+
+#elif PN_MACOS_DNS_CASE == 10
+
+/**
+ * @brief T-2: a failed clock read in settle (UINT64_MAX) completes with the
+ *        entries and arms no grace; an empty list stays pending.
+ */
+static void test_macos_dns_clock_settle(void** state)
+{
+    (void)state;
+
+    if (!PUBNUB_ENABLE_IPV6) {
+        skip();
+    }
+    assert_true(PN_TEST_HALF > 0);
+
+    /* IPv6 list, then a failed read: complete with the entries. */
+    state_reset(&g_st, PN_TEST_TIMEOUT_MS);
+    assert_true(1500 == g_st.cap_ms);
+    feed_v6_batch(&g_st, 1, PN_TEST_HALF);
+
+    assert_int_equal(1, macos_dns_settle(&g_st, UINT64_MAX));
+    /* Key assertion first: no grace may be derived from the failed read. */
+    assert_true(0 == g_st.grace_end_ms);
+    assert_true(1500 == g_st.cap_ms);
+    assert_int_equal(1, g_st.complete);
+    assert_int_equal(0, g_st.error);
+    assert_completed(&g_st, 0, PN_TEST_HALF);
+
+    /* No entries and no report: stays pending, the resolver deadline decides. */
+    state_reset(&g_st, PN_TEST_TIMEOUT_MS);
+    assert_int_equal(0, macos_dns_settle(&g_st, UINT64_MAX));
+    assert_int_equal(0, g_st.complete);
+    assert_true(0 == g_st.grace_end_ms);
+}
+
 #endif
 
 int main(void)
@@ -546,8 +618,14 @@ int main(void)
         cmocka_unit_test(test_macos_dns_remove),
 #elif PN_MACOS_DNS_CASE == 7
         cmocka_unit_test(test_macos_dns_late_callback),
-#else
+#elif PN_MACOS_DNS_CASE == 8
         cmocka_unit_test(test_macos_dns_cancel_idempotent),
+#elif PN_MACOS_DNS_CASE == 9
+        cmocka_unit_test(test_macos_dns_clock_start),
+#elif PN_MACOS_DNS_CASE == 10
+        cmocka_unit_test(test_macos_dns_clock_settle),
+#else
+#error "PN_MACOS_DNS_CASE has no test"
 #endif
     };
 

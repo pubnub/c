@@ -398,6 +398,38 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
                 $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
                 $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
         )
+
+        # Zephyr DNS ops tests: host build against a fake Zephyr API (zephyr_stub). The stub
+        # directory must precede system includes so its headers shadow the host ones.
+        find_package(Threads REQUIRED)
+        foreach(_pn_zephyr_dns_variant nosmp smp)
+            set(_pn_zephyr_dns_target
+                test_provider_transport_socket_zephyr_dns_${_pn_zephyr_dns_variant}
+            )
+            pubnub_add_unit_test(
+                ${_pn_zephyr_dns_target}
+                SOURCES socket/test_zephyr_dns_ops.c socket/zephyr_stub/zephyr_stub.c
+                LIBS pubnub
+            )
+            target_include_directories(
+                ${_pn_zephyr_dns_target}
+                BEFORE
+                PRIVATE
+                    ${CMAKE_CURRENT_SOURCE_DIR}/socket/zephyr_stub
+                    ${PN_PROVIDERS_SRC_DIR}/transport/socket/platform
+            )
+            target_compile_definitions(
+                ${_pn_zephyr_dns_target}
+                PRIVATE
+                    __ZEPHYR__
+                    CONFIG_NET_IPV6
+                    $<$<STREQUAL:${_pn_zephyr_dns_variant},smp>:CONFIG_SMP>
+                    $<$<NOT:$<PLATFORM_ID:Windows>>:_POSIX_C_SOURCE=200809L>
+                    $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
+                    $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
+            )
+            target_link_libraries(${_pn_zephyr_dns_target} PRIVATE Threads::Threads)
+        endforeach()
     endif()
 
     # Apple getaddrinfo_async callback tests: one target per case, selected by PN_MACOS_DNS_CASE.
@@ -411,8 +443,10 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
             remove
             late_callback
             cancel_idempotent
+            clock_start
+            clock_settle
         )
-        foreach(_pn_macos_dns_case RANGE 1 8)
+        foreach(_pn_macos_dns_case RANGE 1 10)
             math(EXPR _pn_macos_dns_index "${_pn_macos_dns_case} - 1")
             list(GET _pn_macos_dns_case_names ${_pn_macos_dns_index} _pn_macos_dns_name)
             set(_pn_macos_dns_target test_provider_transport_socket_macos_dns_${_pn_macos_dns_name})

@@ -875,8 +875,11 @@ static void macos_dns_begin(pn_macos_dns_state_t* st, uint64_t now_ms, uint32_t 
     st->v4_none      = 0;
     st->v6_none      = 0;
     st->grace_end_ms = 0;
-    /* Leave room before the resolver deadline for the caller to react. */
-    st->cap_ms = (0U != timeout_ms) ? now_ms + ((uint64_t)timeout_ms * 3U) / 4U : 0;
+    /* Leave room before the resolver deadline for the caller to react. Without
+       time information there is no cap to compute. */
+    st->cap_ms = (0U != timeout_ms && UINT64_MAX != now_ms)
+                   ? now_ms + ((uint64_t)timeout_ms * 3U) / 4U
+                   : 0;
 }
 
 static void macos_dns_finish(pn_macos_dns_state_t* st)
@@ -900,7 +903,7 @@ static int macos_dns_settle(pn_macos_dns_state_t* st, uint64_t now_ms)
         if (st->v4_count > 0 || (st->count > 0 && st->v4_none)
             || (0 == st->count && st->v4_none && st->v6_none)) {
             macos_dns_finish(st);
-        } else if (st->count > 0 && 0 == st->grace_end_ms) {
+        } else if (UINT64_MAX != now_ms && st->count > 0 && 0 == st->grace_end_ms) {
             /* IPv6 answers can arrive before IPv4 ones: give IPv4 a short
                time to show up, but never past the lookup cap. */
             st->grace_end_ms = now_ms + PN_MACOS_DNS_V4_GRACE_MS;
@@ -911,8 +914,12 @@ static int macos_dns_settle(pn_macos_dns_state_t* st, uint64_t now_ms)
     }
 
     if (!st->complete) {
-        if ((0 != st->grace_end_ms && now_ms >= st->grace_end_ms)
-            || (0 != st->cap_ms && now_ms >= st->cap_ms && st->count > 0)) {
+        /* Without time information no deadline can be compared: use the
+           entries received so far. */
+        if ((UINT64_MAX == now_ms && st->count > 0)
+            || (UINT64_MAX != now_ms
+                && ((0 != st->grace_end_ms && now_ms >= st->grace_end_ms)
+                    || (0 != st->cap_ms && now_ms >= st->cap_ms && st->count > 0)))) {
             macos_dns_finish(st);
         }
     }
@@ -923,8 +930,10 @@ static int macos_dns_settle(pn_macos_dns_state_t* st, uint64_t now_ms)
     return st->error ? -1 : 1;
 }
 
-/** Milliseconds from a monotonic clock; a failed read yields a value that
-    expires every grace and cap so a lookup never waits forever. */
+/** Milliseconds from a monotonic clock. A failed read yields UINT64_MAX, which
+    means "no time information": it is never added to or compared with a
+    deadline. The lookup then starts with no cap, and settling completes with
+    the entries already received. */
 static uint64_t macos_dns_now_ms(void)
 {
     struct timespec ts;
