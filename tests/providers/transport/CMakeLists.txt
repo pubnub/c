@@ -153,6 +153,24 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
                 $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
                 $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
         )
+
+        # Built-in resolver IPv4-first ordering and IPv6 cap (scripted socket ops, no network).
+        pubnub_add_unit_test(
+            test_provider_transport_socket_dns_udp_ipv4_first
+            SOURCES socket/test_dns_udp_ipv4_first.c
+            LIBS pubnub
+        )
+        target_include_directories(
+            test_provider_transport_socket_dns_udp_ipv4_first
+            PRIVATE ${PN_PROVIDERS_SRC_DIR}/transport/socket/dns ${CMAKE_CURRENT_SOURCE_DIR}/socket
+        )
+        target_compile_definitions(
+            test_provider_transport_socket_dns_udp_ipv4_first
+            PRIVATE
+                $<$<NOT:$<PLATFORM_ID:Windows>>:_POSIX_C_SOURCE=200809L>
+                $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
+                $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
+        )
     endif()
 
     # Platform-native DNS test — exercises dns_resolve_start/poll/get_results
@@ -362,16 +380,45 @@ if(PUBNUB_PROVIDER_TRANSPORT STREQUAL "socket")
         )
     endif()
 
+    # Platform resolver deadline/deinit cancel test (mock platform DNS ops, no network).
+    if(NOT WIN32 AND NOT PUBNUB_ENABLE_CUSTOM_DNS)
+        pubnub_add_unit_test(
+            test_provider_transport_socket_dns_resolver_platform_cancel
+            SOURCES socket/test_dns_resolver_platform_cancel.c
+            LIBS pubnub
+        )
+        target_include_directories(
+            test_provider_transport_socket_dns_resolver_platform_cancel
+            PRIVATE ${PN_PROVIDERS_SRC_DIR}/transport/socket/dns
+        )
+        target_compile_definitions(
+            test_provider_transport_socket_dns_resolver_platform_cancel
+            PRIVATE
+                $<$<NOT:$<PLATFORM_ID:Windows>>:_POSIX_C_SOURCE=200809L>
+                $<$<NOT:$<PLATFORM_ID:Windows>>:_DEFAULT_SOURCE>
+                $<$<BOOL:${APPLE}>:_DARWIN_C_SOURCE>
+        )
+    endif()
+
     # Apple getaddrinfo_async callback tests: one target per case, selected by PN_MACOS_DNS_CASE.
     if(APPLE AND NOT PUBNUB_ENABLE_CUSTOM_DNS)
-        set(_pn_macos_dns_case_names ipv6_first no_record ipv6_cap)
-        foreach(_pn_macos_dns_case RANGE 1 3)
+        set(_pn_macos_dns_case_names
+            v4_batch
+            v4_none
+            v6_first
+            grace_cap
+            both_none
+            remove
+            late_callback
+            cancel_idempotent
+        )
+        foreach(_pn_macos_dns_case RANGE 1 8)
             math(EXPR _pn_macos_dns_index "${_pn_macos_dns_case} - 1")
             list(GET _pn_macos_dns_case_names ${_pn_macos_dns_index} _pn_macos_dns_name)
             set(_pn_macos_dns_target test_provider_transport_socket_macos_dns_${_pn_macos_dns_name})
             pubnub_add_unit_test(
                 ${_pn_macos_dns_target}
-                SOURCES socket/test_macos_dns_callback.c
+                SOURCES socket/test_macos_dns_completion.c
                 LIBS pubnub
             )
             target_include_directories(

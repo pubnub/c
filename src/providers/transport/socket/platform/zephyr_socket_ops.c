@@ -827,6 +827,7 @@ static void zephyr_dns_callback(enum dns_resolve_status status,
     {
         atomic_val_t prev = atomic_sub(&st->queries_pending, 1);
         if (1 == prev) {
+            pn_sort_addrs_ipv4_first(st->addrs, st->count);
             atomic_set(&st->complete, 1);
         }
     }
@@ -834,6 +835,7 @@ static void zephyr_dns_callback(enum dns_resolve_status status,
     st->error = 1;
     st->queries_pending--;
     if (0 == st->queries_pending) {
+        pn_sort_addrs_ipv4_first(st->addrs, st->count);
         st->complete = 1;
     }
 #endif
