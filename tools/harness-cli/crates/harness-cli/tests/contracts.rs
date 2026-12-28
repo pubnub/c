@@ -25258,6 +25258,49 @@ fn stop_hook_reads_new_transcript_usage_once() {
 }
 
 #[test]
+fn a_transcript_named_in_two_spellings_is_read_once() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    fs::write(&transcript, usage_line("msg_main", None, 2, "main")).unwrap();
+    let subagents = folder.path().join("s1").join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    fs::write(
+        subagents.join("agent-a1.jsonl"),
+        usage_line("msg_a1", None, 11, "one"),
+    )
+    .unwrap();
+    // The host names the subagent's file in another spelling than a folder listing gives.
+    let other_spelling = folder
+        .path()
+        .join("s1")
+        .join(".")
+        .join("subagents")
+        .join("agent-a1.jsonl");
+    r.hook(
+        "subagent-stop",
+        json!({"session_id":"s1","transcript_path":transcript,"agent_id":"a1","agent_type":"explorer","agent_transcript_path":other_spelling}),
+    );
+    r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    let rows: Vec<Value> = ledger_kind(&r, "usage")
+        .into_iter()
+        .filter(|row| row["message_id"] == "msg_a1")
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+}
+
+/// `text` with the checkout root replaced by `ROOT`, also where the root stands inside a JSON
+/// string (a Windows path has backslashes, which JSON writes doubled).
+fn without_root(text: &[u8], root: &str) -> String {
+    String::from_utf8_lossy(text)
+        .replace(&root.replace('\\', "\\\\"), "ROOT")
+        .replace(root, "ROOT")
+}
+
+#[test]
 fn subagent_usage_is_read_at_subagent_stop_and_at_the_next_stop() {
     let r = Repo::new();
     let folder = tempfile::tempdir().unwrap();
@@ -25413,10 +25456,7 @@ fn measurement_never_changes_a_hook_result_and_stores_no_text() {
             .iter()
             .map(|event| {
                 let o = r.hook(event, data.clone());
-                (
-                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
-                    o.status.code(),
-                )
+                (without_root(&o.stdout, &root), o.status.code())
             })
             .collect();
         (results, r)
@@ -25895,10 +25935,7 @@ fn codex_turn_and_agent_rows_are_stored_and_never_change_a_hook_result() {
             .iter()
             .map(|event| {
                 let o = codex_hook(&r, event, data.clone());
-                (
-                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
-                    o.status.code(),
-                )
+                (without_root(&o.stdout, &root), o.status.code())
             })
             .collect();
         (results, r)
@@ -26434,7 +26471,7 @@ fn cursor_usage_turn_and_agent_rows_are_stored_and_never_change_a_hook_result() 
                 let data = json!({"hook_event_name":name,"prompt":"p","subagent_id":"s1","subagent_type":"explorer","child_conversation_id":"c1","status":"completed","loop_count":0,"input_tokens":120,"output_tokens":40,"cache_read_tokens":100,"cache_write_tokens":7});
                 let o = cursor_hook(&r, event, data);
                 (
-                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
+                    without_root(&o.stdout, &root),
                     o.status.code(),
                 )
             })
@@ -26706,10 +26743,7 @@ fn cursor_hook_event_answers_as_the_word_of_the_event_name() {
                     fs::write(r.root.join("new.c"), "int x;").unwrap();
                 }
                 let o = cursor_hook(&r, if one_command { "event" } else { word }, data);
-                (
-                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
-                    o.status.code(),
-                )
+                (without_root(&o.stdout, &root), o.status.code())
             })
             .collect();
         let kinds = ledger_rows(&r)
@@ -26866,10 +26900,7 @@ fn cursor_hook_event_without_a_policy_answers_as_the_word_of_the_event_name() {
                 .map(|(word, data)| {
                     let event = if one_command { "event" } else { word };
                     let o = cursor_hook_with(&r, event, data, vars);
-                    (
-                        String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
-                        o.status.code(),
-                    )
+                    (without_root(&o.stdout, &root), o.status.code())
                 })
                 .collect()
         };
@@ -26898,10 +26929,7 @@ fn cursor_hook_event_without_a_policy_answers_as_the_word_of_the_event_name() {
             .into_iter()
             .map(|(word, data)| {
                 let o = cursor_hook(&r, if one_command { "event" } else { word }, data);
-                (
-                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
-                    o.status.code(),
-                )
+                (without_root(&o.stdout, &root), o.status.code())
             })
             .collect()
     };

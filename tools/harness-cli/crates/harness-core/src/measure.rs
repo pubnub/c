@@ -11,7 +11,7 @@
 //! Files, both under `<runtime>/measure/` and written under the lock file `lock` of that folder:
 //! - `ledger.jsonl`: append-only, one JSON object per line. Kind `usage` is one observation of a
 //!   model response; `turn-start`, `turn-end`, `agent-start` and `agent-end` are moments.
-//! - `offsets.json`: transcript path to the byte offset already read.
+//! - `offsets.json`: resolved transcript path to the byte offset already read.
 //!
 //! The client-specific part, which lines of which file hold usage, lives in the client's crate.
 
@@ -270,7 +270,12 @@ pub fn ingest(root: &Path, path: &Path, parse: &mut dyn FnMut(&Value) -> Option<
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let key = path.to_string_lossy().into_owned();
+        // One file has one offset, however the caller spells its path (a host names a file with
+        // other separators or path parts than a folder listing gives).
+        let key = fs::canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
         let offset = offsets.get(&key).and_then(Value::as_u64).unwrap_or(0);
         let (bytes, next) = new_lines(path, offset)?;
         let rows: Vec<Value> = bytes
