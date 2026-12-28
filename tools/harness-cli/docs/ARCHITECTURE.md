@@ -8,6 +8,7 @@
 | harness-core          | Policy loading, stage execution, jobs, evidence, tasks, review and completion |
 | harness-adapters      | Native tool plans, parsers, C-family/CMake helpers and Apple SDK lookup       |
 | harness-client-claude | Optional translation of Claude lifecycle events                               |
+| harness-client-codex  | Optional translation of Codex hook input into the shape the same rules read   |
 
 The SDK repository separately owns tools/harness/checks and its Cargo manifest. That utility links
 shared libraries for compiler execution but is not linked into harness. There are no repository

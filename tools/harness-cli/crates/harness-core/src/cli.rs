@@ -457,9 +457,8 @@ pub fn main_inner() -> Result<i32> {
             }
             let event = match args.get(pos + 1).map(String::as_str).unwrap_or("") {
                 "session-start" => "SessionStart",
-                "prompt-start" | "subagent-start" | "subagent-stop" | "plan-approved" => {
-                    return Ok(0)
-                }
+                "prompt-start" | "subagent-start" | "subagent-stop" | "plan-approved"
+                | "model-request" => return Ok(0),
                 "pre-tool" => "PreToolUse",
                 "post-edit" => "PostToolUse",
                 "stop" => {

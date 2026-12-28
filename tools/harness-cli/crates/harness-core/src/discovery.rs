@@ -192,7 +192,7 @@ files, diagnostics and log paths):
   Repository-specific checks are advertised by the selected adapter (capabilities --repository).
 
 Host events:
-  hook session-start|prompt-start|pre-tool|post-edit|stop|session-end|subagent-start|subagent-stop|plan-approved [--json]
+  hook session-start|prompt-start|pre-tool|post-edit|stop|session-end|subagent-start|subagent-stop|plan-approved|model-request [--json]
     Translate one host event; stdout is the client protocol, --json changes nothing.
 
 Use the configured repository launcher or installed harness executable.

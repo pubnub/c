@@ -112,6 +112,51 @@ tool, or a tool name the client does not know. A matcher that is empty, `*` or a
 tool. The hook rules also deny a shell command that sends a hook event itself (`hook-forgery`): hook
 events come from the host.
 
+### Codex
+
+The same hook rules judge a Codex session. The template
+[codex-hooks.example.json](codex-hooks.example.json) is a project hooks file for Codex: replace
+`<launcher>` with the host's launcher path and save it as `.codex/hooks.json` in the repository.
+Every command starts with `HARNESS_CLIENT=codex`, which makes the `hook` command read Codex input.
+
+Codex runs a project hook only after the user trusted it. Open `/hooks` in Codex and trust the hooks
+of the repository, and do it again after every change of `.codex/hooks.json`: an edited hook does
+not run until it is trusted again. `HARNESS_CLIENT=codex bash "<launcher>" self-check` reports under
+`hooks_file` whether the file exists and reads as JSON, and under `hooks` which events name a
+command that ends in `hook WORD`. It cannot show whether the hooks are trusted, and its `ready` does
+not depend on them.
+
+What each hook does:
+
+| Event              | Word             | Effect                                                                                          |
+| ------------------ | ---------------- | ----------------------------------------------------------------------------------------------- |
+| `SessionStart`     | `session-start`  | Gives the session context and the shell rules of the policy                                     |
+| `UserPromptSubmit` | `prompt-start`   | Gives the stage line of the open task; stores the start of a turn                               |
+| `PreToolUse`       | `pre-tool`       | Judges a `Bash` command, every file of an `apply_patch` call and a `spawn_agent` call; may deny |
+| `PostToolUse`      | `post-edit`      | Runs the edit checks of the policy on every file a patch wrote and reports them in one answer   |
+| `PostModelRequest` | `model-request`  | Stores the token counters of one model response; prints nothing                                 |
+| `Stop`             | `stop`           | Reminds once of missing completion evidence; stores the end of a turn                           |
+| `SubagentStart`    | `subagent-start` | Gives a subagent the shell rules; stores its start                                              |
+| `SubagentStop`     | `subagent-stop`  | Stores the reviewer receipt and the end of the subagent                                         |
+| `SessionEnd`       | `session-end`    | Stores the session telemetry record                                                             |
+
+Codex sends a file change as one `apply_patch` call. The hook reads the files from the headers
+`*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` of the patch and judges
+each one as the same `Write` or `Edit` of Claude Code, with a relative path joined to the working
+folder of the call. The first denied file denies the whole patch. A patch without such a header is
+denied with the rule `patch-unread`, because its files cannot be checked. A `spawn_agent` call is
+judged as the start of a subagent of the type its `agent_type`, else `agent`, else `name` gives.
+Matchers are regular expressions; the template's `Bash|apply_patch|spawn_agent` names the three
+judged tools. With another client the word `model-request` does nothing.
+
+The write gates need roles: an edit of a protected file by the main conversation is denied with the
+rule `protected-route`, in Codex as in Claude Code. Define the Codex agents of the editing roles
+before the hooks are switched on, or every protected edit is refused. A command that Codex runs in
+its shell is judged as a `Bash` command, also when it writes files.
+
+The Codex integration follows the published hook schemas; it was not run in a live Codex session.
+Check it in one before relying on it.
+
 ## Permissions the host repository needs
 
 Write three groups into the project's own client settings (`.claude/settings.json` § `permissions`

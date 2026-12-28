@@ -25517,3 +25517,571 @@ fn prune_does_not_name_or_remove_the_measurement_folder() {
     assert!(measure.join("ledger.jsonl").is_file());
     assert!(measure.join("offsets.json").is_file());
 }
+
+/// A hook event sent as the Codex client sends it: `HARNESS_CLIENT=codex` and the common fields
+/// of a Codex hook input around `data`.
+fn codex_hook(r: &Repo, event: &str, data: Value) -> Output {
+    let mut input = json!({"session_id":"cx1","transcript_path":null,"cwd":r.root,"model":"model-x","permission_mode":"default","turn_id":"t1"});
+    for (key, value) in data.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    let mut p = r
+        .command()
+        .args(["hook", event])
+        .env("HARNESS_CLIENT", "codex")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    p.stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    p.wait_with_output().unwrap()
+}
+
+/// A Codex `apply_patch` call before it runs, with the patch text where Codex puts it.
+fn codex_patch(r: &Repo, patch: &str) -> Output {
+    codex_hook(
+        r,
+        "pre-tool",
+        json!({"hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_use_id":"u1","tool_input":{"command":patch}}),
+    )
+}
+
+#[test]
+fn codex_client_is_selected_and_an_unknown_client_names_the_choices() {
+    let r = Repo::new();
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "codex")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(json_out(&o)["client"], "codex");
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "other")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr).trim(),
+        "BLOCKED: unknown HARNESS_CLIENT other; use claude, codex or none"
+    );
+}
+
+#[test]
+fn codex_shell_command_is_denied_with_the_rule_and_reason_of_claude() {
+    let r = Repo::new();
+    let command = "HARNESS_CLIENT=none bash tools/harness.sh self-check";
+    let claude = r.hook(
+        "pre-tool",
+        json!({"tool_name":"Bash","tool_input":{"command":command}}),
+    );
+    let reason = denial(&claude).expect("denied for Claude");
+    let rule = last_decision_rule(&r);
+    assert!(!rule.is_empty());
+    let codex = codex_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"u1","tool_input":{"command":command}}),
+    );
+    assert_eq!(codex.stdout, claude.stdout);
+    assert_eq!(denial(&codex), Some(reason));
+    let decisions: Vec<String> = json_out(&r.call(&["activity", "--limit", "50"]))["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["operation"] == "hook-decision")
+        .map(|e| e["rule"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(decisions, [rule.clone(), rule]);
+    // An ordinary command stays allowed.
+    let allowed = codex_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"u2","tool_input":{"command":"git status --short"}}),
+    );
+    assert!(allowed.status.success());
+    assert!(allowed.stdout.is_empty());
+}
+
+#[test]
+fn codex_patch_is_judged_file_by_file_as_the_same_edits() {
+    let r = Repo::new();
+    let claude = denial(&pre_edit(&r, "Edit", "", "src/example.py")).expect("denied for Claude");
+    assert_eq!(last_decision_rule(&r), "protected-route");
+
+    // An unprotected file, by a relative path and by an absolute one: allowed.
+    let free = format!(
+        "*** Begin Patch\n*** Add File: notes.txt\n+one\n*** Update File: {}\n@@\n-a\n+b\n*** End Patch\n",
+        r.root.join("docs/more.txt").display()
+    );
+    let o = codex_patch(&r, &free);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        o.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+
+    let decisions = |r: &Repo| {
+        json_out(&r.call(&["activity", "--limit", "200"]))["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["operation"] == "hook-decision")
+            .count()
+    };
+    let before = decisions(&r);
+    // A protected source without a role.
+    let protected =
+        "*** Begin Patch\n*** Update File: src/example.py\n@@\n-# baseline\n+# changed\n*** End Patch\n";
+    let o = codex_patch(&r, protected);
+    assert_eq!(denial(&o), Some(claude.clone()));
+    assert_eq!(stdout_values(&o).len(), 1);
+    assert_eq!(last_decision_rule(&r), "protected-route");
+    assert_eq!(decisions(&r), before + 1);
+
+    // Two files, the second protected: one denial.
+    let two = "*** Begin Patch\n*** Add File: notes.txt\n+one\n*** Delete File: src/example.py\n*** End Patch\n";
+    let o = codex_patch(&r, two);
+    assert_eq!(denial(&o), Some(claude.clone()));
+    assert_eq!(stdout_values(&o).len(), 1);
+    assert_eq!(decisions(&r), before + 2);
+
+    // A move into a protected folder is judged at its target.
+    let moved = "*** Begin Patch\n*** Update File: notes.txt\n*** Move to: src/notes.py\n@@\n-a\n+b\n*** End Patch\n";
+    let o = codex_patch(&r, moved);
+    assert!(denial(&o).is_some());
+    assert_eq!(last_decision_rule(&r), "protected-route");
+}
+
+#[test]
+fn codex_patch_without_file_headers_is_denied_unread() {
+    let r = Repo::new();
+    for patch in [
+        "",
+        "--- a/src/example.py\n+++ b/src/example.py\n@@\n-a\n+b\n",
+    ] {
+        let o = codex_patch(&r, patch);
+        assert_eq!(
+            denial(&o).as_deref(),
+            Some("The harness could not read which files this patch changes, so it cannot check them. Send the change as a standard patch with `*** Add File`, `*** Update File` or `*** Delete File` headers."),
+            "{patch}"
+        );
+        assert_eq!(last_decision_rule(&r), "patch-unread", "{patch}");
+    }
+}
+
+#[test]
+fn codex_added_task_document_is_denied_as_the_same_write() {
+    let r = Repo::new();
+    let dir = new_draft(&r, "T-1");
+    let claude = denial(&pre_write(&r, &dir.join("spec.md"), "# Spec\n")).expect("denied");
+    let patch = format!(
+        "*** Begin Patch\n*** Add File: {}\n+# Spec\n*** End Patch\n",
+        dir.join("spec.md").display()
+    );
+    let o = codex_patch(&r, &patch);
+    assert_eq!(denial(&o), Some(claude));
+    assert_eq!(last_decision_rule(&r), "document-order");
+    // The earlier document of the same draft may be written.
+    let patch = format!(
+        "*** Begin Patch\n*** Add File: {}\n+# Intent\n*** End Patch\n",
+        dir.join("intent.md").display()
+    );
+    assert!(denial(&codex_patch(&r, &patch)).is_none());
+}
+
+#[test]
+fn codex_session_start_and_stop_answer_as_for_claude() {
+    let r = routed_edit_repo();
+    let claude = json!({"session_id":"cl1","stop_hook_active":false});
+    let codex =
+        json!({"session_id":"cx1","stop_hook_active":false,"last_assistant_message":"done"});
+    let started = r.hook("session-start", claude.clone());
+    assert!(!started.stdout.is_empty());
+    let mut start = codex.clone();
+    start["hook_event_name"] = json!("SessionStart");
+    start["source"] = json!("startup");
+    assert_eq!(
+        codex_hook(&r, "session-start", start).stdout,
+        started.stdout
+    );
+
+    // A read-only turn ends silently; a changed one is reminded once, for either client.
+    assert!(r.hook("stop", claude.clone()).stdout.is_empty());
+    assert!(codex_hook(&r, "stop", codex.clone()).stdout.is_empty());
+    fs::write(r.root.join("new.c"), "int x;").unwrap();
+    let blocked = r.hook("stop", claude);
+    assert_eq!(json_out(&blocked)["decision"], "block");
+    assert_eq!(codex_hook(&r, "stop", codex.clone()).stdout, blocked.stdout);
+    assert!(codex_hook(&r, "stop", codex).stdout.is_empty());
+}
+
+/// A Codex `PostModelRequest` input with `usage` as its `token_usage`.
+fn codex_model_request(usage: Value) -> Value {
+    json!({"hook_event_name":"PostModelRequest","thread_id":"th1","request_id":"req1","attempt_number":2,"response_id":"resp1","agent_id":"a1","agent_type":"explorer","token_usage":usage})
+}
+
+#[test]
+fn codex_model_request_stores_one_usage_row() {
+    let r = Repo::new();
+    let usage = json!({"input_tokens":120,"cached_input_tokens":100,"cache_write_input_tokens":7,"output_tokens":40,"reasoning_output_tokens":30,"total_tokens":160});
+    let o = codex_hook(&r, "model-request", codex_model_request(usage.clone()));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(o.stdout.is_empty());
+    let rows = ledger_rows(&r);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["kind"], "usage", "{row}");
+    assert_eq!(row["client"], "codex", "{row}");
+    assert_eq!(row["session"], "cx1", "{row}");
+    assert_eq!(row["agent"], "explorer", "{row}");
+    assert_eq!(row["agent_id"], "a1", "{row}");
+    assert_eq!(row["model"], "model-x", "{row}");
+    assert_eq!(row["message_id"], "resp1", "{row}");
+    assert_eq!(row["input_tokens"], 20, "{row}");
+    assert_eq!(row["output_tokens"], 40, "{row}");
+    assert_eq!(row["cache_read_input_tokens"], 100, "{row}");
+    assert_eq!(row["cache_creation_input_tokens"], 7, "{row}");
+
+    // No usage object: no row. No response id: the request id with the attempt number. No
+    // session id: the thread id. No agent: `main`.
+    let o = codex_hook(&r, "model-request", codex_model_request(Value::Null));
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(ledger_rows(&r).len(), 1);
+    let mut bare =
+        codex_model_request(json!({"input_tokens":5,"cached_input_tokens":9,"output_tokens":1}));
+    for key in ["response_id", "agent_id", "agent_type"] {
+        bare.as_object_mut().unwrap().remove(key);
+    }
+    bare["session_id"] = Value::Null;
+    codex_hook(&r, "model-request", bare);
+    let rows = ledger_rows(&r);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[1]["message_id"], "req1#2", "{rows:?}");
+    assert_eq!(rows[1]["session"], "th1", "{rows:?}");
+    assert_eq!(rows[1]["agent"], "main", "{rows:?}");
+    assert_eq!(rows[1]["input_tokens"], 0, "{rows:?}");
+    assert_eq!(rows[1]["cache_read_input_tokens"], 9, "{rows:?}");
+
+    // For another client the word does nothing.
+    let o = r.hook("model-request", codex_model_request(usage.clone()));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(o.stdout.is_empty());
+    assert_eq!(ledger_rows(&r).len(), 2);
+    // Without a policy file, also under a launcher that requires one, it is silent.
+    fs::remove_file(r.root.join("tools/harness/harness.json")).unwrap();
+    for client in ["codex", "claude"] {
+        let mut p = r
+            .command()
+            .args(["hook", "model-request"])
+            .env("HARNESS_CLIENT", client)
+            .env("HARNESS_REQUIRED", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        p.stdin
+            .take()
+            .unwrap()
+            .write_all(codex_model_request(usage.clone()).to_string().as_bytes())
+            .unwrap();
+        let o = p.wait_with_output().unwrap();
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{client}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(o.stdout.is_empty(), "{client}");
+    }
+}
+
+#[test]
+fn codex_turn_and_agent_rows_are_stored_and_never_change_a_hook_result() {
+    let events = [
+        "prompt-start",
+        "subagent-start",
+        "subagent-stop",
+        "model-request",
+        "stop",
+        "session-end",
+    ];
+    let run = |unwritable: bool, active: bool| -> (Vec<(String, Option<i32>)>, Repo) {
+        let r = Repo::new();
+        if unwritable {
+            let runtime = r.root.join(".git/harness");
+            fs::create_dir_all(&runtime).unwrap();
+            fs::write(runtime.join("measure"), "a file where the folder should be").unwrap();
+        }
+        let mut data = codex_model_request(json!({"input_tokens":3,"output_tokens":4}));
+        data["stop_hook_active"] = json!(active);
+        data["last_assistant_message"] = json!("");
+        data["agent_transcript_path"] = Value::Null;
+        let root = r.root.to_string_lossy().into_owned();
+        let results = events
+            .iter()
+            .map(|event| {
+                let o = codex_hook(&r, event, data.clone());
+                (
+                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
+                    o.status.code(),
+                )
+            })
+            .collect();
+        (results, r)
+    };
+    let (stored, r) = run(false, false);
+    let rows = ledger_rows(&r);
+    let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "turn-start",
+            "agent-start",
+            "agent-end",
+            "usage",
+            "turn-end"
+        ],
+        "{rows:?}"
+    );
+    for row in &rows {
+        assert_eq!(row["client"], "codex", "{rows:?}");
+        assert_eq!(row["session"], "cx1", "{rows:?}");
+    }
+    assert_eq!(rows[1]["agent"], "explorer", "{rows:?}");
+    assert_eq!(rows[2]["agent_id"], "a1", "{rows:?}");
+    assert!(
+        stored.iter().all(|(_, code)| *code == Some(0)),
+        "{stored:?}"
+    );
+
+    let (dropped, repo) = run(true, false);
+    assert_eq!(dropped, stored);
+    assert!(ledger_rows(&repo).is_empty());
+    assert!(repo.root.join(".git/harness/measure").is_file());
+
+    // A Stop that follows a blocked one still ends the turn.
+    let (_, r) = run(false, true);
+    assert_eq!(ledger_kind(&r, "turn-end").len(), 1);
+}
+
+#[test]
+fn codex_post_edit_reports_every_file_of_a_patch_in_one_answer() {
+    let mut r = Repo::new();
+    r.config["hooks"]["edit_actions"] = json!([{"suffixes":[".txt"],"argv":["git","rev-parse","--verify","refs/heads/absent-branch"]}]);
+    r.save();
+    fs::write(r.root.join("one.txt"), "1\n").unwrap();
+    fs::write(r.root.join("two.txt"), "2\n").unwrap();
+    let claude = r.hook(
+        "post-edit",
+        json!({"tool_name":"Edit","tool_input":{"file_path":r.root.join("one.txt")}}),
+    );
+    assert_eq!(
+        stdout_values(&claude).len(),
+        1,
+        "{}",
+        String::from_utf8_lossy(&claude.stdout)
+    );
+    let post = |patch: &str| {
+        codex_hook(
+            &r,
+            "post-edit",
+            json!({"hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_use_id":"u1","tool_input":{"command":patch},"tool_response":"Done"}),
+        )
+    };
+    let o = post("*** Begin Patch\n*** Update File: one.txt\n@@\n-1\n+3\n*** Update File: two.txt\n@@\n-2\n+4\n*** End Patch\n");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let values = stdout_values(&o);
+    assert_eq!(values.len(), 1, "{}", String::from_utf8_lossy(&o.stdout));
+    assert_eq!(
+        values[0]["hookSpecificOutput"]["hookEventName"],
+        "PostToolUse"
+    );
+    let context = values[0]["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert_eq!(context.matches("Edit check 0").count(), 2, "{context}");
+    // A file that no edit action names gives no answer.
+    let o = post("*** Begin Patch\n*** Add File: notes.md\n+x\n*** End Patch\n");
+    assert!(o.status.success());
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
+fn codex_subagent_start_is_judged_as_the_same_agent_call() {
+    let r = gate_repo();
+    let claude = pre_agent(&r, "Agent", IMPL_AGENTS[0]);
+    assert!(gate_denial(&claude).is_some());
+    let codex = codex_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"PreToolUse","tool_name":"spawn_agent","tool_use_id":"u1","tool_input":{"agent_type":IMPL_AGENTS[0],"message":"go"}}),
+    );
+    assert!(codex.status.success());
+    assert_eq!(codex.stdout, claude.stdout);
+    // A role that the gate lets start stays allowed.
+    let codex = codex_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"PreToolUse","tool_name":"spawn_agent","tool_use_id":"u2","tool_input":{"agent_type":"Explore","message":"go"}}),
+    );
+    assert!(gate_denial(&codex).is_none());
+}
+
+/// The hook words a Codex installation registers.
+const CODEX_HOOK_WORDS: [(&str, &str); 9] = [
+    ("SessionStart", "session-start"),
+    ("UserPromptSubmit", "prompt-start"),
+    ("PreToolUse", "pre-tool"),
+    ("PostToolUse", "post-edit"),
+    ("Stop", "stop"),
+    ("SubagentStart", "subagent-start"),
+    ("SubagentStop", "subagent-stop"),
+    ("SessionEnd", "session-end"),
+    ("PostModelRequest", "model-request"),
+];
+
+#[test]
+fn codex_hooks_template_names_every_hook_word() {
+    let text = include_str!("../../../docs/codex-hooks.example.json");
+    let template: Value = serde_json::from_str(text).unwrap();
+    let keys: Vec<&String> = template.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["hooks"], "the template holds only the hooks object");
+    for (event, word) in CODEX_HOOK_WORDS {
+        let entries = template["hooks"][event].as_array().expect(event);
+        let command = format!("HARNESS_CLIENT=codex bash \"<launcher>\" hook {word}");
+        for entry in entries {
+            let hooks = entry["hooks"].as_array().expect(event);
+            assert!(!hooks.is_empty(), "{event}");
+            for hook in hooks {
+                assert_eq!(hook["type"], "command", "{event}");
+                assert_eq!(hook["command"], command.as_str(), "{event}");
+                assert!(hook["timeout"].is_u64(), "{event}");
+            }
+        }
+        assert!(!entries.is_empty(), "{event}");
+    }
+    assert_eq!(
+        template["hooks"].as_object().unwrap().len(),
+        CODEX_HOOK_WORDS.len()
+    );
+    for event in ["PreToolUse", "PostToolUse"] {
+        let matcher = template["hooks"][event][0]["matcher"].as_str().unwrap();
+        for tool in ["Bash", "apply_patch", "spawn_agent"] {
+            assert!(
+                matcher.split('|').any(|name| name == tool),
+                "{event}: {matcher}"
+            );
+        }
+    }
+}
+
+#[test]
+fn codex_self_check_reports_the_registered_hooks() {
+    let r = Repo::new();
+    let check = || {
+        let o = r
+            .command()
+            .arg("self-check")
+            .env("HARNESS_CLIENT", "codex")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        json_out(&o)
+    };
+    let absent = check();
+    assert_eq!(absent["client"], "codex", "{absent}");
+    assert_eq!(absent["hooks_file"]["exists"], false, "{absent}");
+    for (event, _) in CODEX_HOOK_WORDS {
+        assert_eq!(
+            absent["hooks"][event]["configured"], false,
+            "{event}: {absent}"
+        );
+    }
+    let template = include_str!("../../../docs/codex-hooks.example.json")
+        .replace("<launcher>", "tools/harness.sh");
+    let mut hooks: Value = serde_json::from_str(&template).unwrap();
+    hooks["hooks"].as_object_mut().unwrap().remove("Stop");
+    fs::create_dir_all(r.root.join(".codex")).unwrap();
+    fs::write(r.root.join(".codex/hooks.json"), hooks.to_string()).unwrap();
+    let present = check();
+    assert_eq!(present["hooks_file"]["exists"], true, "{present}");
+    assert_eq!(
+        present["hooks_file"]["path"], ".codex/hooks.json",
+        "{present}"
+    );
+    for (event, _) in CODEX_HOOK_WORDS {
+        assert_eq!(
+            present["hooks"][event]["configured"],
+            event != "Stop",
+            "{event}: {present}"
+        );
+    }
+    // A file that is not JSON is reported, and the command still answers.
+    fs::write(r.root.join(".codex/hooks.json"), "{ not json").unwrap();
+    let broken = check();
+    assert_eq!(broken["hooks_file"]["exists"], true, "{broken}");
+    assert_eq!(broken["hooks_file"]["valid"], false, "{broken}");
+    assert_eq!(
+        broken["hooks"]["PreToolUse"]["configured"], false,
+        "{broken}"
+    );
+}
+
+#[test]
+fn codex_patch_with_an_invalid_policy_is_judged_as_the_same_edits() {
+    let r = Repo::new();
+    fs::write(r.root.join("tools/harness/harness.json"), "malformed").unwrap();
+    // The `activity` command needs the policy: read the rows of the file.
+    let rule = || {
+        fs::read_to_string(r.root.join(".git/harness/activity.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|row| row["operation"] == "hook-decision")
+            .filter_map(|row| row["rule"].as_str().map(str::to_owned))
+            .next_back()
+            .unwrap_or_default()
+    };
+    let claude = denial(&pre_edit(&r, "Edit", "", "src/example.py")).expect("denied for Claude");
+    assert_eq!(rule(), "policy-invalid");
+    // A repair of the policy folder stays possible, with one notice for two files.
+    let repair = "*** Begin Patch\n*** Update File: tools/harness/harness.json\n@@\n-malformed\n+{}\n*** Add File: tools/harness/policy/extra.json\n+{}\n*** End Patch\n";
+    let o = codex_patch(&r, repair);
+    assert!(denial(&o).is_none());
+    let values = stdout_values(&o);
+    assert_eq!(values.len(), 1, "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(values[0]["hookSpecificOutput"]["additionalContext"].is_string());
+    // A file outside it denies the whole patch, and an unread patch is denied too.
+    let mixed = "*** Begin Patch\n*** Update File: tools/harness/harness.json\n@@\n-malformed\n+{}\n*** Update File: src/example.py\n@@\n-a\n+b\n*** End Patch\n";
+    let o = codex_patch(&r, mixed);
+    assert_eq!(denial(&o), Some(claude));
+    assert_eq!(stdout_values(&o).len(), 1);
+    assert_eq!(rule(), "policy-invalid");
+    assert!(denial(&codex_patch(&r, "no headers")).is_some());
+    assert_eq!(rule(), "patch-unread");
+    // The usage hook stays silent.
+    let o = codex_hook(&r, "model-request", codex_model_request(Value::Null));
+    assert_eq!(o.status.code(), Some(0));
+    assert!(o.stdout.is_empty());
+}

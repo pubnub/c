@@ -6,8 +6,9 @@ pub fn entry() {
         match std::env::var("HARNESS_CLIENT").as_deref() {
             Ok("none") => harness_core::extensions::no_client(),
             Ok("claude") | Err(_) => &harness_client_claude::CLAUDE,
+            Ok("codex") => &harness_client_codex::CODEX,
             Ok(other) => {
-                eprintln!("BLOCKED: unknown HARNESS_CLIENT {other}; use claude or none");
+                eprintln!("BLOCKED: unknown HARNESS_CLIENT {other}; use claude, codex or none");
                 std::process::exit(2);
             }
         };

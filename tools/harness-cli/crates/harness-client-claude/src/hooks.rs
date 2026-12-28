@@ -150,16 +150,39 @@ const STALE_NOTICE: &str = "The installed harness binary is older than its sourc
 /// - `c`: Loaded repository policy.
 /// - `event`: Hook name, or structured lifecycle event for telemetry.
 pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
+    // The word of another client's usage hook: nothing to do here, and nothing is read.
+    if event == "model-request" {
+        return Ok(0);
+    }
     if event == "plan-approved" {
         plan_approved(root);
         return Ok(0);
     }
     let data = input()?;
+    hook_event(root, c, event, &data, &crate::usage::record)
+}
+
+/// Handle the lifecycle event `event` whose hook input is `data`, in the shape Claude Code sends:
+/// the decisions, activity rows and printed answer of [`hook`], which reads the input from
+/// standard input and calls this. A client adapter whose host sends another shape translates its
+/// input first, so every client is judged by one set of rules.
+///
+/// # Parameters
+/// - `measure`: stores the measurement rows of the event (root, event, input). It returns nothing
+///   and no arm depends on it; an adapter that stores its own rows passes a function that does
+///   nothing.
+pub fn hook_event(
+    root: &Path,
+    c: &Config,
+    event: &str,
+    data: &Value,
+    measure: &dyn Fn(&Path, &str, &Value),
+) -> Result<i32> {
     // A repeated Stop must be allowed before any receipts or filesystem inspection.
     if event == "stop" && data["stop_hook_active"] == true {
         // Measurement only: the turn that went on after a blocked Stop ends here. It returns
         // nothing, prints nothing and waits for its lock a bounded time.
-        crate::usage::record(root, event, &data);
+        measure(root, event, data);
         return Ok(0);
     }
     // Received receipts: a pre-tool call names its tool and session, a session start the hash of
@@ -167,7 +190,7 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
     let received = match event {
         "pre-tool" => json!({
             "tool": data["tool_name"].as_str().unwrap_or(""),
-            "session": session_key(&data),
+            "session": session_key(data),
         }),
         "session-start" => harness_core::config::document(root)
             .and_then(|policy| harness_core::config::policy_digest(&policy))
@@ -176,17 +199,16 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
     };
     operations::activity_with(root, &format!("hook:{event}"), "received", received)?;
     // Measurement only: it returns nothing and prints nothing, so no arm below depends on it.
-    crate::usage::record(root, event, &data);
+    measure(root, event, data);
     match event {
         "session-start" | "prompt-start" => {
-            if event != "session-start" || !session_marker(root, &data).exists() {
-                checkpoint(root, c, &data)?;
+            if event != "session-start" || !session_marker(root, data).exists() {
+                checkpoint(root, c, data)?;
             }
             if event == "prompt-start" {
                 if let Some(line) = draft_status_line(root) {
-                    println!(
-                        "{}",
-                        json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":line}})
+                    emit(
+                        json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":line}}),
                     );
                 }
             }
@@ -201,23 +223,21 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                     context.push_str("\n\n");
                     context.push_str(STALE_NOTICE);
                 }
-                println!(
-                    "{}",
-                    json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":context}})
+                emit(
+                    json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":context}}),
                 );
             }
         }
         // Guidance only: a subagent starts with the shell rules; the hook cannot block it.
         "subagent-start" => {
             if !c.hooks.shell_rules.is_empty() {
-                println!(
-                    "{}",
-                    json!({"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":c.hooks.shell_rules}})
+                emit(
+                    json!({"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":c.hooks.shell_rules}}),
                 );
             }
         }
         "stop" => {
-            let marker = session_marker(root, &data);
+            let marker = session_marker(root, data);
             let prior: Value = fs::read(&marker)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
@@ -229,16 +249,15 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                     let mut prior = prior;
                     prior["prompted"] = json!(true);
                     write_json(&marker, &prior)?;
-                    println!("{}", json!({"decision":"block","reason":reason}));
+                    emit(json!({"decision":"block","reason":reason}));
                     return Ok(0);
                 }
             }
             // A dirty checkout or old active task is not evidence of work in this turn.
             // Without a baseline, observation is unavailable; explicit complete stays strict.
             if prior["start"].as_str().is_none() {
-                println!(
-                    "{}",
-                    json!({"systemMessage":"Harness turn baseline unavailable; automatic completion reminder skipped. Run explicit verification/complete for implementation work; this is not verification success."})
+                emit(
+                    json!({"systemMessage":"Harness turn baseline unavailable; automatic completion reminder skipped. Run explicit verification/complete for implementation work; this is not verification success."}),
                 );
                 return Ok(0);
             }
@@ -256,12 +275,9 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                     let mut prior = prior;
                     prior["prompted"] = json!(true);
                     write_json(&marker, &prior)?;
-                    println!(
-                        "{}",
-                        json!({"systemMessage":format!(
-                            "Task verification is in progress ({job}). Await the existing waiter before claiming completion."
-                        )})
-                    );
+                    emit(json!({"systemMessage":format!(
+                        "Task verification is in progress ({job}). Await the existing waiter before claiming completion."
+                    )}));
                     return Ok(0);
                 }
                 let result = task::completion(root, c).unwrap_or_else(
@@ -283,9 +299,8 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
             if c.hooks.require_task {
                 // Without an active task there is nothing to complete: note it once, never block.
                 if task.is_null() {
-                    println!(
-                        "{}",
-                        json!({"systemMessage":"No active task; completion evidence is not tracked for this turn. Open a task before claiming verified completion."})
+                    emit(
+                        json!({"systemMessage":"No active task; completion evidence is not tracked for this turn. Open a task before claiming verified completion."}),
                     );
                     return Ok(0);
                 }
@@ -306,15 +321,14 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                 {
                     reason.push_str(&format!(" Plan comparison: {comparison}."));
                 }
-                println!("{}", json!({"decision":"block","reason":reason}));
+                emit(json!({"decision":"block","reason":reason}));
                 return Ok(0);
             }
-            println!(
-                "{}",
-                json!({"decision":"block","reason":format!("Current changes lack fresh completion evidence. Run {} verify --profile {}. If blocked by environment, report that limitation and do not claim verified completion.",if c.hooks.verification_command.is_empty(){"harness"}else{&c.hooks.verification_command}, c.completion_profile)})
+            emit(
+                json!({"decision":"block","reason":format!("Current changes lack fresh completion evidence. Run {} verify --profile {}. If blocked by environment, report that limitation and do not claim verified completion.",if c.hooks.verification_command.is_empty(){"harness"}else{&c.hooks.verification_command}, c.completion_profile)}),
             );
         }
-        "session-end" => telemetry::record(root, &data)?,
+        "session-end" => telemetry::record(root, data)?,
         // Binds a subagent's final text to its role. The text comes from the subagent's own
         // transcript (a handback tool call leaves `last_assistant_message` empty), is stored
         // under the shared review store and is referenced by its digest in the receipt.
@@ -356,7 +370,7 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
             // which writes `.verified`. One reminder, not a barrier: the receipt keeps the gap.
             let unverified = (c.hooks.snapshot_role.is_some()
                 && c.hooks.snapshot_role.as_deref() == data["agent_type"].as_str())
-            .then(|| unverified_batch(root, &data))
+            .then(|| unverified_batch(root, data))
             .flatten();
             let mut extra = json!({"agent_id":agent_id,"message_sha256":lower_hex(Sha256::digest(text.as_bytes())),"text_path":text_path,"source":source});
             if unverified.is_some() {
@@ -370,7 +384,7 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                         harness_core::paths::shown(&dir).display(),
                         files.join(" ")
                     );
-                    println!("{}", json!({"decision":"block","reason":reason}));
+                    emit(json!({"decision":"block","reason":reason}));
                     return Ok(0);
                 }
             }
@@ -386,7 +400,7 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                 (String::new(), None)
             };
             let decision = Decision {
-                session: session_key(&data),
+                session: session_key(data),
                 role: reported,
                 program,
                 harness_command,
@@ -403,11 +417,10 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                     json!({}),
                 )?;
             }
-            match &pre_tool_decision(root, c, &data)? {
+            match &pre_tool_decision(root, c, data)? {
                 PreToolVerdict::Allow => {}
-                PreToolVerdict::Context(text) => println!(
-                    "{}",
-                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":text}})
+                PreToolVerdict::Context(text) => emit(
+                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":text}}),
                 ),
                 PreToolVerdict::Deny {
                     rule,
@@ -422,7 +435,7 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
             }
         }
         "post-edit" => {
-            let file = tool_path(&data);
+            let file = tool_path(data);
             if file.is_empty() {
                 return Ok(0);
             }
@@ -503,9 +516,8 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
                 }
             }
             if !feedback.is_empty() {
-                println!(
-                    "{}",
-                    json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":feedback.join("\n").chars().take(6000).collect::<String>()}})
+                emit(
+                    json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":feedback.join("\n").chars().take(6000).collect::<String>()}}),
                 );
             }
         }
@@ -1233,9 +1245,20 @@ fn repair_launcher_call(command: &str) -> bool {
 /// - `event`: Hook name from the command line.
 /// - `error`: Policy load error text.
 pub fn degraded(root: &Path, event: &str, error: &str) -> Result<i32> {
+    // The word of another client's usage hook: nothing to do here.
+    if event == "model-request" {
+        return Ok(0);
+    }
     let mut raw = String::new();
     let _ = io::stdin().read_to_string(&mut raw);
     let data: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    degraded_event(root, event, error, &data)
+}
+
+/// The answer of [`degraded`] for the hook input `data`, in the shape Claude Code sends.
+/// [`degraded`] reads the input from standard input and calls this; an adapter of another client
+/// translates its input first.
+pub fn degraded_event(root: &Path, event: &str, error: &str, data: &Value) -> Result<i32> {
     let notice = format!(
         "Harness policy is invalid and routing is unavailable: {error}. Repair tools/harness/ and run self-check; this is not verification success."
     );
@@ -1247,7 +1270,7 @@ pub fn degraded(root: &Path, event: &str, error: &str) -> Result<i32> {
             if !tool.is_empty() && !JUDGED_TOOLS.contains(&tool) {
                 return Ok(0);
             }
-            let file = tool_path(&data);
+            let file = tool_path(data);
             let role = data["agent_type"].as_str().unwrap_or("");
             let mut repair = false;
             // The two launcher calls that fix a broken install stay reachable for every role, or an
@@ -1255,9 +1278,8 @@ pub fn degraded(root: &Path, event: &str, error: &str) -> Result<i32> {
             if tool == "Bash"
                 && repair_launcher_call(data["tool_input"]["command"].as_str().unwrap_or(""))
             {
-                println!(
-                    "{}",
-                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":notice}})
+                emit(
+                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":notice}}),
                 );
                 return Ok(0);
             }
@@ -1283,14 +1305,13 @@ pub fn degraded(root: &Path, event: &str, error: &str) -> Result<i32> {
                 repair = named && stays && forms.iter().all(|p| p.starts_with("tools/harness"));
             }
             if repair {
-                println!(
-                    "{}",
-                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":notice}})
+                emit(
+                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":notice}}),
                 );
             } else {
                 // The activity writer needs no policy; a failed write is ignored there.
                 let decision = Decision {
-                    session: session_key(&data),
+                    session: session_key(data),
                     role,
                     program: String::new(),
                     harness_command: None,
@@ -1306,15 +1327,13 @@ pub fn degraded(root: &Path, event: &str, error: &str) -> Result<i32> {
                 );
             }
         }
-        "session-start" => println!(
-            "{}",
-            json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":notice}})
+        "session-start" => emit(
+            json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":notice}}),
         ),
-        "post-edit" => println!(
-            "{}",
-            json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":notice}})
+        "post-edit" => emit(
+            json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":notice}}),
         ),
-        "stop" => println!("{}", json!({"systemMessage":notice})),
+        "stop" => emit(json!({"systemMessage":notice})),
         "prompt-start" | "session-end" | "subagent-start" | "subagent-stop" | "plan-approved" => {}
         _ => return Err("unknown hook event".into()),
     }
@@ -1464,11 +1483,69 @@ fn deny_rule(root: &Path, decision: &Decision, rule: &str, tool: &str, reason: &
     deny(reason);
 }
 
+thread_local! {
+    /// Answers held back by [`captured`]; `None` while answers go to standard output.
+    static CAPTURED: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Give one hook answer to the host: a line on standard output, or the list of [`captured`]
+/// while it runs.
+fn emit(answer: Value) {
+    let held = CAPTURED.with(|cell| match cell.borrow_mut().as_mut() {
+        Some(list) => {
+            list.push(answer.clone());
+            true
+        }
+        None => false,
+    });
+    if !held {
+        println!("{answer}");
+    }
+}
+
+/// Run `work` and return its result with the hook answers it would have printed, in order;
+/// nothing is printed. For an adapter whose host sends several file changes in one tool call and
+/// reads one answer: it judges each change and prints the answer it chooses.
+pub fn captured<T>(work: impl FnOnce() -> T) -> (T, Vec<Value>) {
+    let outer = CAPTURED.with(|cell| cell.replace(Some(Vec::new())));
+    let result = work();
+    let answers = CAPTURED.with(|cell| cell.replace(outer));
+    (result, answers.unwrap_or_default())
+}
+
+/// Deny a pre-tool event that no rule can judge because its targets cannot be read, with the
+/// `received` row, the decision row and the printed denial of any other pre-tool denial. `c` is
+/// absent when the policy did not load; the role is then recorded as the event names it.
+pub fn deny_unread(
+    root: &Path,
+    c: Option<&Config>,
+    data: &Value,
+    rule: &str,
+    reason: &str,
+) -> Result<()> {
+    let tool = data["tool_name"].as_str().unwrap_or("");
+    let session = session_key(data);
+    operations::activity_with(
+        root,
+        "hook:pre-tool",
+        "received",
+        json!({"tool": tool, "session": session}),
+    )?;
+    let role = data["agent_type"].as_str().unwrap_or("");
+    let decision = Decision {
+        session,
+        role: c.map_or(role, |c| reported_role(c, role)),
+        program: String::new(),
+        harness_command: None,
+    };
+    deny_rule(root, &decision, rule, tool, reason);
+    Ok(())
+}
+
 /// Emit a native PreToolUse denial; explanations contain no command text or credential values.
 fn deny(reason: &str) {
-    println!(
-        "{}",
-        json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":reason}})
+    emit(
+        json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":reason}}),
     );
 }
 

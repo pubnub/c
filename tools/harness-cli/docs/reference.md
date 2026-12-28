@@ -18,7 +18,9 @@ implementation success. A host policy can deny CLI commands to agents with
 hooks.denied_cli_commands. The Bash hook also denies an agent command line that sets HARNESS_BIN,
 HARNESS_CONFIG, HARNESS_CLI_EXE, HARNESS_STALE_OK or HARNESS_CLIENT, or that passes --root naming
 another checkout; those choose another binary, policy or checkout, or switch off a refusal, and are
-for the engineer's own terminal and for test fixtures.
+for the engineer's own terminal and for test fixtures. HARNESS_CLIENT names the client whose hook
+input the `hook` command reads: `claude` (the default), `codex`, or `none` for a host without hooks.
+It is set in the hook registration of the client, as [install.md](install.md#client-hooks) shows.
 
 ## The --json flag
 
@@ -216,10 +218,14 @@ The Claude Code hooks also store numbers in a ledger of the checkout,
 `subagent-start` and `subagent-stop` the start and end of a subagent, and `stop`, `subagent-stop`
 and `session-end` one row per model response that is new in the session's transcript and in its
 subagent transcripts, with the response's time, message id, model name and four token counters.
-`<runtime>/measure/offsets.json` keeps how far each transcript was read. No text of a message, a
-tool input or a prompt is stored. `task-stats` reports the rows inside the task's time window, from
-its first timeline row to its last, to the archive time of an archived task and to now for a task
-that is not archived:
+`<runtime>/measure/offsets.json` keeps how far each transcript was read. The Codex hooks store the
+same turn and subagent rows, and `model-request` one row per model response from the `token_usage`
+of the hook input; no transcript is read for Codex. Codex counts cached input inside its
+`input_tokens`: the row stores the uncached part as `input_tokens`, `cached_input_tokens` as
+`cache_read_input_tokens` and `cache_write_input_tokens` as `cache_creation_input_tokens`, so each
+column means the same for every client. No text of a message, a tool input or a prompt is stored.
+`task-stats` reports the rows inside the task's time window, from its first timeline row to its
+last, to the archive time of an archived task and to now for a task that is not archived:
 
 - `usage`: `totals`, `by_stage`, `by_agent` (`main` and each subagent type) and `by_model`, each
   with `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`,
@@ -239,11 +245,11 @@ agent.
 
 What these numbers do not prove: they are the counters that the client wrote into its transcripts,
 not a bill; requests of sessions whose hooks did not run in this checkout are missing, and so are
-requests of a client that has no reader (only Claude Code has one); a session that was killed before
-its next `stop` leaves its last responses unread until a later hook of that session runs; and a turn
-that goes on after a `stop` hook asked the agent to continue is counted only to that `stop`. Like
-the timeline, the ledger is measurement only: no hook decision, hook output, exit code or command
-result depends on it, and a row that cannot be stored is dropped.
+requests of a client that has no reader (Claude Code and Codex have one); a session that was killed
+before its next `stop` leaves its last responses unread until a later hook of that session runs; and
+a turn that goes on after a `stop` hook asked the agent to continue is counted only to that `stop`.
+Like the timeline, the ledger is measurement only: no hook decision, hook output, exit code or
+command result depends on it, and a row that cannot be stored is dropped.
 
 ## Retention of runtime folders
 

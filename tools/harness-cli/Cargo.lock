@@ -346,6 +346,7 @@ dependencies = [
  "ctrlc",
  "harness-adapters",
  "harness-client-claude",
+ "harness-client-codex",
  "harness-core",
  "libc",
  "regex",
@@ -364,6 +365,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "harness-client-codex"
+version = "0.6.0"
+dependencies = [
+ "harness-client-claude",
+ "harness-core",
+ "serde_json",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod hooks;
+pub use hooks::{captured, degraded_event, deny_unread, hook_event, input};
 #[doc(hidden)]
 pub use hooks::{pre_tool_decision, PreToolVerdict};
 mod installation;
