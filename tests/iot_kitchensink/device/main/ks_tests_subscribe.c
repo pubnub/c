@@ -223,6 +223,12 @@ static void on_presence_store(const pubnub_subscribe_event_t* event, void* user_
     }
     s_sub_presence_uuid[copy] = '\0';
 
+    /* Events of the device's own user id are ignored. */
+    if (NULL != strstr(s_sub_presence_uuid, CONFIG_PUBNUB_KS_USER_ID)) {
+        s_sub_presence_uuid[0] = '\0';
+        return;
+    }
+
     s_sub_presence_received = 1;
 }
 
@@ -478,15 +484,6 @@ static ks_result_t test_subscribe_presence_join_event(ks_runner_t* runner)
         KS_RETURN_FAIL("subscribe did not settle with channel");
     }
 
-    /* Step 1: wait for own JOIN — confirms -pnpres subscription is
-     * active and delivering presence events before we involve the
-     * companion. */
-    pump_subscribe_until(runner->ctx, &s_sub_presence_received, PRESENCE_TIMEOUT_MS);
-    if (!s_sub_presence_received) {
-        cleanup_sub(&sub, &entity, handle);
-        KS_RETURN_FAIL("own JOIN presence event not received");
-    }
-
     /* Step 2: reset and tell companion to subscribe. */
     s_sub_presence_received = 0;
     s_sub_presence_uuid[0]  = '\0';
@@ -561,13 +558,6 @@ static ks_result_t test_subscribe_presence_leave_event(ks_runner_t* runner)
     if (!wait_subscription_changed(runner->ctx, ch, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS)) {
         cleanup_sub(&sub, &entity, handle);
         KS_RETURN_FAIL("subscribe did not settle with channel");
-    }
-
-    /* Step 1: wait for own JOIN — confirms pnpres is delivering. */
-    pump_subscribe_until(runner->ctx, &s_sub_presence_received, PRESENCE_TIMEOUT_MS);
-    if (!s_sub_presence_received) {
-        cleanup_sub(&sub, &entity, handle);
-        KS_RETURN_FAIL("own JOIN presence event not received");
     }
 
     /* Step 2: tell companion to subscribe and wait for its JOIN. */

@@ -57,11 +57,6 @@ static void on_message_cb(const pubnub_subscribe_event_t* ev, void* ud)
     it_bus_push_message((it_bus_t*)ud, ev);
 }
 
-static void on_presence_cb(const pubnub_subscribe_event_t* ev, void* ud)
-{
-    it_bus_push_message((it_bus_t*)ud, ev);
-}
-
 static void on_status_cb(const pubnub_subscribe_status_event_t* ev, void* ud)
 {
     it_bus_push_status((it_bus_t*)ud, ev->status);
@@ -342,44 +337,81 @@ static void subscribe_receives_message_on_second_channel(void** state)
 
 static void subscribe_receives_presence_join_event(void** state)
 {
-    it_test_state_t*            s   = *state;
-    it_bus_t*                   bus = it_bus_create();
-    pubnub_subscribe_listener_t l   = {0};
-    pubnub_listener_handle_t    h;
+    it_test_state_t*            s       = *state;
+    it_bus_t*                   obs_bus = it_bus_create();
+    it_bus_t*                   act_bus = it_bus_create();
+    pres_listener_data_t        obs_d   = {obs_bus, NULL, 0, 0, 0};
+    pubnub_subscribe_listener_t obs_l   = {0};
+    pubnub_subscribe_listener_t act_l   = {0};
+    pubnub_listener_handle_t    obs_h;
+    pubnub_listener_handle_t    act_h;
     pubnub_entity_t             entity;
     pubnub_subscription_opts_t  opts = {0};
-    pubnub_subscription_t       sub;
-    pubnub_subscribe_event_t    ev = {0};
+    pubnub_subscription_t       obs_sub;
+    pubnub_subscription_t       act_sub;
 
     print_message("channel: %s", s->channel);
     it_state_add_ctx2(s);
 
-    /* ctx2 subscribes with presence and detects its own join event.
-     * PubNub delivers the self-join on the presence channel during
-     * the first receive cycle after CONNECTED. */
-    l.on_status   = on_status_cb;
-    l.on_presence = on_presence_cb;
-    l.user_data   = bus;
-    h             = pubnub_add_listener(s->ctx2, &l);
+    /* ctx2 = observer: reaches CONNECTED before ctx subscribes, so the join
+     * of ctx follows the observer's cursor. The observer ignores every join
+     * except the one of ctx. */
+    obs_d.ctx           = s->ctx2;
+    obs_d.expected_uuid = s->user_id;
+    obs_l.on_status     = pres_on_status_cb;
+    obs_l.on_presence   = pres_on_presence_cb;
+    obs_l.user_data     = &obs_d;
+    obs_h               = pubnub_add_listener(s->ctx2, &obs_l);
 
     opts.with_presence = 1;
     entity             = pubnub_channel(s->ctx2, s->channel);
-    sub                = pubnub_subscription_create(entity, &opts);
+    obs_sub            = pubnub_subscription_create(entity, &opts);
     pubnub_entity_destroy(entity);
-    pubnub_subscription_subscribe(sub);
+    pubnub_subscription_subscribe(obs_sub);
 
     assert_int_not_equal(0,
-                         it_bus_wait_status(bus,
+                         it_bus_wait_status(obs_bus,
                                             IT_SUBSCRIBE_CONNECT_MAX_MS,
                                             PUBNUB_SUBSCRIBE_STATUS_CONNECTED));
 
-    assert_int_not_equal(0, it_bus_wait_message(bus, IT_PRESENCE_WAIT_MAX_MS, &ev));
-    assert_int_equal(PUBNUB_SUBSCRIBE_PRESENCE, (int)ev.type);
+    /* ctx = participant: subscribes WITH presence after the observer is connected.
+     * Enable pump_ctx so the driver polls ctx in non-thread-safety builds. */
+#if !PUBNUB_CFG_THREAD_SAFETY
+    s->pump_ctx = 1;
+#endif
+    act_l.on_status = on_status_cb;
+    act_l.user_data = act_bus;
+    act_h           = pubnub_add_listener(s->ctx, &act_l);
 
-    pubnub_subscription_unsubscribe(sub);
-    pubnub_subscription_destroy(sub);
-    pubnub_remove_listener(s->ctx2, h);
-    it_bus_destroy(bus);
+    opts.with_presence = 1;
+    entity             = pubnub_channel(s->ctx, s->channel);
+    act_sub            = pubnub_subscription_create(entity, &opts);
+    pubnub_entity_destroy(entity);
+    pubnub_subscription_subscribe(act_sub);
+
+    assert_int_not_equal(0,
+                         it_bus_wait_status(act_bus,
+                                            IT_SUBSCRIBE_CONNECT_MAX_MS,
+                                            PUBNUB_SUBSCRIBE_STATUS_CONNECTED));
+
+    print_message("awaiting join of %s", s->user_id);
+    assert_int_not_equal(0,
+                         pn_test_wait_until(check_flag,
+                                            (void*)&obs_d.got_join,
+                                            IT_PRESENCE_WAIT_MAX_MS,
+                                            IT_PRESENCE_WAIT_POLL_MS));
+
+#if !PUBNUB_CFG_THREAD_SAFETY
+    s->pump_ctx = 0;
+#endif
+    pubnub_subscription_unsubscribe(obs_sub);
+    pubnub_subscription_unsubscribe(act_sub);
+    pubnub_subscription_destroy(obs_sub);
+    pubnub_subscription_destroy(act_sub);
+    pubnub_remove_listener(s->ctx2, obs_h);
+    pubnub_remove_listener(s->ctx, act_h);
+    it_bus_destroy(obs_bus);
+    it_bus_destroy(act_bus);
 }
 
 static void subscribe_connected_status_fires_on_connect(void** state)
