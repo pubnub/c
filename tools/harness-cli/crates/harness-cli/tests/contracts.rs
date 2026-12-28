@@ -13373,6 +13373,59 @@ fn plan_approval_refuses_a_cannot_fail_first_row_without_a_review_step() {
     assert_plan_approved(&o);
 }
 
+/// A P5 test cell that names no single registered test is the gap `task-assess` and `complete`
+/// report after approval: the approval refuses it, so the plan is not approved twice.
+#[test]
+fn plan_approval_refuses_a_p5_row_that_names_no_single_registered_test() {
+    let r = Repo::new();
+    let approval = |name: &str, cell: &str| {
+        let dir = marker_draft(&r, name);
+        fs::write(dir.join("intent.md"), doc_body("intent")).unwrap();
+        fs::write(dir.join("spec.md"), MARKER_SPEC).unwrap();
+        approve_red_draft(&r, &dir.join("task.json"), &["intent", "spec"]);
+        let plan = marker_plan("fails", false).replace("| t_one |", &format!("| {cell} |"));
+        assert!(plan.contains(&format!("| T-1 | R1 | {cell} |")), "{plan}");
+        fs::write(dir.join("plan.md"), plan).unwrap();
+        (task_approve_cli(&r, &dir, "plan"), dir)
+    };
+    for (name, cell) in [
+        ("p5-command", "ctest -R t_one"),
+        ("p5-option", "-R"),
+        ("p5-test-id", "T-1"),
+    ] {
+        let (o, dir) = approval(name, cell);
+        assert_plan_refused(
+            &o,
+            &format!(
+                "cannot approve plan: R1: plan.md P5 T-1 must name one registered test, not '{cell}'; name the registered test (for C and C++ the CTest name) in the P5 row, then ask for approval again"
+            ),
+        );
+        assert_eq!(o.status.code(), Some(2), "{name}");
+        // Nothing written: the record file still holds the two earlier stages only.
+        let records: Value = serde_json::from_slice(
+            &fs::read(approval_records_file(&r, &dir.join("task.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            records.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["intent", "spec"],
+            "{name}"
+        );
+        // The same gap is what the assessment reports for this plan.
+        let gaps = task_gaps(&r, &dir.join("task.json"));
+        assert!(
+            gaps.contains(&format!(
+                "R1: plan.md P5 T-1 must name one registered test, not '{cell}'"
+            )),
+            "{name}: {gaps:?}"
+        );
+    }
+    // Guard: one test name is approved, in backticks too.
+    for (name, cell) in [("p5-name", "t_one"), ("p5-quoted", "`t_one`")] {
+        assert_plan_approved(&approval(name, cell).0);
+    }
+}
+
 #[test]
 fn plan_approval_refuses_a_coverage_path_outside_the_protected_boundary() {
     let r = Repo::new();

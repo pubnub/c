@@ -276,7 +276,9 @@ directory when the change adds files to it. Never list `CHANGELOG.md` or `.pubnu
 
 **Test targets (plan P5).** Each test ID names one registered test: the CTest name for C and C++,
 the nextest name for harness Rust. Find it in the `tests/` CMake files or the test file. Inner case
-names go into the Red record, not the plan. For each requirement say which transports, C standard,
+names go into the Red record, not the plan. `task-approve --stage plan` refuses a P5 row whose test
+cell is empty, holds a command of several words, starts with `-` or is a T id: write the registered
+test name there, then ask for approval again. For each requirement say which transports, C standard,
 wrapper standard and platforms it reaches; that decides the profiles and labels in `task.json`. A
 stub the tests need, or a file that holds both tests and production code, goes under a `setup` step.
 

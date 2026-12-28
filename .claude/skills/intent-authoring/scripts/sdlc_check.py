@@ -84,7 +84,11 @@ STEP_TYPES = {"setup", "test", "red-gate", "code", "docs", "human-gate", "review
 P2_LABELS = ["Test strategy", "Edit paths", "Protected paths", "Commit policy",
              "Stop conditions"]
 
+FM_MAPPINGS = {"author", "base_author", "engineering_author"}
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+# An entry the task CLI may count as an open question: any letter case, blanks in the brackets.
+QUESTION_ENTRY_RE = re.compile(
+    r"^- \*\*([A-Z]{2,3}-\d+)\*\* \[([ \t]*(?:open|resolved)[ \t]*)\](.*)$", re.M | re.I)
 CELL_BORDER_RE = re.compile(r"(?<!\\)\|")  # an escaped pipe is text of the cell
 CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.S)  # code is exempt from placeholder checks
 PLACEHOLDER_RE = re.compile(r"<(?!https?:|mailto:|!--|br\s*/?>)[^>\n]{1,80}>")
@@ -134,13 +138,21 @@ def parse_front_matter(fm):
         indent = len(raw) - len(raw.lstrip())
         key, _, value = raw.strip().partition(":")
         value = strip_inline_comment(value)
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        quoted = len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'"
+        if quoted:
             value = value[1:-1]
         if indent == 0:
-            data[key] = {} if value == "" else value
-            parent = key if value == "" else None
+            # Nothing after the colon opens a block; a quoted empty value is an empty value.
+            opens = value == "" and not quoted
+            data[key] = {} if opens else value
+            parent = key if opens else None
         elif parent is not None:
             data[parent][key] = value
+    # Only the author keys hold a mapping. Any other key reads as text, so that a check of an
+    # unfilled or wrongly nested value reports the field instead of failing on its type.
+    for key, value in data.items():
+        if isinstance(value, dict) and (not value or key not in FM_MAPPINGS):
+            data[key] = ""
     return data
 
 
@@ -292,6 +304,44 @@ def check_questions(body, prefix, targets, errors, sid):
         if m.group(2) == "OPEN":
             n_open += 1
     return n_open
+
+
+def check_question_entries(text, home, errors):
+    """Refuse every entry the task CLI counts as an open question and this script does not.
+
+    The CLI counts '- **ID** [open]' outside comments in any letter case, with blanks inside the
+    brackets, in any section. `home` maps each questions section of the kind to its body and its
+    id prefix; `text` is the document, or the part of it being validated."""
+    def entries(block):
+        return [m.groups() for m in QUESTION_ENTRY_RE.finditer(block)]
+
+    def exact(qid, status, where):
+        if status in ("OPEN", "RESOLVED"):
+            return True
+        errors.append("%s: %s has '[%s]' — write [OPEN] or [RESOLVED], upper case and without "
+                      "spaces" % (where, qid, status))
+        return False
+
+    inside = []
+    for sid, (body, prefix) in home.items():
+        for qid, status, rest in entries(body):
+            inside.append((qid, status, rest))
+            if not exact(qid, status, sid) or status != "OPEN":
+                continue
+            if not re.fullmatch(r"%s-\d+" % prefix, qid):
+                errors.append("%s: open question %s must use a %s-n id" % (sid, qid, prefix))
+            elif not re.match(r" .+", rest):
+                errors.append("%s: open question %s has no text" % (sid, qid))
+    names = " or ".join(home)
+    outside = entries(COMMENT_RE.sub("", text))
+    for entry in inside:
+        if entry in outside:
+            outside.remove(entry)
+    for qid, status, _ in outside:
+        exact(qid, status, "outside %s" % names)
+        if status.strip().upper() == "OPEN":
+            errors.append("%s: an open question entry outside %s — move it to %s"
+                          % (qid, names, names))
 
 
 def check_common_fm(fm, id_key, errors):
@@ -528,6 +578,16 @@ def validate_intent(path, part):
             errors.append("front matter: base_checksum empty — Part A was never frozen")
         elif stored != part_a_checksum(text):
             errors.append("Part A changed after freeze (checksum mismatch) — Part A is read-only")
+    home, scope = {}, text
+    base, eng = BASE_RE.search(text), ENG_RE.search(text)
+    if base:
+        home["A13"] = (sections(base.group(1))[1].get("A13", ""), "OQ")
+    if part == "A":
+        scope = base.group(1) if base else ""
+    elif eng:
+        home["B12"] = (sections(eng.group(1))[1].get("B12", ""), "EOQ")
+    if home:
+        check_question_entries(scope, home, errors)
     total_open = open_a + open_b
     if str(fm.get("open_questions")) != str(total_open):
         errors.append("front matter: open_questions=%s but document has %d OPEN"
@@ -635,6 +695,7 @@ def validate_spec(path, base_dir, upstream_only):
 
     n_open = check_questions(b.get("S16", ""), "SOQ", ["engineer", "intent-owner", "other-team"],
                              errors, "S16")
+    check_question_entries(body, {"S16": (b.get("S16", ""), "SOQ")}, errors)
     if str(fm.get("open_questions")) != str(n_open):
         errors.append("front matter: open_questions=%s but S16 has %d OPEN"
                       % (fm.get("open_questions"), n_open))
@@ -868,6 +929,7 @@ def validate_plan(path, base_dir, upstream_only):
 
     n_open = check_questions(b.get("P9", ""), "POQ", ["engineer", "spec", "intent-owner"],
                              errors, "P9")
+    check_question_entries(body, {"P9": (b.get("P9", ""), "POQ")}, errors)
     if str(fm.get("open_questions")) != str(n_open):
         errors.append("front matter: open_questions=%s but P9 has %d OPEN"
                       % (fm.get("open_questions"), n_open))

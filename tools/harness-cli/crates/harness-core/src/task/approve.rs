@@ -265,7 +265,9 @@ pub(super) fn run(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
 }
 
 /// Problems of the plan and its verification selection that `task-approve --stage plan` refuses:
-/// a `cannot-fail-first` row without a review step (the gap the freeze reports); a coverage path
+/// a `cannot-fail-first` row without a review step (the gap the freeze reports); a P5 row whose
+/// test cell names no single registered test (the gap `task-assess` and `complete` report, so the
+/// refusal only comes earlier; an approval already recorded is not read here); a coverage path
 /// of a tested requirement that no protected source can match and that is not under a control
 /// path; a `coverage_mode: gate` requirement while no selected profile has a stage with a
 /// `report`, the only place a changed-line coverage report that `complete` reads can come from.
@@ -278,7 +280,19 @@ fn plan_selection_problems(
     let (resolved, gaps) = super::proof::resolve(root, c.task_types.get(&task.kind), task, input);
     let mut problems: Vec<String> = gaps
         .into_iter()
-        .filter(|gap| gap.ends_with(": cannot-fail-first needs a review step in the plan"))
+        .filter_map(|gap| {
+            if gap.ends_with(": cannot-fail-first needs a review step in the plan") {
+                Some(gap)
+            } else if gap.contains(": plan.md P5 ")
+                && gap.contains(super::documents::P5_TEST_NAME_GAP)
+            {
+                Some(format!(
+                    "{gap}; name the registered test (for C and C++ the CTest name) in the P5 row, then ask for approval again"
+                ))
+            } else {
+                None
+            }
+        })
         .collect();
     for r in resolved
         .iter()

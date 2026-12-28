@@ -434,6 +434,10 @@ pub enum Exception {
     AlreadySatisfied(String),
 }
 
+/// Middle of the gap for a P5 test cell that is empty, has several words, starts with `-` or is
+/// a T id: `{id}: plan.md P5 {tid}` stands before it and the quoted cell after it.
+pub(super) const P5_TEST_NAME_GAP: &str = " must name one registered test, not ";
+
 const CANNOT_FAIL_FIRST: &str = "cannot-fail-first";
 const ALREADY_SATISFIED: &str = "already-satisfied";
 
@@ -572,9 +576,9 @@ pub(super) fn proof(text: &str, requirements: &[SpecRequirement]) -> Proof {
             || test.starts_with('-')
             || test_ids(test).next() == Some(test)
         {
-            proof.gaps.push(format!(
-                "{id}: plan.md P5 {tid} must name one registered test, not '{test}'"
-            ));
+            proof
+                .gaps
+                .push(format!("{id}: plan.md P5 {tid}{P5_TEST_NAME_GAP}'{test}'"));
             continue;
         }
         if expected.is_empty() {

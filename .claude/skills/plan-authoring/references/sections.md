@@ -100,7 +100,9 @@ Questions: what can the executor observe that signals the risk? What exact respo
 ### P9 Open questions
 
 **[V]** `- **POQ-n** [OPEN|RESOLVED] … — to: engineer|spec|intent-owner`. **[V]** count matches
-`open_questions`.
+`open_questions`. **[V]** The status is written `[OPEN]` or `[RESOLVED]`: upper case, no spaces
+inside the brackets. **[V]** No `- **ID** [OPEN]` entry stands outside P9; a comment is exempt. The
+task CLI counts an entry in any letter case and in any section as open and refuses the approval.
 
 ### P10 Approval
 

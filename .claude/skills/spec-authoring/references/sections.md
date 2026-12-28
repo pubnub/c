@@ -143,7 +143,10 @@ Questions: what would a reasonable implementer add that must not be added?
 ### S16 Open questions
 
 **[V]** Format `- **SOQ-n** [OPEN|RESOLVED] … — to: engineer|intent-owner|other-team`. **[V]**
-`open_questions` equals count of OPEN.
+`open_questions` equals count of OPEN. **[V]** The status is written `[OPEN]` or `[RESOLVED]`: upper
+case, no spaces inside the brackets. **[V]** No `- **ID** [OPEN]` entry stands outside S16; a
+comment is exempt. The task CLI counts an entry in any letter case and in any section as open and
+refuses the approval.
 
 ### S17 Approval
 

@@ -11121,6 +11121,67 @@ impl AuthoredDocuments {
         }
     }
 
+    /// The script's exit code, standard output and standard error, with nothing asserted.
+    fn output(&self, kind: &str, args: &[&str]) -> (Option<i32>, String, String) {
+        let script = format!(".claude/skills/{kind}-authoring/scripts/sdlc_check.py");
+        let o = Command::new("python3")
+            .arg("-B")
+            .arg(sdk_root().join(script))
+            .args(args)
+            .env("PYTHONUTF8", "1")
+            .current_dir(self.dir.path())
+            .output()
+            .unwrap();
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    }
+
+    /// `validate` of `kind` on the files as they are in the folder: the validation-error exit
+    /// code with error lines, or exit 0, and never a traceback. Returns the output.
+    fn validation_ends_in_lines(&self, kind: &str, case: &str) -> (bool, String) {
+        let file = format!("{kind}.md");
+        let mut args = vec!["validate", "--kind", kind, file.as_str()];
+        if kind == "intent" {
+            args.extend(["--part", "all"]);
+        }
+        let (code, out, err) = self.output(kind, &args);
+        assert!(
+            err.is_empty() && !out.contains("Traceback"),
+            "{kind} {case}: {out}{err}"
+        );
+        assert!(matches!(code, Some(0 | 1)), "{kind} {case}: exit {code:?}");
+        assert!(!out.trim().is_empty(), "{kind} {case}: no output");
+        (code == Some(0), out)
+    }
+
+    /// Store the checksum of Part A as it is now, as `freeze --write` does for a draft.
+    fn refreeze(&mut self) {
+        self.write();
+        let sum = self.script("intent", &["freeze", "--print", "intent.md"]).1;
+        let line = self
+            .intent
+            .lines()
+            .find(|l| l.starts_with("base_checksum:"))
+            .unwrap()
+            .to_owned();
+        swap(
+            &mut self.intent,
+            &line,
+            &format!("base_checksum: \"{}\"", sum.trim()),
+        );
+    }
+
+    fn document(&mut self, kind: &str) -> &mut String {
+        match kind {
+            "intent" => &mut self.intent,
+            "spec" => &mut self.spec,
+            _ => &mut self.plan,
+        }
+    }
+
     fn sr3_cell(&mut self, cell: &str) {
         swap(
             &mut self.spec,
@@ -11267,6 +11328,210 @@ fn spec_validator_refuses_every_verification_cell_the_cli_refuses() {
         });
         assert_eq!(!refused, cli_accepts, "{cell}: {}", report["gaps"]);
         assert_eq!(validated.0, cli_accepts, "{cell}: {}", validated.1);
+    }
+}
+
+/// What `task-approve` counts as an open question (`- **ID** [open]` outside comments, in any
+/// letter case, with blanks inside the brackets, in any section), the validator of the kind
+/// refuses: a document the validator passed is not refused at the approval for an open question.
+#[test]
+fn validators_refuse_every_open_question_entry_the_cli_counts() {
+    if AuthoredDocuments::new().is_none() {
+        return;
+    }
+    const A13: &str = "- **OQ-1** [RESOLVED]";
+    const B12: &str = "- **EOQ-1** [RESOLVED]";
+    const S16: &str = "- **SOQ-1** [RESOLVED]";
+    const P9: &str = "None — all questions resolved in spec.";
+    // kind, id, the text the entry is put before, the entry, the words the refusal carries.
+    let cases: [(&str, &str, &str, &str, &str); 13] = [
+        (
+            "intent",
+            "OQ-2",
+            A13,
+            "- **OQ-2** [open] Second? — affects: A6",
+            "[OPEN] or [RESOLVED]",
+        ),
+        (
+            "intent",
+            "OQ-2",
+            A13,
+            "- **OQ-2** [ OPEN ] Second? — affects: A6",
+            "[OPEN] or [RESOLVED]",
+        ),
+        (
+            "intent",
+            "OQ-2",
+            "## A13. Open questions (base)",
+            "- **OQ-2** [OPEN] Second? — affects: A6\n",
+            "A13",
+        ),
+        (
+            "intent",
+            "EOQ-2",
+            B12,
+            "- **EOQ-2** [Open] Second? — to: engineer",
+            "[OPEN] or [RESOLVED]",
+        ),
+        (
+            "intent",
+            "EOQ-2",
+            B12,
+            "- **EOQ-2** [OPEN\t] Second? — to: engineer",
+            "[OPEN] or [RESOLVED]",
+        ),
+        (
+            "intent",
+            "EOQ-2",
+            "## B12. Open questions (engineering)",
+            "- **EOQ-2** [OPEN] Second? — to: engineer\n",
+            "B12",
+        ),
+        (
+            "spec",
+            "SOQ-2",
+            S16,
+            "- **SOQ-2** [open] Second? — to: engineer",
+            "[OPEN] or [RESOLVED]",
+        ),
+        (
+            "spec",
+            "SOQ-2",
+            S16,
+            "- **SOQ-2** [ OPEN] Second? — to: engineer",
+            "[OPEN] or [RESOLVED]",
+        ),
+        (
+            "spec",
+            "SOQ-3",
+            "## S14. Assumptions",
+            "- **SOQ-3** [OPEN] Third? — to: engineer\n",
+            "S16",
+        ),
+        (
+            "spec",
+            "SOQ-3",
+            "## S14. Assumptions",
+            "- **SOQ-3** [open] Third? — to: engineer\n",
+            "S16",
+        ),
+        (
+            "plan",
+            "POQ-1",
+            P9,
+            "- **POQ-1** [open] First? — to: engineer\n",
+            "[OPEN] or [RESOLVED]",
+        ),
+        (
+            "plan",
+            "POQ-1",
+            P9,
+            "- **POQ-1** [OPEN ] First? — to: engineer\n",
+            "[OPEN] or [RESOLVED]",
+        ),
+        (
+            "plan",
+            "POQ-2",
+            "## P9. Open questions",
+            "- **POQ-2** [OPEN] Second? — to: engineer\n",
+            "P9",
+        ),
+    ];
+    let r = Repo::new();
+    for (number, (kind, id, before, entry, words)) in cases.into_iter().enumerate() {
+        let mut docs = AuthoredDocuments::new().unwrap();
+        swap(docs.document(kind), before, &format!("{entry}\n{before}"));
+        if kind == "intent" && before.contains("A13") || before == A13 {
+            docs.refreeze();
+        }
+        // The CLI: the approval of this document is refused for the open question.
+        let task = tasks_task(&r, &format!("open-{number}"));
+        let text = docs.document(kind).clone();
+        fs::write(task.parent().unwrap().join(format!("{kind}.md")), text).unwrap();
+        let o = approve(&r, &task, kind, "fixture engineer");
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            !o.status.success() && stderr.contains(&format!("1 open question(s) remain ({id})")),
+            "{entry}: {stderr}"
+        );
+        // The validator: refused, with the id and what to write or where to move it.
+        docs.refuses(kind, &[id, words]);
+    }
+    // Guard: the same entries inside a comment are no entries, for the CLI and the validator.
+    let mut docs = AuthoredDocuments::new().unwrap();
+    swap(
+        &mut docs.spec,
+        "## S14. Assumptions",
+        "<!--\n- **SOQ-3** [OPEN] Third? — to: engineer\n- **SOQ-4** [open] Fourth?\n-->\n\n## S14. Assumptions",
+    );
+    docs.accepts("spec");
+    let task = tasks_task(&r, "open-comment");
+    fs::write(task.parent().unwrap().join("spec.md"), &docs.spec).unwrap();
+    let o = approve(&r, &task, "spec", "fixture engineer");
+    assert!(
+        !String::from_utf8_lossy(&o.stderr).contains("open question"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// No content of a document ends `validate` in a traceback: an unfilled template and an emptied
+/// front-matter value give error lines and the validation-error exit code.
+#[test]
+fn validator_reports_unfilled_front_matter_in_lines() {
+    let Some(docs) = AuthoredDocuments::new() else {
+        return;
+    };
+    // The shipped templates as they are, each beside the two others.
+    for kind in ["intent", "spec", "plan"] {
+        let template = sdk_root().join(format!(
+            ".claude/skills/{kind}-authoring/templates/{kind}.md"
+        ));
+        fs::copy(template, docs.dir.path().join(format!("{kind}.md"))).unwrap();
+    }
+    for kind in ["intent", "spec", "plan"] {
+        let (valid, out) = docs.validation_ends_in_lines(kind, "template");
+        assert!(!valid, "{kind} template: {out}");
+        assert!(out.contains("front matter: "), "{kind} template: {out}");
+    }
+    // Only `target_environment` emptied: the line names the field.
+    for value in [
+        "target_environment: \"\"",
+        "target_environment:",
+        "target_environment: ''",
+    ] {
+        for kind in ["spec", "plan"] {
+            let mut docs = AuthoredDocuments::new().unwrap();
+            swap(docs.document(kind), "target_environment: sdk", value);
+            docs.refuses(kind, &["front matter: target_environment must be one of"]);
+        }
+    }
+    // Every top-level key of the front matter: emptied, left bare, or given a nested block.
+    for kind in ["intent", "spec", "plan"] {
+        let shipped = AuthoredDocuments::new().unwrap().document(kind).clone();
+        let front = shipped[4..].split("\n---\n").next().unwrap().to_owned();
+        for line in front.lines() {
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            if line.starts_with(' ') || value.trim().is_empty() {
+                continue;
+            }
+            for emptied in [
+                format!("{key}: \"\""),
+                format!("{key}:"),
+                format!("{key}:\n  nested: value"),
+            ] {
+                let mut docs = AuthoredDocuments::new().unwrap();
+                swap(
+                    docs.document(kind),
+                    &format!("{line}\n"),
+                    &format!("{emptied}\n"),
+                );
+                docs.write();
+                docs.validation_ends_in_lines(kind, &emptied);
+            }
+        }
     }
 }
 
