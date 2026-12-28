@@ -159,7 +159,23 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
         return Ok(0);
     }
     let data = input()?;
+    if ignored_cursor_input(root, event, &data) {
+        return Ok(0);
+    }
     hook_event(root, c, event, &data, &crate::usage::record)
+}
+
+/// Whether `data` is the hook input of Cursor, which has a string `cursor_version`. Cursor can run
+/// the hooks registered for Claude Code with its own input shape, which the rules for Claude Code
+/// would misread. Such an input is not judged here: the row `hook:<event>` with the status
+/// `ignored-cursor-input` is stored and the hook ends silently with exit code 0. The Cursor hooks
+/// of the project judge the call.
+fn ignored_cursor_input(root: &Path, event: &str, data: &Value) -> bool {
+    if !data["cursor_version"].is_string() {
+        return false;
+    }
+    let _ = operations::activity(root, &format!("hook:{event}"), "ignored-cursor-input");
+    true
 }
 
 /// Handle the lifecycle event `event` whose hook input is `data`, in the shape Claude Code sends:
@@ -1252,6 +1268,9 @@ pub fn degraded(root: &Path, event: &str, error: &str) -> Result<i32> {
     let mut raw = String::new();
     let _ = io::stdin().read_to_string(&mut raw);
     let data: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if ignored_cursor_input(root, event, &data) {
+        return Ok(0);
+    }
     degraded_event(root, event, error, &data)
 }
 

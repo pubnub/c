@@ -80,8 +80,9 @@ binary is stale, `session-start` still runs and adds a notice to the session con
 with a system message that the binary is stale and runs no check, and `subagent-start`,
 `subagent-stop`, `plan-approved` and `model-request` exit 0 silently without calling the binary.
 When the binary is missing, `pre-tool` denies the tools that change files or start an agent, those
-of Codex (`apply_patch`, `spawn_agent`) included. No stale check happens at all when `HARNESS_BIN`
-is set.
+of Codex (`apply_patch`, `spawn_agent`) included. With `HARNESS_CLIENT=cursor` it denies `Shell`
+(the two `bootstrap` commands excepted), `Write`, `Delete` and `Task` in the answer shape of Cursor.
+No stale check happens at all when `HARNESS_BIN` is set.
 
 ## Client hooks
 
@@ -166,6 +167,95 @@ agent from `.codex/agents/`; `SubagentStop` carries `agent_transcript_path` and
 `last_assistant_message`; `PostModelRequest` carries `token_usage`, whose `input_tokens` include the
 cached part. Without an instruction to use the patch tool, Codex may also change files through its
 shell; those commands are judged by the shell rules.
+
+### Cursor
+
+The same hook rules judge a Cursor session. The template
+[cursor-hooks.example.json](cursor-hooks.example.json) is a project hooks file for Cursor: replace
+`<launcher>` with the host's launcher path and save it as `.cursor/hooks.json` in the repository. A
+hook process starts in the project root, so a launcher path relative to that root works. Every
+command starts with `env HARNESS_CLIENT=cursor`, which makes the `hook` command read Cursor input
+and answer in the shape Cursor reads. The `preToolUse` entry has `"failClosed": true`.
+`HARNESS_CLIENT=cursor bash "<launcher>" self-check` reports under `hooks_file` whether the file
+exists and reads as JSON, and under `hooks` which events name a command that ends in `hook WORD`. It
+cannot show whether Cursor loaded the file, and its `ready` does not depend on the hooks.
+
+What each hook does:
+
+| Event                | Word             | Effect                                                                                       |
+| -------------------- | ---------------- | -------------------------------------------------------------------------------------------- |
+| `sessionStart`       | `session-start`  | Gives the session context and the shell rules of the policy                                  |
+| `beforeSubmitPrompt` | `prompt-start`   | Gives the stage line of the open task; stores the start of a turn                            |
+| `preToolUse`         | `pre-tool`       | Judges a `Shell` command, a `Write`, a `Delete` and a `Task` call; allows or denies          |
+| `postToolUse`        | `post-edit`      | Runs the edit checks of the policy on the written file and reports them                      |
+| `stop`               | `stop`           | Reminds once of missing completion evidence; stores the end of a turn and its token counters |
+| `subagentStart`      | `subagent-start` | Stores the type of the subagent and its start                                                |
+| `subagentStop`       | `subagent-stop`  | Stores the reviewer receipt and the end of the subagent                                      |
+| `sessionEnd`         | `session-end`    | Stores the session telemetry record                                                          |
+
+No other Cursor event is registered.
+
+How the input is read. Cursor sends no `cwd`: the working folder is the first of `workspace_roots`.
+`Shell` is judged as a `Bash` command. `Write` and `Read` are judged as the tools of the same name;
+a `Write` carries the whole new file. `Delete` is judged as the shell command `rm -- 'PATH'`, so the
+deletion rules of the shell apply. `Task` is judged as the start of a subagent of its
+`subagent_type`. Any other tool whose `tool_input.file_path` is a string, except `Read`, `Grep`,
+`Glob` and `LS`, is judged as an `Edit` of that path, so that an editing tool that was not seen so
+far does not pass unjudged. Every other tool passes through.
+
+A tool call inside a Cursor subagent does not name the type of the subagent. It carries
+`parent_tool_call_id`, the id of the `Task` call that started it. The adapter stores that id with
+the subagent type when it judges the `Task` call and again at `subagentStart`, in
+`<runtime>/cursor/agents.json` (at most 500 entries, the oldest dropped), and judges a call inside
+the subagent with the stored type as its role. A call whose parent the store does not know is judged
+as the role `unknown-subagent`, never as the main conversation. The write gates need roles, as for
+Codex: define the Cursor agents of the editing roles as `.cursor/agents/NAME.md` (front matter
+`name` and `description`, then the instructions) before the hooks are switched on.
+
+How the answer is written. A denial becomes
+`{"permission":"deny","agent_message":REASON,"user_message":"harness: RULE"}`; a call that is not
+denied gets `{"permission":"allow"}`, and a context of this event is dropped because the answer has
+no place for it. The context of `sessionStart`, `postToolUse` and `subagentStart` becomes
+`additional_context`. `beforeSubmitPrompt` always answers `continue: true`, with the stage line as
+`additional_context`. A blocked `stop` becomes `followup_message`; a `stop` whose `loop_count` is
+above 0 follows such a continuation and is silent. A system message is dropped.
+
+At `subagentStop` the reviewer's final text is the last assistant text of the subagent's transcript.
+The file is the input's `agent_transcript_path` when it is given, else `subagents/CHILD.jsonl` in
+the folder of the session's transcript (`CURSOR_TRANSCRIPT_PATH` of the environment or
+`transcript_path` of the input), else
+`~/.cursor/projects/SLUG/agent-transcripts/SESSION/subagents/CHILD.jsonl`, where `CHILD` is
+`child_conversation_id` and `SLUG` is the project root without its leading `/` and with every `/`
+replaced by `-`. A transcript that is missing gives no text: the receipt then has the source `empty`
+and cannot satisfy `task-review`.
+
+`stop` stores one usage row from `input_tokens`, `output_tokens`, `cache_read_tokens` and
+`cache_write_tokens` of its input, which are the counters of the generation of the main
+conversation. Cursor counts the cache-read part inside `input_tokens`; the row stores the uncached
+part. Token usage of a Cursor subagent is not available: its transcript holds no counters and no
+hook reports them.
+
+The Claude Code adapter does not judge Cursor input. Cursor ran the hooks of `.claude/settings.json`
+in one session, with its own input shape. A hook input with a string `cursor_version` that reaches
+the Claude Code adapter is stored as an activity row `hook:EVENT` with the status
+`ignored-cursor-input` and gets no answer; the hooks of `.cursor/hooks.json` judge the call.
+
+The Cursor integration was checked in live sessions of Cursor 3.36.16: the input fields and the
+tools named above arrive as described; a `preToolUse` denial stops the call and the model reports
+the refusal; the context of `sessionStart`, `beforeSubmitPrompt` and `postToolUse` reaches the
+model; a `followup_message` on `stop` at `loop_count` 0 continues the turn once; a custom agent of
+`.cursor/agents/` is started by `Task` with its name; the subagent's transcript was found at the
+place named above. Open points, not seen in a live session:
+
+- whether exit code 2 of a hook denies the call;
+- whether `failClosed: true` makes a hook that crashed deny the call;
+- whether an answer on `subagentStart` reaches the subagent, and whether an answer on `subagentStop`
+  has any effect;
+- whether the subagent's transcript is complete when `subagentStop` fires;
+- whether the tokens of a subagent are inside the counters of the parent's `stop`;
+- whether Cursor also runs the hooks of `.claude/settings.json`: it did in one session and not in
+  the next;
+- whether Cursor has an editing tool other than `Write` and `Delete`.
 
 ## Permissions the host repository needs
 

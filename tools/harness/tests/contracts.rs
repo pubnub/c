@@ -11727,3 +11727,308 @@ fn codex_self_check_reports_every_hook_of_the_repository_as_registered() {
         assert!(hooks.contains_key(event), "{event}");
     }
 }
+
+/// With the binary missing, the launcher answers the tools of Cursor in the shape Cursor reads:
+/// the tools that change files, run a command or start an agent are denied, a read is left alone.
+#[cfg(unix)]
+#[test]
+fn a_missing_binary_denies_the_tools_of_cursor_in_the_answer_shape_of_cursor() {
+    use std::io::Write;
+    let f = LauncherFixture::new();
+    fs::remove_file(&f.binary).unwrap();
+    let hook = |client: Option<&str>, input: Value| -> (bool, String) {
+        let mut command = bash_command();
+        command
+            .arg(&f.launcher)
+            .args(["hook", "pre-tool"])
+            .env_remove("HARNESS_BIN")
+            .env_remove("HARNESS_STALE_OK")
+            .env_remove("HARNESS_AUTO_BOOTSTRAP")
+            .env_remove("HARNESS_CONFIG")
+            .env_remove("HARNESS_CLIENT");
+        if let Some(client) = client {
+            command.env("HARNESS_CLIENT", client);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let call = |tool: &str, command: &str| json!({"hook_event_name":"preToolUse","cursor_version":"3.36.16","tool_name":tool,"tool_input":{"command":command,"file_path":"/work/a.c"}});
+    for (tool, command) in [
+        ("Shell", "git status --short"),
+        ("Shell", "bash tools/harness.sh bootstrap; rm -rf x"),
+        ("Write", ""),
+        ("Delete", ""),
+        ("Task", ""),
+        ("", ""),
+    ] {
+        let (ok, stdout) = hook(Some("cursor"), call(tool, command));
+        assert!(ok, "{tool}");
+        let answer: Value =
+            serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{tool}: {e}: {stdout}"));
+        assert_eq!(answer["permission"], "deny", "{tool}: {stdout}");
+        assert_eq!(
+            answer["agent_message"],
+            "Harness unavailable. Run `bash tools/harness.sh bootstrap` first. Until then only reads and that command are allowed.",
+            "{tool}"
+        );
+        assert!(answer.get("hookSpecificOutput").is_none(), "{tool}");
+    }
+    // The two commands that repair the installation, a read and a tool that no rule judges.
+    for (tool, command) in [
+        ("Shell", "bash tools/harness.sh bootstrap"),
+        ("Shell", "bash tools/harness.sh bootstrap --json"),
+        ("Read", ""),
+        ("Grep", ""),
+        ("mcp__files__write", ""),
+    ] {
+        let (ok, stdout) = hook(Some("cursor"), call(tool, command));
+        assert!(ok, "{tool}");
+        assert!(stdout.is_empty(), "{tool} {command}: {stdout}");
+    }
+    // Guard: for the other clients the answer keeps its shape, and `Shell` is no tool of theirs.
+    for client in [None, Some("claude"), Some("codex")] {
+        let (ok, stdout) = hook(client, call("Write", ""));
+        assert!(ok, "{client:?}");
+        assert!(
+            stdout.contains("\"permissionDecision\":\"deny\""),
+            "{client:?}: {stdout}"
+        );
+        let (ok, stdout) = hook(client, call("Shell", "git status"));
+        assert!(ok, "{client:?}");
+        assert!(stdout.is_empty(), "{client:?}: {stdout}");
+    }
+}
+
+#[test]
+fn cursor_agent_files_are_generated_from_the_claude_agent_files() {
+    let python = Command::new("python3").arg("--version").output();
+    if !python.is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let root = sdk_root();
+    let (code, out) = sync_codex_agents(&root, &["--check"]);
+    assert_eq!(code, Some(0), "{out}");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(root.join(".claude/agents")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "md") {
+            names.push(path.file_stem().unwrap().to_str().unwrap().to_owned());
+        }
+    }
+    names.sort();
+    assert!(names.contains(&"sdk-contract-reviewer".to_owned()));
+    let mut generated: Vec<String> = fs::read_dir(root.join(".cursor/agents"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_str().unwrap().to_owned())
+        .collect();
+    generated.sort();
+    assert_eq!(
+        generated,
+        names.iter().map(|n| format!("{n}.md")).collect::<Vec<_>>()
+    );
+    for name in &names {
+        let md = fs::read_to_string(root.join(format!(".claude/agents/{name}.md")))
+            .unwrap()
+            .replace("\r\n", "\n");
+        let cursor = fs::read_to_string(root.join(format!(".cursor/agents/{name}.md"))).unwrap();
+        let expected = claude_agent_parts(&md);
+        assert_eq!(claude_agent_parts(&cursor), expected, "{name}");
+        // Only the two keys: no model, no tool list, no comment.
+        let front = cursor
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n"))
+            .unwrap()
+            .0;
+        let keys: Vec<&str> = front
+            .lines()
+            .map(|line| line.split(':').next().unwrap())
+            .collect();
+        assert_eq!(keys, ["name", "description"], "{name}");
+    }
+
+    // A copy of the sources and the script: a changed, a missing and an extra file are each
+    // listed with exit 1, and a run without arguments repairs all three.
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path();
+    fs::create_dir_all(copy.join(".claude/agents")).unwrap();
+    fs::create_dir_all(copy.join("tools")).unwrap();
+    fs::copy(
+        root.join("tools/sync-codex-agents.py"),
+        copy.join("tools/sync-codex-agents.py"),
+    )
+    .unwrap();
+    for name in &names {
+        let file = format!(".claude/agents/{name}.md");
+        fs::copy(root.join(&file), copy.join(&file)).unwrap();
+    }
+    let (code, out) = sync_codex_agents(copy, &["--check"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("missing: .cursor/agents/sdk-contract-reviewer.md"),
+        "{out}"
+    );
+    assert!(!copy.join(".cursor").exists(), "--check writes nothing");
+    assert_eq!(sync_codex_agents(copy, &[]).0, Some(0));
+    assert_eq!(sync_codex_agents(copy, &["--check"]).0, Some(0));
+    for name in &names {
+        let file = format!(".cursor/agents/{name}.md");
+        assert_eq!(
+            fs::read(copy.join(&file)).unwrap(),
+            fs::read(root.join(&file)).unwrap(),
+            "{file}"
+        );
+    }
+    let changed = copy.join(".cursor/agents/sdk-contract-reviewer.md");
+    let text = fs::read_to_string(&changed).unwrap();
+    fs::write(&changed, text.replace("Review independently", "Review")).unwrap();
+    fs::remove_file(copy.join(".cursor/agents/repo-investigator.md")).unwrap();
+    fs::write(
+        copy.join(".cursor/agents/left-over.md"),
+        "---\nname: left-over\n---\n",
+    )
+    .unwrap();
+    let (code, out) = sync_codex_agents(copy, &["--check"]);
+    assert_eq!(code, Some(1), "{out}");
+    for line in [
+        "differs: .cursor/agents/sdk-contract-reviewer.md",
+        "missing: .cursor/agents/repo-investigator.md",
+        "extra: .cursor/agents/left-over.md",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line}: {out}");
+    }
+    assert_eq!(out.lines().count(), 3, "{out}");
+    assert_eq!(sync_codex_agents(copy, &[]).0, Some(0));
+    assert!(!copy.join(".cursor/agents/left-over.md").exists());
+    assert_eq!(sync_codex_agents(copy, &["--check"]).0, Some(0));
+    // The check of the agent documents reports the difference under its own name.
+    let script = include_str!("../../check-agent-docs.py");
+    assert!(script.contains("CURSOR AGENTS DIFFER"));
+}
+
+#[test]
+fn cursor_hooks_file_is_the_shipped_template_with_the_launcher_path() {
+    let root = sdk_root();
+    let template =
+        fs::read_to_string(root.join("tools/harness-cli/docs/cursor-hooks.example.json")).unwrap();
+    assert_eq!(template.matches("<launcher>").count(), 8, "{template}");
+    let installed = fs::read_to_string(root.join(".cursor/hooks.json")).unwrap();
+    assert_eq!(
+        installed.replace("\r\n", "\n"),
+        template
+            .replace("\r\n", "\n")
+            .replace("<launcher>", "tools/harness.sh")
+    );
+    serde_json::from_str::<Value>(&installed).unwrap();
+}
+
+#[test]
+fn cursor_folder_is_a_control_path() {
+    let mut r = Repo::new();
+    r.config["hooks"] = sdk_harness_policy()["hooks"].clone();
+    r.save();
+    let decide = |role: &str, path: &str| -> (String, String) {
+        let out = r.hook(
+            "pre-tool",
+            &json!({"tool_name":"Edit","agent_type":role,"tool_input":{"file_path":r.root().join(path)}}),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if out.stdout.is_empty() {
+            return ("allow".into(), String::new());
+        }
+        let decision = json_out(&out)["hookSpecificOutput"]["permissionDecision"]
+            .as_str()
+            .unwrap_or("allow")
+            .to_owned();
+        let activity = json_out(&r.call(&["activity", "--limit", "200"]));
+        let rule = activity["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|e| e["operation"] == "hook-decision")
+            .map(|e| e["rule"].as_str().unwrap_or_default().to_owned())
+            .unwrap_or_default();
+        (decision, rule)
+    };
+    for path in [
+        ".cursor/hooks.json",
+        ".cursor/agents/sdk-contract-reviewer.md",
+    ] {
+        // A worker that may edit files, but not control paths.
+        assert_eq!(
+            decide("mechanical-editor", path),
+            ("deny".to_owned(), "control-path".to_owned()),
+            "{path}"
+        );
+        // Guard: the roles that maintain control paths keep the edit.
+        for role in ["", "main-codegen-architect"] {
+            assert_eq!(decide(role, path).0, "allow", "{role:?}: {path}");
+        }
+    }
+    // Guard: a file outside the control paths stays open to the same worker.
+    assert_eq!(decide("mechanical-editor", "notes/plain.txt").0, "allow");
+    // A commit that changes the folder runs the check of the agent documents.
+    let hooks = fs::read_to_string(sdk_root().join(".pre-commit-config.yaml")).unwrap();
+    let files = hooks
+        .split("- id: agent-docs")
+        .nth(1)
+        .and_then(|rest| {
+            rest.lines()
+                .find(|line| line.trim_start().starts_with("files:"))
+        })
+        .expect("the files pattern of agent-docs");
+    assert!(files.contains("|\\.cursor/|"), "{files}");
+}
+
+#[test]
+fn cursor_self_check_reports_every_hook_of_the_repository_as_registered() {
+    let root = sdk_root();
+    let out = bash_command()
+        .arg(root.join("tools/harness.sh"))
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "cursor")
+        .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
+        .env_remove("HARNESS_CONFIG")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json_out(&out);
+    assert_eq!(report["client"], "cursor", "{report}");
+    assert_eq!(
+        report["hooks_file"],
+        json!({"path": ".cursor/hooks.json", "exists": true, "valid": true})
+    );
+    let hooks = report["hooks"].as_object().unwrap();
+    assert_eq!(hooks.len(), 8, "{report}");
+    for (event, state) in hooks {
+        assert_eq!(state["configured"], true, "{event}");
+    }
+    for event in ["preToolUse", "postToolUse", "stop", "subagentStop"] {
+        assert!(hooks.contains_key(event), "{event}");
+    }
+}

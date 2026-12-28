@@ -726,6 +726,7 @@
     "control_paths": [
       ".claude/",
       ".codex/",
+      ".cursor/",
       "tools/harness/",
       "tools/harness.sh",
       ".pre-commit-config.yaml",

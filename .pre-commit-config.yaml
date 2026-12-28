@@ -37,7 +37,7 @@ repos:
         entry: bash tools/check-agent-docs.sh
         language: system
         pass_filenames: false
-        files: ^(CLAUDE\.md|AGENTS\.md|\.claude/|\.codex/|docs/|tools/harness/.*\.md|tools/harness/harness\.json|tools/harness-cli/(.*\.md|schemas/)|tools/check-agent-docs\.|tools/sync-codex-agents\.py|tools/clang-format\.sh|\.github/workflows/|\.github/pull_request_template\.md)
+        files: ^(CLAUDE\.md|AGENTS\.md|\.claude/|\.codex/|\.cursor/|docs/|tools/harness/.*\.md|tools/harness/harness\.json|tools/harness-cli/(.*\.md|schemas/)|tools/check-agent-docs\.|tools/sync-codex-agents\.py|tools/clang-format\.sh|\.github/workflows/|\.github/pull_request_template\.md)
       - id: abi-layout-note
         name: public header ABI layout reminder
         entry: bash tools/abi-layout-note.sh

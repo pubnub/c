@@ -76,7 +76,7 @@ if [ "${1:-}" = bootstrap ]; then
     # it skip the rebuild and exit 0. When the content hash differs from the stamp (or no stamp exists),
     # drop the local crates' build products and the binary first, so a stale binary can never be stamped.
     clean_local_crates() {
-        cargo clean --release --manifest-path "$ROOT/tools/harness-cli/Cargo.toml" -p harness-cli -p harness-core -p harness-adapters -p harness-client-claude >>"$LOG" 2>&1 || return $?
+        cargo clean --release --manifest-path "$ROOT/tools/harness-cli/Cargo.toml" -p harness-cli -p harness-core -p harness-adapters -p harness-client-claude -p harness-client-codex -p harness-client-cursor >>"$LOG" 2>&1 || return $?
         if [ -f "$ROOT/tools/harness/Cargo.toml" ]; then
             cargo clean --release --manifest-path "$ROOT/tools/harness/Cargo.toml" -p pubnub-checks >>"$LOG" 2>&1 || return $?
         fi
@@ -189,6 +189,20 @@ unavailable() {
                     exit 2
                 fi
                 deny='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Harness unavailable. Run `bash tools/harness.sh bootstrap` first. Until then only reads and that command are allowed."}}'
+                if [ "${HARNESS_CLIENT:-}" = cursor ]; then
+                    # Cursor names its tools Shell, Write, Delete and Task and reads another answer.
+                    deny='{"permission":"deny","agent_message":"Harness unavailable. Run `bash tools/harness.sh bootstrap` first. Until then only reads and that command are allowed."}'
+                    case "$tool" in
+                        Shell)
+                            command="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)" || command=""
+                            case "$command" in
+                                'bash tools/harness.sh bootstrap'|'bash tools/harness.sh bootstrap --json') ;;
+                                *) printf '%s\n' "$deny";;
+                            esac;;
+                        Write|Delete|Task|'') printf '%s\n' "$deny";;
+                    esac
+                    exit 0
+                fi
                 case "$tool" in
                     Read) ;;
                     Bash)

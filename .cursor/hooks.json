@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook session-start"
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook prompt-start"
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook pre-tool",
+        "failClosed": true
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook post-edit"
+      }
+    ],
+    "stop": [
+      {
+        "command": "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook stop"
+      }
+    ],
+    "subagentStart": [
+      {
+        "command": "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook subagent-start"
+      }
+    ],
+    "subagentStop": [
+      {
+        "command": "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook subagent-stop"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook session-end"
+      }
+    ]
+  }
+}

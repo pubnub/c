@@ -28,5 +28,5 @@ suitable OS.
 
 SDK operators start with ../harness/README.md in the SDK checkout. Do not copy SDK review roles or
 profile names into another project. Client event support is optional: HARNESS_CLIENT accepts claude
-(the default), codex and none. With none, the same explicit task, verification, review and
+(the default), codex, cursor and none. With none, the same explicit task, verification, review and
 completion workflow is used without hooks.

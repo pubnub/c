@@ -9,8 +9,10 @@ For initial source-based installation, install `rustup` and jq (the Rust version
 registration and tool prerequisites. A missing binary denies everything except reads and bootstrap.
 In Codex, trust the project and then its hooks (`/hooks`), again after every change of
 `.codex/hooks.json`; `HARNESS_CLIENT=codex bash tools/harness.sh self-check` reports what that file
-registers. A stale binary is announced at session start; tool-call hooks keep the installed guards.
-Build or runtime errors are reported as BLOCKED; a missing tool is never a passing test.
+registers. In Cursor the hooks of `.cursor/hooks.json` run;
+`HARNESS_CLIENT=cursor bash tools/harness.sh self-check` reports what that file registers. A stale
+binary is announced at session start; tool-call hooks keep the installed guards. Build or runtime
+errors are reported as BLOCKED; a missing tool is never a passing test.
 
 ## Task-aware completion
 
@@ -39,8 +41,8 @@ Before presenting `plan.md` for approval, list the files changed since the basel
 untracked ones, and check that P2 Edit paths covers each one. A changed path that the plan does not
 cover means the plan is not ready.
 
-Draft only the current artifact. In Claude Code and Codex the write hook enforces this: a later
-document, under its own name or with its front matter at any path, is denied until the earlier
+Draft only the current artifact. In Claude Code, Codex and Cursor the write hook enforces this: a
+later document, under its own name or with its front matter at any path, is denied until the earlier
 approval is current. Other clients get the refusal at approval. Each stage runs a question loop: ask
 targeted questions where an answer can change an observable requirement, constraint or
 implementation decision, and present the draft with its open questions, then end the turn. Stay in
@@ -56,8 +58,8 @@ sources, fixtures and registration files the task will edit. P5 records the inte
 expected failures. For tested requirements, the first implementation phase writes and registers
 those tests within P2, then records the expected failures with `task-red` (without a Red record, in
 `red-baseline.md`). Production edits for those requirements start after the Red evidence is
-verified. In Claude Code and Codex the edit gate enforces this for protected SDK paths. A name
-change after approval is a plan edit and needs re-approval. Use stable requirement IDs and run
+verified. In Claude Code, Codex and Cursor the edit gate enforces this for protected SDK paths. A
+name change after approval is a plan edit and needs re-approval. Use stable requirement IDs and run
 `task-assess` to check the machine contract. `coverage_paths` scopes changed-line evidence per
 requirement. The final `task-plan` command still creates the checkout-bound verification record
 after edits. For a design-choice case, the coordinator drafts the spec or plan from a deep-tier

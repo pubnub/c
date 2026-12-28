@@ -11,10 +11,11 @@ reminder and reviewer receipts exist only where hooks run; without them, say whi
 apply, and never claim an independent review you did not get.
 
 In Codex the same hooks run from `.codex/hooks.json` once the project and its hooks are trusted
-(`/hooks`, again after each change of that file). The roles of the "Work routing" table in CLAUDE.md
-exist as Codex agents of the same names in `.codex/agents/`; route work to them as that table says.
-A role's Claude-only lines (tool lists, plan mode) do not apply. Change files with the patch tool,
-not through the shell.
+(`/hooks`, again after each change of that file). In Cursor they run from `.cursor/hooks.json`. The
+roles of the "Work routing" table in CLAUDE.md exist as agents of the same names for Codex in
+`.codex/agents/` and for Cursor in `.cursor/agents/`; route work to them as that table says. In
+Cursor a role is started with the Task tool and its type name. A role's Claude-only lines (tool
+lists, plan mode) do not apply. In Codex, change files with the patch tool, not through the shell.
 
 When hooks do not run in your session (the client has none, or its hooks are not installed or not
 yet trusted), nothing stops a wrong step when you take it; the CLI refuses it later, at approval or

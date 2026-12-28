@@ -155,13 +155,15 @@ def check_script_copies():
             fail("SCRIPT COPIES DIFFER", f"{name}: {', '.join(missing or copies)} must be identical copies")
 
 
-# Codex agent files are generated from the Claude Code agent files (tools/sync-codex-agents.py).
+# Codex and Cursor agent files are generated from the Claude Code agent files
+# (tools/sync-codex-agents.py). A line that names a file of `.cursor/` is reported for Cursor.
 def check_codex_agents():
     run = subprocess.run([sys.executable, "-I", "tools/sync-codex-agents.py", "--check"],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
     if run.returncode:
         for line in run.stdout.splitlines() or [f"tools/sync-codex-agents.py --check: exit {run.returncode}"]:
-            fail("CODEX AGENTS DIFFER", f"{line} (run `python3 -I tools/sync-codex-agents.py`)")
+            kind = "CURSOR AGENTS DIFFER" if ": .cursor/" in line else "CODEX AGENTS DIFFER"
+            fail(kind, f"{line} (run `python3 -I tools/sync-codex-agents.py`)")
 
 
 # 1. Backticked repo paths ------------------------------------------------------------------

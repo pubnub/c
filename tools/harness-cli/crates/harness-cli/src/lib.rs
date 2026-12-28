@@ -7,8 +7,11 @@ pub fn entry() {
             Ok("none") => harness_core::extensions::no_client(),
             Ok("claude") | Err(_) => &harness_client_claude::CLAUDE,
             Ok("codex") => &harness_client_codex::CODEX,
+            Ok("cursor") => &harness_client_cursor::CURSOR,
             Ok(other) => {
-                eprintln!("BLOCKED: unknown HARNESS_CLIENT {other}; use claude, codex or none");
+                eprintln!(
+                    "BLOCKED: unknown HARNESS_CLIENT {other}; use claude, codex, cursor or none"
+                );
                 std::process::exit(2);
             }
         };

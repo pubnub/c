@@ -25571,7 +25571,7 @@ fn codex_client_is_selected_and_an_unknown_client_names_the_choices() {
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&o.stderr).trim(),
-        "BLOCKED: unknown HARNESS_CLIENT other; use claude, codex or none"
+        "BLOCKED: unknown HARNESS_CLIENT other; use claude, codex, cursor or none"
     );
 }
 
@@ -26089,4 +26089,475 @@ fn codex_patch_with_an_invalid_policy_is_judged_as_the_same_edits() {
     let o = codex_hook(&r, "model-request", codex_model_request(Value::Null));
     assert_eq!(o.status.code(), Some(0));
     assert!(o.stdout.is_empty());
+}
+
+/// A hook event sent as the Cursor client sends it: `HARNESS_CLIENT=cursor`, the common fields of
+/// a Cursor hook input around `data` (no `cwd`), and a home folder inside the fixture.
+fn cursor_hook(r: &Repo, event: &str, data: Value) -> Output {
+    let mut input = json!({"conversation_id":"cu1","generation_id":"gen1","model":"model-c","session_id":"cu1","cursor_version":"3.36.16","workspace_roots":[r.root],"user_email":"dev@example.invalid","transcript_path":null});
+    for (key, value) in data.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    let mut p = r
+        .command()
+        .args(["hook", event])
+        .env("HARNESS_CLIENT", "cursor")
+        .env("HOME", cursor_home(r))
+        .env_remove("CURSOR_TRANSCRIPT_PATH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    p.stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    p.wait_with_output().unwrap()
+}
+
+/// The home folder that `cursor_hook` gives the hook process.
+fn cursor_home(r: &Repo) -> PathBuf {
+    r.root.join(".git/cursor-home")
+}
+
+/// The single answer of a Cursor hook.
+fn cursor_answer(o: &Output) -> Value {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let values = stdout_values(o);
+    assert_eq!(values.len(), 1, "{}", String::from_utf8_lossy(&o.stdout));
+    values[0].clone()
+}
+
+/// Reason of a Cursor `preToolUse` denial; none for `permission: allow`.
+fn cursor_denial(o: &Output) -> Option<String> {
+    let answer = cursor_answer(o);
+    match answer["permission"].as_str() {
+        Some("deny") => Some(answer["agent_message"].as_str().unwrap().to_owned()),
+        Some("allow") => None,
+        _ => panic!("no permission: {answer}"),
+    }
+}
+
+/// A Cursor `Write` of `rel` before it runs, inside the subagent of `parent` when given.
+fn cursor_write(r: &Repo, rel: &str, parent: Option<&str>) -> Output {
+    let mut data = json!({"hook_event_name":"preToolUse","tool_name":"Write","tool_use_id":"w1","tool_input":{"file_path":r.root.join(rel),"content":"x\n"}});
+    if let Some(parent) = parent {
+        data["parent_tool_call_id"] = json!(parent);
+        data["parent_agent_id"] = json!("cu1");
+    }
+    cursor_hook(r, "pre-tool", data)
+}
+
+#[test]
+fn cursor_client_is_selected_and_an_unknown_client_names_the_choices() {
+    let r = Repo::new();
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "cursor")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(json_out(&o)["client"], "cursor");
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "other")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr).trim(),
+        "BLOCKED: unknown HARNESS_CLIENT other; use claude, codex, cursor or none"
+    );
+}
+
+#[test]
+fn cursor_subagent_call_is_judged_with_the_role_of_its_task() {
+    let mut r = Repo::new();
+    r.config["hooks"]["read_only_roles"] = json!(["reader"]);
+    r.save();
+    // The main conversation may not write a protected source.
+    assert!(cursor_denial(&cursor_write(&r, "src/example.py", None)).is_some());
+    assert_eq!(last_decision_rule(&r), "protected-route");
+    // A Task call names the type; a call inside that subagent names only the Task call.
+    let task = cursor_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"preToolUse","tool_name":"Task","tool_use_id":"task-1","tool_input":{"subagent_type":"writer","prompt":"p","description":"d","run_in_background":false}}),
+    );
+    assert_eq!(cursor_answer(&task), json!({"permission":"allow"}));
+    assert!(cursor_denial(&cursor_write(&r, "src/example.py", Some("task-1"))).is_none());
+    // A type stored at the start of the subagent: a read-only role may not write.
+    let started = cursor_hook(
+        &r,
+        "subagent-start",
+        json!({"hook_event_name":"subagentStart","subagent_id":"sub-2","subagent_type":"reader","task":"t","tool_call_id":"sub-2"}),
+    );
+    assert!(started.status.success());
+    let reason =
+        cursor_denial(&cursor_write(&r, "docs/scratch.md", Some("sub-2"))).expect("denied");
+    assert!(reason.contains("read-only"), "{reason}");
+    assert_eq!(last_decision_rule(&r), "read-only-role");
+    assert!(cursor_denial(&cursor_write(&r, "docs/scratch.md", None)).is_none());
+    // A parent that the store does not know is no main conversation: a control path stays closed.
+    assert!(cursor_denial(&cursor_write(&r, "tools/harness/notes.txt", None)).is_none());
+    assert!(cursor_denial(&cursor_write(&r, "tools/harness/notes.txt", Some("nope"))).is_some());
+    assert_eq!(last_decision_rule(&r), "control-path");
+}
+
+#[test]
+fn cursor_shell_command_is_denied_with_the_reason_of_claude() {
+    let r = Repo::new();
+    let command = "HARNESS_CLIENT=none bash tools/harness.sh self-check";
+    let claude = r.hook(
+        "pre-tool",
+        json!({"tool_name":"Bash","tool_input":{"command":command}}),
+    );
+    let reason = denial(&claude).expect("denied for Claude");
+    let rule = last_decision_rule(&r);
+    assert!(!rule.is_empty());
+    let cursor = cursor_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"preToolUse","tool_name":"Shell","tool_use_id":"u1","tool_input":{"command":command,"cwd":"","timeout":30000}}),
+    );
+    let answer = cursor_answer(&cursor);
+    assert_eq!(answer["permission"], "deny", "{answer}");
+    assert_eq!(answer["agent_message"], reason.as_str(), "{answer}");
+    assert_eq!(
+        answer["user_message"],
+        format!("harness: {rule}"),
+        "{answer}"
+    );
+    assert_eq!(last_decision_rule(&r), rule);
+    // An ordinary command is allowed, in Cursor's words.
+    let allowed = cursor_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"preToolUse","tool_name":"Shell","tool_use_id":"u2","tool_input":{"command":"git status --short","cwd":"","timeout":30000}}),
+    );
+    assert_eq!(cursor_answer(&allowed), json!({"permission":"allow"}));
+    // A deletion is judged as a shell command.
+    let deleted = cursor_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"preToolUse","tool_name":"Delete","tool_use_id":"u3","tool_input":{"file_path":r.root.join("docs/more.txt")}}),
+    );
+    assert!(deleted.status.success());
+    let tools: Vec<String> = json_out(&r.call(&["activity", "--limit", "200"]))["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["operation"] == "hook:pre-tool")
+        .filter_map(|e| e["tool"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(tools.last().map(String::as_str), Some("Bash"), "{tools:?}");
+}
+
+#[test]
+fn cursor_session_start_prompt_and_stop_answer_in_the_words_of_cursor() {
+    let r = routed_edit_repo();
+    let started = r.hook("session-start", json!({"session_id":"cl1"}));
+    let context = json_out(&started)["hookSpecificOutput"]["additionalContext"].clone();
+    assert!(context.is_string());
+    let start = json!({"hook_event_name":"sessionStart","composer_mode":"agent","is_background_agent":false});
+    assert_eq!(
+        cursor_answer(&cursor_hook(&r, "session-start", start)),
+        json!({"additional_context":context})
+    );
+    let prompt = cursor_answer(&cursor_hook(
+        &r,
+        "prompt-start",
+        json!({"hook_event_name":"beforeSubmitPrompt","prompt":"p","attachments":[]}),
+    ));
+    assert_eq!(prompt["continue"], true, "{prompt}");
+
+    // A read-only turn ends silently.
+    let stop = |session: &str, loop_count: u64| {
+        cursor_hook(
+            &r,
+            "stop",
+            json!({"hook_event_name":"stop","session_id":session,"conversation_id":session,"status":"completed","loop_count":loop_count}),
+        )
+    };
+    assert!(stop("cu1", 0).stdout.is_empty());
+    fs::write(r.root.join("new.c"), "int x;").unwrap();
+    let blocked = r.hook("stop", json!({"session_id":"cl1","stop_hook_active":false}));
+    let reason = json_out(&blocked)["reason"].clone();
+    assert!(reason.is_string());
+    // The stop that follows a continuation is silent and uses up no reminder.
+    let o = stop("cu1", 1);
+    assert!(o.status.success());
+    assert!(
+        o.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    assert_eq!(
+        cursor_answer(&stop("cu1", 0)),
+        json!({"followup_message":reason})
+    );
+    assert!(stop("cu1", 0).stdout.is_empty());
+}
+
+/// Write a Cursor subagent transcript whose last assistant text is `text`, where Cursor keeps it
+/// for the session `cu1` of this fixture under the fixture's home folder.
+fn cursor_subagent_transcript(r: &Repo, child: &str, text: &str) -> PathBuf {
+    let slug = r
+        .root
+        .to_string_lossy()
+        .trim_start_matches('/')
+        .replace('/', "-");
+    let folder = cursor_home(r)
+        .join(".cursor/projects")
+        .join(slug)
+        .join("agent-transcripts/cu1/subagents");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("{child}.jsonl"));
+    let lines = [
+        json!({"role":"user","message":{"content":[{"type":"text","text":"review it"}]}}),
+        json!({"role":"assistant","message":{"content":[{"type":"text","text":"an earlier note"}]}}),
+        json!({"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}),
+        json!({"role":"assistant","message":{"content":[{"type":"text","text":text}]}}),
+        json!({"type":"turn_ended"}),
+    ];
+    let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(&path, body).unwrap();
+    path
+}
+
+#[test]
+fn cursor_subagent_stop_stores_the_reviewer_text_of_its_transcript() {
+    let r = reviewer_roles_repo(true);
+    reviewed_task(&r);
+    cursor_subagent_transcript(&r, "child-1", "STATUS: APPROVED from cursor");
+    let stop = |id: &str, child: &str| {
+        cursor_hook(
+            &r,
+            "subagent-stop",
+            json!({"hook_event_name":"subagentStop","subagent_id":id,"subagent_type":"general-reviewer","status":"completed","child_conversation_id":child,"duration_ms":5,"task":"t","description":"d","agent_transcript_path":null}),
+        )
+    };
+    let o = stop("a1", "child-1");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let row = last_stop_receipt(&r);
+    assert_eq!(row["operation"], "hook-stop:general-reviewer", "{row}");
+    assert_eq!(row["source"], "last_assistant_message", "{row}");
+    assert_eq!(row["text_path"], "reviews/a1.final.txt", "{row}");
+    assert_eq!(
+        fs::read_to_string(shared_store_of(&r).join("reviews/a1.final.txt")).unwrap(),
+        "STATUS: APPROVED from cursor"
+    );
+    // Without the transcript file there is no text.
+    let o = stop("a2", "child-2");
+    assert!(o.status.success());
+    assert_eq!(last_stop_receipt(&r)["source"], "empty");
+    assert!(!shared_store_of(&r).join("reviews/a2.final.txt").exists());
+}
+
+#[test]
+fn cursor_usage_turn_and_agent_rows_are_stored_and_never_change_a_hook_result() {
+    let events = [
+        ("prompt-start", "beforeSubmitPrompt"),
+        ("subagent-start", "subagentStart"),
+        ("subagent-stop", "subagentStop"),
+        ("stop", "stop"),
+        ("session-end", "sessionEnd"),
+    ];
+    let run = |unwritable: bool| -> (Vec<(String, Option<i32>)>, Repo) {
+        let r = Repo::new();
+        if unwritable {
+            let runtime = r.root.join(".git/harness");
+            fs::create_dir_all(&runtime).unwrap();
+            fs::write(runtime.join("measure"), "a file where the folder should be").unwrap();
+        }
+        let root = r.root.to_string_lossy().into_owned();
+        let results = events
+            .iter()
+            .map(|(event, name)| {
+                let data = json!({"hook_event_name":name,"prompt":"p","subagent_id":"s1","subagent_type":"explorer","child_conversation_id":"c1","status":"completed","loop_count":0,"input_tokens":120,"output_tokens":40,"cache_read_tokens":100,"cache_write_tokens":7});
+                let o = cursor_hook(&r, event, data);
+                (
+                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
+                    o.status.code(),
+                )
+            })
+            .collect();
+        (results, r)
+    };
+    let (stored, r) = run(false);
+    let rows = ledger_rows(&r);
+    let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "turn-start",
+            "agent-start",
+            "agent-end",
+            "turn-end",
+            "usage"
+        ],
+        "{rows:?}"
+    );
+    for row in &rows {
+        assert_eq!(row["client"], "cursor", "{rows:?}");
+        assert_eq!(row["session"], "cu1", "{rows:?}");
+    }
+    assert_eq!(rows[1]["agent"], "explorer", "{rows:?}");
+    assert_eq!(rows[2]["agent_id"], "s1", "{rows:?}");
+    let usage = &rows[4];
+    assert_eq!(usage["agent"], "main", "{usage}");
+    assert_eq!(usage["model"], "model-c", "{usage}");
+    assert_eq!(usage["message_id"], "gen1", "{usage}");
+    assert_eq!(usage["input_tokens"], 20, "{usage}");
+    assert_eq!(usage["output_tokens"], 40, "{usage}");
+    assert_eq!(usage["cache_read_input_tokens"], 100, "{usage}");
+    assert_eq!(usage["cache_creation_input_tokens"], 7, "{usage}");
+    assert!(
+        stored.iter().all(|(_, code)| *code == Some(0)),
+        "{stored:?}"
+    );
+
+    let (dropped, repo) = run(true);
+    assert_eq!(dropped, stored);
+    assert!(ledger_rows(&repo).is_empty());
+    assert!(repo.root.join(".git/harness/measure").is_file());
+}
+
+#[test]
+fn claude_adapter_does_not_judge_cursor_input() {
+    let r = Repo::new();
+    let command = "HARNESS_CLIENT=none bash tools/harness.sh self-check";
+    let input = json!({"session_id":"s1","tool_name":"Bash","tool_input":{"command":command}});
+    assert!(denial(&r.hook("pre-tool", input.clone())).is_some());
+    let statuses = |operation: &str| -> Vec<String> {
+        json_out(&r.call(&["activity", "--limit", "200"]))["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["operation"] == operation)
+            .filter_map(|e| e["status"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(statuses("hook:pre-tool"), ["received"]);
+    // The same call in the input of Cursor: silent, and stored as ignored.
+    let mut cursor = input;
+    cursor["cursor_version"] = json!("3.36.16");
+    let o = r.hook("pre-tool", cursor.clone());
+    assert_eq!(o.status.code(), Some(0));
+    assert!(
+        o.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    assert_eq!(
+        statuses("hook:pre-tool"),
+        ["received", "ignored-cursor-input"]
+    );
+    for event in ["session-start", "prompt-start", "stop", "subagent-stop"] {
+        let o = r.hook(event, cursor.clone());
+        assert_eq!(o.status.code(), Some(0), "{event}");
+        assert!(o.stdout.is_empty(), "{event}");
+        assert_eq!(
+            statuses(&format!("hook:{event}")),
+            ["ignored-cursor-input"],
+            "{event}"
+        );
+    }
+    // A version that is no string is ordinary Claude input.
+    let mut other = cursor;
+    other["cursor_version"] = json!(3);
+    assert!(denial(&r.hook("pre-tool", other)).is_some());
+}
+
+/// The hook words a Cursor installation registers.
+const CURSOR_HOOK_WORDS: [(&str, &str); 8] = [
+    ("sessionStart", "session-start"),
+    ("beforeSubmitPrompt", "prompt-start"),
+    ("preToolUse", "pre-tool"),
+    ("postToolUse", "post-edit"),
+    ("stop", "stop"),
+    ("subagentStart", "subagent-start"),
+    ("subagentStop", "subagent-stop"),
+    ("sessionEnd", "session-end"),
+];
+
+#[test]
+fn cursor_hooks_template_names_every_hook_word() {
+    let text = include_str!("../../../docs/cursor-hooks.example.json");
+    let template: Value = serde_json::from_str(text).unwrap();
+    let keys: Vec<&String> = template.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["hooks", "version"]);
+    assert_eq!(template["version"], 1);
+    for (event, word) in CURSOR_HOOK_WORDS {
+        let entries = template["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        let command = format!("env HARNESS_CLIENT=cursor bash \"<launcher>\" hook {word}");
+        assert_eq!(entries[0]["command"], command.as_str(), "{event}");
+        let fail_closed = entries[0].get("failClosed").cloned();
+        if event == "preToolUse" {
+            assert_eq!(fail_closed, Some(json!(true)), "{event}");
+        } else {
+            assert_eq!(fail_closed, None, "{event}");
+        }
+    }
+    assert_eq!(
+        template["hooks"].as_object().unwrap().len(),
+        CURSOR_HOOK_WORDS.len()
+    );
+}
+
+#[test]
+fn cursor_self_check_reports_the_registered_hooks() {
+    let r = Repo::new();
+    let check = || {
+        let o = r
+            .command()
+            .arg("self-check")
+            .env("HARNESS_CLIENT", "cursor")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        json_out(&o)
+    };
+    let absent = check();
+    assert_eq!(absent["client"], "cursor", "{absent}");
+    assert_eq!(absent["hooks_file"]["exists"], false, "{absent}");
+    for (event, _) in CURSOR_HOOK_WORDS {
+        assert_eq!(
+            absent["hooks"][event]["configured"], false,
+            "{event}: {absent}"
+        );
+    }
+    let template = include_str!("../../../docs/cursor-hooks.example.json")
+        .replace("<launcher>", "tools/harness.sh");
+    let mut hooks: Value = serde_json::from_str(&template).unwrap();
+    hooks["hooks"].as_object_mut().unwrap().remove("stop");
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    fs::write(r.root.join(".cursor/hooks.json"), hooks.to_string()).unwrap();
+    let present = check();
+    assert_eq!(present["hooks_file"]["exists"], true, "{present}");
+    assert_eq!(
+        present["hooks_file"]["path"], ".cursor/hooks.json",
+        "{present}"
+    );
+    for (event, _) in CURSOR_HOOK_WORDS {
+        assert_eq!(
+            present["hooks"][event]["configured"],
+            event != "stop",
+            "{event}: {present}"
+        );
+    }
+    // A file that is not JSON is reported, and the command still answers.
+    fs::write(r.root.join(".cursor/hooks.json"), "{ not json").unwrap();
+    let broken = check();
+    assert_eq!(broken["hooks_file"]["exists"], true, "{broken}");
+    assert_eq!(broken["hooks_file"]["valid"], false, "{broken}");
+    assert_eq!(
+        broken["hooks"]["preToolUse"]["configured"], false,
+        "{broken}"
+    );
 }

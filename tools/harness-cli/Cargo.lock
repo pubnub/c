@@ -347,6 +347,7 @@ dependencies = [
  "harness-adapters",
  "harness-client-claude",
  "harness-client-codex",
+ "harness-client-cursor",
  "harness-core",
  "libc",
  "regex",
@@ -371,6 +372,16 @@ dependencies = [
 name = "harness-client-codex"
 version = "0.6.0"
 dependencies = [
+ "harness-client-claude",
+ "harness-core",
+ "serde_json",
+]
+
+[[package]]
+name = "harness-client-cursor"
+version = "0.6.0"
+dependencies = [
+ "fs2",
  "harness-client-claude",
  "harness-core",
  "serde_json",
