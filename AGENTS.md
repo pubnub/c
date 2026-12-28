@@ -10,6 +10,12 @@ approvals, Red, scope, verification and completion for every client. The write g
 reminder and reviewer receipts exist only where hooks run; without them, say which checks did not
 apply, and never claim an independent review you did not get.
 
+In Codex the same hooks run from `.codex/hooks.json` once the project and its hooks are trusted
+(`/hooks`, again after each change of that file). The roles of the "Work routing" table in CLAUDE.md
+exist as Codex agents of the same names in `.codex/agents/`; route work to them as that table says.
+A role's Claude-only lines (tool lists, plan mode) do not apply. Change files with the patch tool,
+not through the shell.
+
 When hooks do not run in your session (the client has none, or its hooks are not installed or not
 yet trusted), nothing stops a wrong step when you take it; the CLI refuses it later, at approval or
 at `complete`. Keep these rules yourself:

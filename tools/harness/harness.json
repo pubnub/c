@@ -725,6 +725,7 @@
     ],
     "control_paths": [
       ".claude/",
+      ".codex/",
       "tools/harness/",
       "tools/harness.sh",
       ".pre-commit-config.yaml",
@@ -737,6 +738,7 @@
       "tools/harness-cli/",
       "tools/check-agent-docs.py",
       "tools/check-agent-docs.sh",
+      "tools/sync-codex-agents.py",
       "tools/check-harness-layout.sh",
       "tools/check-harness-ratchet.py",
       "tools/harness_policy.py",

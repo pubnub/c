@@ -155,6 +155,15 @@ def check_script_copies():
             fail("SCRIPT COPIES DIFFER", f"{name}: {', '.join(missing or copies)} must be identical copies")
 
 
+# Codex agent files are generated from the Claude Code agent files (tools/sync-codex-agents.py).
+def check_codex_agents():
+    run = subprocess.run([sys.executable, "-I", "tools/sync-codex-agents.py", "--check"],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+    if run.returncode:
+        for line in run.stdout.splitlines() or [f"tools/sync-codex-agents.py --check: exit {run.returncode}"]:
+            fail("CODEX AGENTS DIFFER", f"{line} (run `python3 -I tools/sync-codex-agents.py`)")
+
+
 # 1. Backticked repo paths ------------------------------------------------------------------
 def check_paths():
     roots = {p.split("/")[0] for p in subprocess.check_output(["git", "ls-files"], text=True).split("\n") if p}
@@ -399,7 +408,7 @@ def check_envelopes():
         fail("REVIEW ENVELOPE", "the two reviewer envelopes differ (only `scope` and `role` may differ)")
 
 
-ORDER = [check_links, check_skills, check_script_copies, check_paths, check_headings, check_profiles, check_commands,
+ORDER = [check_links, check_skills, check_script_copies, check_codex_agents, check_paths, check_headings, check_profiles, check_commands,
          check_workflows, check_phrases, check_owners, check_envelopes]
 for step in ORDER:
     step()
