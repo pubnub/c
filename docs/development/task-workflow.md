@@ -696,9 +696,11 @@ a later draft of the same id starts with none. The entry also stores `timeline`,
 command with its time and result, and `stats`, the wall time per stage computed from it;
 `bash tools/harness.sh task-stats --id TASK` prints both for a draft or an archived task, and the
 outcome lists the same numbers under `## Time`. Idle time is included, and nothing reads these
-numbers to allow or refuse anything. Repeating the same task ID and verified plan preserves the
-original entry. Explain the result, why decisions changed, affected users, and any remaining limits
-in plain language. Omit local run IDs and raw log paths from the handoff.
+numbers to allow or refuse anything. When the client's hooks recorded token usage and turn times
+inside the task's time window, `stats` and the outcome also hold the tokens per stage, agent and
+model and the agent-working time per stage. Repeating the same task ID and verified plan preserves
+the original entry. Explain the result, why decisions changed, affected users, and any remaining
+limits in plain language. Omit local run IDs and raw log paths from the handoff.
 
 The coordinator writes `outcome.md` with two fixed sections:
 

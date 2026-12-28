@@ -157,6 +157,9 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
     let data = input()?;
     // A repeated Stop must be allowed before any receipts or filesystem inspection.
     if event == "stop" && data["stop_hook_active"] == true {
+        // Measurement only: the turn that went on after a blocked Stop ends here. It returns
+        // nothing, prints nothing and waits for its lock a bounded time.
+        crate::usage::record(root, event, &data);
         return Ok(0);
     }
     // Received receipts: a pre-tool call names its tool and session, a session start the hash of
@@ -172,6 +175,8 @@ pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
         _ => json!({}),
     };
     operations::activity_with(root, &format!("hook:{event}"), "received", received)?;
+    // Measurement only: it returns nothing and prints nothing, so no arm below depends on it.
+    crate::usage::record(root, event, &data);
     match event {
         "session-start" | "prompt-start" => {
             if event != "session-start" || !session_marker(root, &data).exists() {

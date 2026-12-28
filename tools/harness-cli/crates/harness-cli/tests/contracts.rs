@@ -25121,3 +25121,399 @@ fn archive_stores_timeline_and_stats_and_task_stats_reads_the_entry() {
     assert!(outcome.contains("\n## Time\n"), "{outcome}");
     assert!(outcome.contains("idle time"), "{outcome}");
 }
+
+/// Parsed rows of the measurement ledger `<runtime>/measure/ledger.jsonl`; empty without a file.
+fn ledger_rows(r: &Repo) -> Vec<Value> {
+    fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// Ledger rows of one kind.
+fn ledger_kind(r: &Repo, kind: &str) -> Vec<Value> {
+    ledger_rows(r)
+        .into_iter()
+        .filter(|row| row["kind"] == kind)
+        .collect()
+}
+
+/// One transcript line with usage, in the shape the client writes. `stamp` is its `timestamp`;
+/// without one the reader takes the time of the hook.
+fn usage_line(id: &str, stamp: Option<&str>, output: u64, text: &str) -> String {
+    let mut line = json!({"type":"assistant","sessionId":"s1","message":{"id":id,"model":"model-a","role":"assistant","content":[{"type":"text","text":text}],"usage":{"input_tokens":3,"output_tokens":output,"cache_read_input_tokens":100,"cache_creation_input_tokens":7,"service_tier":"standard"}}});
+    if let Some(stamp) = stamp {
+        line["timestamp"] = json!(stamp);
+    }
+    format!("{line}\n")
+}
+
+#[test]
+fn stop_hook_reads_new_transcript_usage_once() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let stamp = "2026-12-03T20:04:39.476Z";
+    let mut text = usage_line("msg_1", Some(stamp), 5, "first");
+    text.push_str(&usage_line("msg_1", Some(stamp), 40, "first, grown"));
+    text.push_str("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n");
+    text.push_str("not json at all\n");
+    text.push_str(&usage_line("msg_2", None, 9, "second"));
+    fs::write(&transcript, &text).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("stop", data.clone());
+    let rows = ledger_kind(&r, "usage");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let ids: std::collections::BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|row| row["message_id"].as_str())
+        .collect();
+    assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["msg_1", "msg_2"]);
+    assert_eq!(rows[1]["output_tokens"], 40, "{rows:?}");
+    assert_eq!(rows[1]["input_tokens"], 3, "{rows:?}");
+    assert_eq!(rows[1]["cache_read_input_tokens"], 100, "{rows:?}");
+    assert_eq!(rows[1]["cache_creation_input_tokens"], 7, "{rows:?}");
+    assert_eq!(rows[1]["time_unix_ms"], 1_796_328_279_476u64, "{rows:?}");
+    assert_eq!(rows[1]["client"], "claude-code", "{rows:?}");
+    assert_eq!(rows[1]["session"], "s1", "{rows:?}");
+    assert_eq!(rows[1]["agent"], "main", "{rows:?}");
+    assert_eq!(rows[1]["model"], "model-a", "{rows:?}");
+    // No timestamp on the line: the time of the hook.
+    assert!(
+        rows[2]["time_unix_ms"].as_u64().unwrap() > 1_796_328_279_476,
+        "{rows:?}"
+    );
+
+    r.hook("stop", data.clone());
+    assert_eq!(ledger_kind(&r, "usage").len(), 3);
+
+    // A line without its newline is not complete: it is read once the line is closed.
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap();
+    let line = usage_line("msg_3", None, 1, "third");
+    file.write_all(line.trim_end().as_bytes()).unwrap();
+    r.hook("stop", data.clone());
+    assert_eq!(ledger_kind(&r, "usage").len(), 3);
+    file.write_all(b"\n").unwrap();
+    r.hook("session-end", data);
+    let rows = ledger_kind(&r, "usage");
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows[3]["message_id"], "msg_3", "{rows:?}");
+}
+
+#[test]
+fn subagent_usage_is_read_at_subagent_stop_and_at_the_next_stop() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    fs::write(&transcript, usage_line("msg_main", None, 2, "main")).unwrap();
+    let subagents = folder.path().join("s1/subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    let file = |id: &str| subagents.join(format!("agent-{id}.jsonl"));
+    fs::write(file("a1"), usage_line("msg_a1", None, 11, "one")).unwrap();
+    fs::write(file("a2"), usage_line("msg_a2", None, 12, "two")).unwrap();
+    fs::write(file("a3"), usage_line("msg_a3", None, 13, "three")).unwrap();
+
+    let session = json!({"session_id":"s1","transcript_path":transcript});
+    let with = |extra: Value| {
+        let mut data = session.clone();
+        for (key, value) in extra.as_object().unwrap() {
+            data[key] = value.clone();
+        }
+        data
+    };
+    r.hook(
+        "subagent-start",
+        with(json!({"agent_id":"a1","agent_type":"compat-reviewer"})),
+    );
+    r.hook(
+        "subagent-start",
+        with(json!({"agent_id":"a2","agent_type":"explorer"})),
+    );
+    r.hook(
+        "subagent-stop",
+        with(
+            json!({"agent_id":"a1","agent_type":"compat-reviewer","agent_transcript_path":file("a1")}),
+        ),
+    );
+    let rows = ledger_kind(&r, "usage");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["agent"], "compat-reviewer", "{rows:?}");
+    assert_eq!(rows[0]["agent_id"], "a1", "{rows:?}");
+    assert_eq!(rows[0]["session"], "s1", "{rows:?}");
+    assert_eq!(rows[0]["output_tokens"], 11, "{rows:?}");
+    let starts = ledger_kind(&r, "agent-start");
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[0]["agent"], "compat-reviewer", "{starts:?}");
+    assert_eq!(starts[0]["agent_id"], "a1", "{starts:?}");
+    let ends = ledger_kind(&r, "agent-end");
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0]["agent_id"], "a1", "{ends:?}");
+
+    // The next stop reads the main transcript and every subagent file not read yet.
+    r.hook("stop", session.clone());
+    let rows = ledger_kind(&r, "usage");
+    let agent_of = |id: &str| {
+        let found: Vec<&Value> = rows.iter().filter(|row| row["message_id"] == id).collect();
+        assert_eq!(found.len(), 1, "{id}: {rows:?}");
+        found[0]["agent"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(agent_of("msg_main"), "main");
+    assert_eq!(agent_of("msg_a1"), "compat-reviewer");
+    assert_eq!(agent_of("msg_a2"), "explorer");
+    assert_eq!(agent_of("msg_a3"), "subagent");
+}
+
+#[test]
+fn a_repeated_stop_still_closes_the_turn() {
+    let r = Repo::new();
+    r.hook("prompt-start", json!({"session_id": "again"}));
+    let repeated = r.hook(
+        "stop",
+        json!({"session_id": "again", "stop_hook_active": true}),
+    );
+    assert!(repeated.status.success());
+    assert!(repeated.stdout.is_empty(), "{}", printed(&repeated));
+    let kinds: Vec<String> = ledger_rows(&r)
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["turn-start", "turn-end"]);
+}
+
+#[test]
+fn prompt_and_stop_hooks_store_turn_rows() {
+    let r = Repo::new();
+    r.hook("prompt-start", json!({"session_id":"s1","prompt":"go"}));
+    r.hook("stop", json!({"session_id":"s1"}));
+    let rows = ledger_rows(&r);
+    let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
+    assert_eq!(kinds, ["turn-start", "turn-end"], "{rows:?}");
+    for row in &rows {
+        assert_eq!(row["session"], "s1", "{rows:?}");
+        assert_eq!(row["client"], "claude-code", "{rows:?}");
+        assert!(row["time_unix_ms"].is_u64(), "{rows:?}");
+        assert!(row.get("output_tokens").is_none(), "{rows:?}");
+    }
+    assert!(rows[0]["time_unix_ms"].as_u64() <= rows[1]["time_unix_ms"].as_u64());
+}
+
+/// Every regular file under `folder`, read as text.
+fn texts_under(folder: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(texts_under(&path));
+        } else {
+            out.push(String::from_utf8_lossy(&fs::read(&path).unwrap_or_default()).into_owned());
+        }
+    }
+    out
+}
+
+#[test]
+fn measurement_never_changes_a_hook_result_and_stores_no_text() {
+    const MARKER: &str = "MARKER-TEXT-OF-A-MESSAGE";
+    let events = [
+        "prompt-start",
+        "stop",
+        "subagent-start",
+        "subagent-stop",
+        "session-end",
+    ];
+    // (stdout, exit code) of each event in a fresh checkout for one kind of transcript.
+    let run = |variant: &str| -> (Vec<(String, Option<i32>)>, Repo) {
+        let r = Repo::new();
+        let folder = r.root.join(".git/fixture-transcripts");
+        let subagents = folder.join("s1/subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        let main = folder.join("s1.jsonl");
+        let agent = subagents.join("agent-a1.jsonl");
+        match variant {
+            "valid" | "unwritable" => {
+                fs::write(&main, usage_line("msg_1", None, 5, MARKER)).unwrap();
+                fs::write(&agent, usage_line("msg_2", None, 6, MARKER)).unwrap();
+            }
+            "garbage" => {
+                fs::write(&main, b"\xff\xfe{{{ \"message\": [1,2\n\n\0\0\n").unwrap();
+                fs::write(
+                    &agent,
+                    "{\"message\":{\"id\":7,\"usage\":\"x\"}}\n[]\nnull\n",
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+        if variant == "unwritable" {
+            let runtime = r.root.join(".git/harness");
+            fs::create_dir_all(&runtime).unwrap();
+            fs::write(runtime.join("measure"), "a file where the folder should be").unwrap();
+        }
+        let data = json!({"session_id":"s1","transcript_path":main,"cwd":r.root,"prompt":MARKER,"agent_id":"a1","agent_type":"explorer","agent_transcript_path":agent,"last_assistant_message":""});
+        let root = r.root.to_string_lossy().into_owned();
+        let results = events
+            .iter()
+            .map(|event| {
+                let o = r.hook(event, data.clone());
+                (
+                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
+                    o.status.code(),
+                )
+            })
+            .collect();
+        (results, r)
+    };
+    let (valid, r) = run("valid");
+    // The valid transcripts were measured, and nothing of their text was stored.
+    assert_eq!(ledger_kind(&r, "usage").len(), 2, "{:?}", ledger_rows(&r));
+    let stored = texts_under(&r.root.join(".git/harness/measure"));
+    assert!(stored.len() >= 2, "{stored:?}");
+    assert!(
+        stored.iter().all(|text| !text.contains(MARKER)),
+        "{stored:?}"
+    );
+    for variant in ["missing", "garbage", "unwritable"] {
+        let (other, repo) = run(variant);
+        assert_eq!(other, valid, "{variant}");
+        assert!(ledger_kind(&repo, "usage").is_empty(), "{variant}");
+        if variant == "unwritable" {
+            assert!(repo.root.join(".git/harness/measure").is_file());
+        }
+    }
+}
+
+#[test]
+fn task_stats_reports_usage_and_turns_from_hook_rows() {
+    let r = Repo::new();
+    opened_draft(&r, "us");
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let mut text = usage_line("msg_1", None, 5, "one");
+    text.push_str(&usage_line("msg_1", None, 40, "one, grown"));
+    text.push_str(&usage_line("msg_2", None, 2, "two"));
+    fs::write(&transcript, text).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+    // A second draft whose time window intersects this one.
+    new_draft(&r, "other");
+
+    let stats = json_out(&r.call(&["task-stats", "--id", "us"]));
+    let usage = &stats["usage"];
+    assert_eq!(usage["available"], true, "{stats}");
+    assert_eq!(
+        usage["totals"],
+        json!({"input_tokens":6,"output_tokens":42,"cache_read_input_tokens":200,"cache_creation_input_tokens":14}),
+        "{stats}"
+    );
+    assert_eq!(usage["by_stage"][0]["stage"], "in-progress", "{stats}");
+    assert_eq!(usage["by_stage"][0]["output_tokens"], 42, "{stats}");
+    assert_eq!(usage["by_agent"][0]["agent"], "main", "{stats}");
+    assert_eq!(usage["by_model"][0]["model"], "model-a", "{stats}");
+    assert_eq!(
+        usage["coverage"],
+        json!({"clients":["claude-code"],"sessions":1,"subagents":false}),
+        "{stats}"
+    );
+    let turns = &stats["turns"];
+    assert_eq!(turns["available"], true, "{stats}");
+    assert!(turns["agent_seconds"].as_f64().unwrap() >= 0.0, "{stats}");
+    assert!(turns["waiting_seconds"].as_f64().unwrap() >= 0.0, "{stats}");
+    // The turn lies after the last task command: every stage is listed, the turn is in-progress.
+    let turn_stages: Vec<&str> = turns["by_stage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|stage| stage["stage"].as_str())
+        .collect();
+    assert_eq!(turn_stages, ["implementation", "in-progress"], "{stats}");
+    assert_eq!(turns["by_stage"][0]["agent_seconds"], 0.0, "{stats}");
+    assert_eq!(stats["overlapping_tasks"], json!(["other"]), "{stats}");
+    assert!(
+        stats["note"]
+            .as_str()
+            .unwrap()
+            .contains("Rows inside the window of two tasks count for both."),
+        "{stats}"
+    );
+    // Every earlier field is still there.
+    assert_eq!(stats["stages"][0]["stage"], "implementation", "{stats}");
+    assert_eq!(stats["events"].as_array().unwrap().len(), 3, "{stats}");
+
+    // A task without rows in its window names no usage and no turns.
+    let r = Repo::new();
+    opened_draft(&r, "none");
+    let stats = json_out(&r.call(&["task-stats", "--id", "none"]));
+    assert_eq!(
+        stats["usage"],
+        json!({"available":false,"reason":"no usage rows inside the task's time window"}),
+        "{stats}"
+    );
+    assert_eq!(
+        stats["turns"],
+        json!({"available":false,"reason":"no turn events inside the task's time window"}),
+        "{stats}"
+    );
+    assert_eq!(stats["overlapping_tasks"], json!([]), "{stats}");
+}
+
+#[test]
+fn archive_stores_usage_and_the_outcome_lists_tokens() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "fixture");
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    fs::write(&transcript, usage_line("msg_1", None, 40, "one")).unwrap();
+    let agent = folder.path().join("agent-a1.jsonl");
+    fs::write(&agent, usage_line("msg_2", None, 8, "two")).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript,"agent_id":"a1","agent_type":"explorer","agent_transcript_path":agent,"last_assistant_message":""});
+    r.hook("prompt-start", data.clone());
+    r.hook("subagent-stop", data.clone());
+    r.hook("stop", data);
+
+    let o = complete_and_archive(&r, "fixture");
+    let record = history_entry(&r, json_out(&o)["entry"].as_str().unwrap());
+    let stats = &record["stats"];
+    assert_eq!(stats["usage"]["available"], true, "{record}");
+    assert_eq!(stats["usage"]["totals"]["output_tokens"], 48, "{record}");
+    // The rows lie before `task-verify`, whose stage is implementation.
+    assert_eq!(
+        stats["usage"]["by_stage"][0]["stage"], "implementation",
+        "{record}"
+    );
+    assert_eq!(stats["usage"]["coverage"]["subagents"], true, "{record}");
+    assert_eq!(stats["turns"]["available"], true, "{record}");
+    assert_eq!(stats["overlapping_tasks"], json!([]), "{record}");
+    // The ledger stays where it is: the entry holds the summary.
+    assert_eq!(ledger_kind(&r, "usage").len(), 2);
+
+    let outcome = fs::read_to_string(dir.join("outcome.md")).unwrap();
+    assert!(outcome.contains("- implementation: "), "{outcome}");
+    assert!(outcome.contains(", agent "), "{outcome}");
+    assert!(
+        outcome.contains("- Tokens: input 6, output 48, cache read 200, cache write 14\n"),
+        "{outcome}"
+    );
+    assert!(outcome.contains("- main: output 40\n"), "{outcome}");
+    assert!(outcome.contains("- explorer: output 8\n"), "{outcome}");
+}
+
+#[test]
+fn prune_does_not_name_or_remove_the_measurement_folder() {
+    let r = Repo::new();
+    let measure = r.root.join(".git/harness/measure");
+    fs::create_dir_all(&measure).unwrap();
+    fs::write(measure.join("ledger.jsonl"), "{}\n").unwrap();
+    fs::write(measure.join("offsets.json"), "{}").unwrap();
+    let preview = prune_json(&r, &[]);
+    assert!(!preview.to_string().contains("measure"), "{preview}");
+    let applied = prune_json(&r, &["--apply"]);
+    assert!(!applied.to_string().contains("measure"), "{applied}");
+    assert!(measure.join("ledger.jsonl").is_file());
+    assert!(measure.join("offsets.json").is_file());
+}

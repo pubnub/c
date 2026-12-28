@@ -165,6 +165,11 @@ except four whose root forbids keys it does not name (`additionalProperties: fal
 
 doctor --tools, doctor --fix and the other inspect sections print other shapes and have no schema.
 
+task-stats reports usage and turns from the measurement ledger that client hooks write. Read
+usage.available and turns.available first: each is false with a reason when no row lies inside the
+task's time window, and the other keys of that object are then absent. overlapping_tasks names the
+tasks whose rows are counted here too. The numbers are measurement and gate nothing.
+
 self-check reports the state of the local host settings file in local_settings: missing, ok,
 unreadable or invalid (not JSON). In a linked worktree it is the worse of the worktree's file and
 the main checkout's. unreadable and invalid make ready false, because the host skips such a file and

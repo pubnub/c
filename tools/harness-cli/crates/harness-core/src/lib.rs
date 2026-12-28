@@ -16,6 +16,7 @@ pub mod jobs;
 pub mod json_modes;
 pub mod junit;
 pub mod machine;
+pub mod measure;
 pub mod model;
 pub mod operations;
 pub mod paths;

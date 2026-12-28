@@ -92,6 +92,13 @@ registers `session-start`, `pre-tool`, `post-edit`, `plan-approved` (`PostToolUs
 needs Claude Code 2.1.295 or later, and an older host lets the call through. The SDK's extra file
 guard `.claude/hooks/protect-files.sh` is repository-specific and is not in the template.
 
+Five of these hooks also record numbers for `task-stats`, without changing what they decide or
+print: `prompt-start` the start of a turn; `stop` the end of a turn and the token counters of the
+new lines of the session's transcript and of its subagent transcripts; `subagent-start` and
+`subagent-stop` the start and end of a subagent, the second also the counters of that subagent's
+transcript; `session-end` the same reading as `stop`. Without these hooks `task-stats` reports
+tokens and turn times as not available ([reference.md](reference.md#measurement)).
+
 The `pre-tool` matcher of the template names the host's own tools. A tool of an MCP server (named
 `mcp__<server>__<tool>`) does not reach the hook, so a server that writes files or runs commands can
 pass every gate. Tell the agents of the repository, in the instruction file that every session

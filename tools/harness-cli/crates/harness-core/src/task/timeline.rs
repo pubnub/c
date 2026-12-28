@@ -6,7 +6,11 @@
 //! and `task-assess` never names it.
 
 use super::{contract, documents};
-use crate::{cli::value, operations, Result};
+use crate::{
+    cli::value,
+    measure::{self, Entry, Interval},
+    operations, Result,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
@@ -56,8 +60,10 @@ const STAGES: [&str; 9] = [
 ];
 
 /// Fixed sentence of `task-stats` and of the archived statistics.
-const NOTE: &str =
-    "Wall time between task commands; idle time is included. Measurement, not evidence.";
+const NOTE: &str = "Wall time between task commands; idle time is included. Measurement, not evidence. Rows inside the window of two tasks count for both.";
+
+/// Stage of a ledger row after the last timeline row of a task that is not archived.
+const IN_PROGRESS: &str = "in-progress";
 
 /// One task command: when it returned, how it ended and which client session ran it. It holds no
 /// command text, no path and no document text.
@@ -262,7 +268,18 @@ fn stage_of(row: &Row) -> &'static str {
 /// counts for `handoff`, and the task is reported as archived. Idle time is inside every number.
 /// `stages` lists only stages with an interval, in the order of [`STAGES`]; `events` and `failed`
 /// count the rows that closed a stage's intervals.
-pub(super) fn stats(task_id: &str, rows: &[Row], end: Option<u64>) -> Value {
+///
+/// `usage` and `turns` come from the rows of `ledger` inside the task's time window: from the
+/// first row to `end`, and for a task that is not archived to `now`, where the time after the last
+/// row is the stage `in-progress`. `overlapping` are the other tasks whose window intersects it.
+pub(super) fn stats(
+    task_id: &str,
+    rows: &[Row],
+    end: Option<u64>,
+    now: u64,
+    ledger: &[Entry],
+    overlapping: &[String],
+) -> Value {
     let seconds = |ms: u64| ms as f64 / 1000.0;
     // (milliseconds, intervals, events, failed) per stage of STAGES.
     let mut totals = [(0u64, 0u64, 0u64, 0u64); STAGES.len()];
@@ -282,6 +299,8 @@ pub(super) fn stats(task_id: &str, rows: &[Row], end: Option<u64>) -> Value {
         total.1 += 1;
     }
     let ended = end.or(last);
+    let intervals = intervals(rows, end, now);
+    let order: Vec<&str> = STAGES.iter().copied().chain([IN_PROGRESS]).collect();
     let stages: Vec<Value> = STAGES
         .iter()
         .zip(totals)
@@ -310,10 +329,88 @@ pub(super) fn stats(task_id: &str, rows: &[Row], end: Option<u64>) -> Value {
         "events": rows,
         "sessions": sessions,
         "clients": clients,
-        "turns": {"available": false, "reason": "no turn events recorded"},
-        "usage": {"available": false, "reason": "no usage recorded for this task"},
+        "turns": measure::turns(&intervals, &order, ledger),
+        "usage": measure::usage(&intervals, &order, ledger),
+        "overlapping_tasks": overlapping,
         "note": NOTE,
     })
+}
+
+/// The task's time window as intervals with their stage: one per pair of neighbouring rows, then
+/// `handoff` to the archive time `end`, or `in-progress` to `now` for a task that is not archived.
+fn intervals(rows: &[Row], end: Option<u64>, now: u64) -> Vec<Interval> {
+    let part = |start: u64, end: u64, stage: &str| Interval {
+        start,
+        end: end.max(start),
+        stage: stage.to_owned(),
+    };
+    let mut out: Vec<Interval> = rows
+        .windows(2)
+        .map(|pair| {
+            part(
+                pair[0].time_unix_ms,
+                pair[1].time_unix_ms,
+                stage_of(&pair[1]),
+            )
+        })
+        .collect();
+    if let Some(last) = rows.last().map(|row| row.time_unix_ms) {
+        match end {
+            Some(end) => out.push(part(last, end, "handoff")),
+            None => out.push(part(last, now, IN_PROGRESS)),
+        }
+    }
+    out
+}
+
+/// Ids of the other tasks of this checkout whose time window intersects `start` to `end`: live
+/// timeline records (first row to `now`) and archive entries with a timeline (first row to the
+/// completion time). Sorted, each id once.
+fn overlapping(root: &Path, task_id: &str, start: u64, end: u64, now: u64) -> Vec<String> {
+    let first = |rows: &[Row]| rows.first().map(|row| row.time_unix_ms);
+    let mut ids = std::collections::BTreeSet::new();
+    let live = crate::state::directory(root).join("records").join(KIND);
+    for file in fs::read_dir(live).into_iter().flatten().flatten() {
+        let path = file.path();
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let record = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
+        if let Some(from) = record.and_then(|record| first(&record.events)) {
+            if id != task_id && from <= end && now >= start {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    let archive = operations::shared_dir(root).join("history");
+    for file in fs::read_dir(archive).into_iter().flatten().flatten() {
+        let Some(entry) = fs::read(file.path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            continue;
+        };
+        let rows: Option<Vec<Row>> = serde_json::from_value(entry["timeline"].clone()).ok();
+        let window = rows
+            .and_then(|rows| first(&rows))
+            .zip(entry["completed_at_ms"].as_u64());
+        if let (Some(id), Some((from, to))) = (entry["task_id"].as_str(), window) {
+            if id != task_id && from <= end && to >= start {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    ids.into_iter().collect()
+}
+
+/// The statistics of the task's rows with the checkout's ledger and the overlapping tasks.
+fn measured(root: &Path, task_id: &str, rows: &[Row], end: Option<u64>) -> Value {
+    let now = measure::now_ms();
+    let start = rows.first().map_or(0, |row| row.time_unix_ms);
+    let others = overlapping(root, task_id, start, end.unwrap_or(now), now);
+    stats(task_id, rows, end, now, &measure::entries(root), &others)
 }
 
 /// `(timeline, stats)` of the task at `input` for its archive entry, completed at `end`; the
@@ -322,7 +419,7 @@ pub(super) fn archived(root: &Path, input: &str, task_id: &str, end: u64) -> (Va
     let Some(rows) = rows(root, input) else {
         return (Value::Null, Value::Null);
     };
-    let mut stats = stats(task_id, &rows, Some(end));
+    let mut stats = measured(root, task_id, &rows, Some(end));
     if let Some(object) = stats.as_object_mut() {
         object.remove("events");
     }
@@ -343,7 +440,7 @@ fn duration_text(seconds: f64) -> String {
 /// it is wall time. None without a timeline.
 pub(super) fn outcome_section(root: &Path, input: &str, task_id: &str) -> Option<String> {
     let rows = rows(root, input)?;
-    Some(section(&stats(task_id, &rows, None)))
+    Some(section(&measured(root, task_id, &rows, None)))
 }
 
 fn section(stats: &Value) -> String {
@@ -351,8 +448,15 @@ fn section(stats: &Value) -> String {
     for stage in stats["stages"].as_array().into_iter().flatten() {
         let events = stage["events"].as_u64().unwrap_or(0);
         let failed = stage["failed"].as_u64().unwrap_or(0);
+        // Agent-working time of the stage, when turn times were recorded.
+        let agent = stats["turns"]["by_stage"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|turns| turns["stage"] == stage["stage"])
+            .and_then(|turns| turns["agent_seconds"].as_f64());
         out.push_str(&format!(
-            "- {}: {}, {events} {}{}\n",
+            "- {}: {}, {events} {}{}{}\n",
             stage["stage"].as_str().unwrap_or("?"),
             duration_text(stage["wall_seconds"].as_f64().unwrap_or(0.0)),
             if events == 1 { "command" } else { "commands" },
@@ -360,13 +464,37 @@ fn section(stats: &Value) -> String {
                 format!(" ({failed} failed)")
             } else {
                 String::new()
-            }
+            },
+            agent.map_or_else(String::new, |seconds| format!(
+                ", agent {}",
+                duration_text(seconds)
+            ))
         ));
     }
     out.push_str(&format!(
-        "- Total: {}\n\nWall time between task commands; idle time is included.\n",
+        "- Total: {}\n",
         duration_text(stats["wall_seconds"].as_f64().unwrap_or(0.0))
     ));
+    let usage = &stats["usage"];
+    if usage["available"] == true {
+        let count = |value: &Value, name: &str| value[name].as_u64().unwrap_or(0);
+        let totals = &usage["totals"];
+        out.push_str(&format!(
+            "- Tokens: input {}, output {}, cache read {}, cache write {}\n",
+            count(totals, "input_tokens"),
+            count(totals, "output_tokens"),
+            count(totals, "cache_read_input_tokens"),
+            count(totals, "cache_creation_input_tokens")
+        ));
+        for agent in usage["by_agent"].as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "- {}: output {}\n",
+                agent["agent"].as_str().unwrap_or("?"),
+                count(agent, "output_tokens")
+            ));
+        }
+    }
+    out.push_str("\nWall time between task commands; idle time is included.\n");
     out
 }
 
@@ -396,9 +524,9 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32> {
     }
     let input = documents::drafts_root(root).join(&id).join("task.json");
     let result = match rows(root, &input.to_string_lossy()) {
-        Some(rows) => stats(&id, &rows, None),
+        Some(rows) => measured(root, &id, &rows, None),
         None => match newest_archived(root, &id) {
-            Some((rows, end)) => stats(&id, &rows, Some(end)),
+            Some((rows, end)) => measured(root, &id, &rows, Some(end)),
             None => return Err(format!("no timeline recorded for {id}").into()),
         },
     };
@@ -409,6 +537,13 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The statistics of `rows` with an empty ledger and no other task, at the time of the last
+    /// row.
+    fn stats(task_id: &str, rows: &[Row], end: Option<u64>) -> Value {
+        let now = rows.last().map_or(0, |row| row.time_unix_ms);
+        super::stats(task_id, rows, end, now, &[], &[])
+    }
 
     fn row(time: u64, event: &str, result: &str, stage: Option<&str>) -> Row {
         Row {
@@ -512,5 +647,119 @@ mod tests {
         assert!(text.contains("- plan: 1 h 12 min, 1 command\n"), "{text}");
         assert!(text.contains("- Total: 1 h 12 min\n"), "{text}");
         assert!(text.contains("idle time is included"), "{text}");
+    }
+
+    fn ledger() -> Vec<Entry> {
+        let usage = |id: &str, time: u64, agent: &str, out: u64| {
+            measure::usage_row(
+                time,
+                "claude-code",
+                "one",
+                agent,
+                None,
+                Some("m"),
+                id,
+                [1, out, 0, 0],
+            )
+            .to_string()
+        };
+        let moment = |kind: &str, time: u64| {
+            measure::event_row(kind, time, "claude-code", "one", None).to_string()
+        };
+        measure::parse(
+            &[
+                usage("before", 500, "main", 1_000),
+                usage("a", 2_000, "main", 10),
+                usage("b", 8_000, "explorer", 20),
+                usage("c", 14_000, "main", 30),
+                moment("turn-start", 5_000),
+                moment("turn-end", 7_000),
+                moment("turn-start", 13_000),
+                moment("turn-end", 15_000),
+            ]
+            .join("\n"),
+        )
+    }
+
+    #[test]
+    fn ledger_rows_count_for_the_stage_of_their_interval() {
+        let others = ["other".to_owned()];
+        let live = super::stats("t", &fixture(), None, 16_000, &ledger(), &others);
+        let stages = |value: &Value, key: &str| -> Vec<(String, f64)> {
+            value["by_stage"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["stage"].as_str().unwrap().to_owned(),
+                        row[key].as_f64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let named = |rows: &[(&str, f64)]| -> Vec<(String, f64)> {
+            rows.iter()
+                .map(|(name, n)| ((*name).to_owned(), *n))
+                .collect()
+        };
+        assert_eq!(live["usage"]["totals"]["output_tokens"], 60, "{live}");
+        assert_eq!(
+            stages(&live["usage"], "output_tokens"),
+            named(&[("intent", 10.0), ("plan", 20.0), ("in-progress", 30.0)])
+        );
+        assert_eq!(
+            stages(&live["turns"], "agent_seconds"),
+            named(&[
+                ("intent", 0.0),
+                ("plan", 2.0),
+                ("red", 0.0),
+                ("implementation", 0.0),
+                ("verification", 0.0),
+                ("in-progress", 2.0),
+            ])
+        );
+        assert_eq!(live["turns"]["agent_seconds"], 4.0, "{live}");
+        assert_eq!(live["turns"]["waiting_seconds"], 11.0, "{live}");
+        assert_eq!(live["overlapping_tasks"], json!(["other"]), "{live}");
+        // The time after the last row is no stage of the wall time.
+        assert_eq!(live["ended_at_ms"], 12_500, "{live}");
+        assert_eq!(live["stages"].as_array().unwrap().len(), 5, "{live}");
+
+        // Archived: the time after the last row is handoff, to the archive time and no further.
+        let archived = super::stats("t", &fixture(), Some(13_500), 99_000, &ledger(), &[]);
+        assert_eq!(
+            archived["usage"]["totals"]["output_tokens"], 30,
+            "{archived}"
+        );
+        assert_eq!(
+            stages(&archived["turns"], "agent_seconds").last().unwrap(),
+            &("handoff".to_owned(), 0.5)
+        );
+    }
+
+    #[test]
+    fn the_outcome_section_adds_agent_time_and_tokens_when_recorded() {
+        let text = section(&super::stats("t", &fixture(), None, 16_000, &ledger(), &[]));
+        assert!(
+            text.contains("- plan: 5 s, 1 command, agent 2 s\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- intent: 3 s, 2 commands (1 failed), agent 0 s\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "- Total: 12 s\n- Tokens: input 3, output 60, cache read 0, cache write 0\n- main: output 40\n- explorer: output 20\n\nWall time"
+            ),
+            "{text}"
+        );
+        // Without ledger rows the section is as before.
+        let plain = section(&stats("t", &fixture(), None));
+        assert!(
+            !plain.contains("agent") && !plain.contains("Tokens"),
+            "{plain}"
+        );
     }
 }

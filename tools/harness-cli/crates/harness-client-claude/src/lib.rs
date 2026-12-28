@@ -14,6 +14,7 @@ mod hooks;
 #[doc(hidden)]
 pub use hooks::{pre_tool_decision, PreToolVerdict};
 mod installation;
+mod usage;
 pub struct Claude;
 pub static CLAUDE: Claude = Claude;
 impl extensions::ClientAdapter for Claude {

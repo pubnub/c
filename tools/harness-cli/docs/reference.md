@@ -149,13 +149,13 @@ profile and stage descriptions and result semantics.
 
 These commands measure; none of them is verification evidence. Each reads only what it is given.
 
-| Command                                                      | Input                                                                                                   | Output                                                                                                                                                         | Does not prove                                                      |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `compare --input FILE [--output FILE]`                       | `{"cases":[{"id","plain":[argv],"filtered":[argv],"exit_code","required_strings"}]}`                    | Per command: `bytes`, `seconds`, `exit_code`, `information_checks_passed`, `missing_strings`, `sha256`; per case `byte_reduction_percent`; `all_checks_passed` | Token counts; that the two outputs mean the same                    |
-| `cost-report --input FILE [--output FILE]`                   | `{"attempts":[{"task","strategy","cost_usd","verified"}]}`                                              | Per strategy: `total_cost_usd`, `verified_tasks`, `cost_per_verified_task_usd`                                                                                 | That the supplied `verified` flags are true                         |
-| `usage-report --input FILE…`                                 | Transcript files, one JSON object per line with `message.id` and `message.usage`                        | Input, output, cache-read and cache-creation tokens; for a repeated message id the largest value is taken                                                      | Billing; requests not in the supplied files                         |
-| `timings [--limit N] [--steps --run RUN --stage ID --top N]` | Run records in the runtime folder                                                                       | Per run `wall_seconds` and `stage_seconds_sum`; with `--steps`, the slowest steps                                                                              | That the sum of stage seconds is elapsed time; use `wall_seconds`   |
-| `task-stats --id TASK`                                       | The timeline record of the draft `TASK`, else the newest archive entry of that id that holds a timeline | Per stage `wall_seconds`, `intervals`, `events` and `failed`; the rows as `events`; `sessions` and `clients`; `turns` and `usage` as not available             | Working time: idle time between two commands is inside every number |
+| Command                                                      | Input                                                                                                                                           | Output                                                                                                                                                                                                                                     | Does not prove                                                                                          |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `compare --input FILE [--output FILE]`                       | `{"cases":[{"id","plain":[argv],"filtered":[argv],"exit_code","required_strings"}]}`                                                            | Per command: `bytes`, `seconds`, `exit_code`, `information_checks_passed`, `missing_strings`, `sha256`; per case `byte_reduction_percent`; `all_checks_passed`                                                                             | Token counts; that the two outputs mean the same                                                        |
+| `cost-report --input FILE [--output FILE]`                   | `{"attempts":[{"task","strategy","cost_usd","verified"}]}`                                                                                      | Per strategy: `total_cost_usd`, `verified_tasks`, `cost_per_verified_task_usd`                                                                                                                                                             | That the supplied `verified` flags are true                                                             |
+| `usage-report --input FILE…`                                 | Transcript files, one JSON object per line with `message.id` and `message.usage`                                                                | Input, output, cache-read and cache-creation tokens; for a repeated message id the largest value is taken                                                                                                                                  | Billing; requests not in the supplied files                                                             |
+| `timings [--limit N] [--steps --run RUN --stage ID --top N]` | Run records in the runtime folder                                                                                                               | Per run `wall_seconds` and `stage_seconds_sum`; with `--steps`, the slowest steps                                                                                                                                                          | That the sum of stage seconds is elapsed time; use `wall_seconds`                                       |
+| `task-stats --id TASK`                                       | The timeline record of the draft `TASK`, else the newest archive entry of that id that holds a timeline; the measurement ledger of the checkout | Per stage `wall_seconds`, `intervals`, `events` and `failed`; the rows as `events`; `sessions` and `clients`; `usage` (tokens in total, per stage, agent and model), `turns` (agent and waiting seconds per stage) and `overlapping_tasks` | Billing; requests outside the recorded sessions; clients without a reader. Wall time includes idle time |
 
 `compare` runs both commands of each case, one after the other, and exits 1 when a case misses its
 exit code or a required string. With `cmp.json`:
@@ -211,6 +211,40 @@ neighbouring rows for the stage of the later row. The timeline is measurement on
 it to allow or refuse anything, a row that cannot be stored is dropped without changing the
 command's result, and an unreadable record is no gap.
 
+The Claude Code hooks also store numbers in a ledger of the checkout,
+`<runtime>/measure/ledger.jsonl`: `prompt-start` and `stop` the start and end of a turn,
+`subagent-start` and `subagent-stop` the start and end of a subagent, and `stop`, `subagent-stop`
+and `session-end` one row per model response that is new in the session's transcript and in its
+subagent transcripts, with the response's time, message id, model name and four token counters.
+`<runtime>/measure/offsets.json` keeps how far each transcript was read. No text of a message, a
+tool input or a prompt is stored. `task-stats` reports the rows inside the task's time window, from
+its first timeline row to its last, to the archive time of an archived task and to now for a task
+that is not archived:
+
+- `usage`: `totals`, `by_stage`, `by_agent` (`main` and each subagent type) and `by_model`, each
+  with `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`,
+  and `coverage` with the clients, the number of sessions and whether subagent rows are among them.
+  A message id that was read twice counts once, with the largest value of each counter.
+- `turns`: `agent_seconds` and `waiting_seconds` in total and per stage. A turn runs from a prompt
+  to the last end of turn before the next prompt of that session. Agent time is the part of the
+  turns inside a stage's intervals and waiting time is the rest.
+- `overlapping_tasks`: the other tasks whose time window intersects this one. A row inside the
+  window of two tasks counts for both.
+
+A row after the last task command of a task that is not archived has the stage `in-progress`.
+Without a row inside the window, `usage` or `turns` is `{"available": false, "reason": …}`; the
+harness never estimates. `task-archive` stores the same summary in the entry's `stats`, and the
+outcome adds the agent time to each stage line of `## Time` and a `Tokens` line with one line per
+agent.
+
+What these numbers do not prove: they are the counters that the client wrote into its transcripts,
+not a bill; requests of sessions whose hooks did not run in this checkout are missing, and so are
+requests of a client that has no reader (only Claude Code has one); a session that was killed before
+its next `stop` leaves its last responses unread until a later hook of that session runs; and a turn
+that goes on after a `stop` hook asked the agent to continue is counted only to that `stop`. Like
+the timeline, the ledger is measurement only: no hook decision, hook output, exit code or command
+result depends on it, and a row that cannot be stored is dropped.
+
 ## Retention of runtime folders
 
 ```text
@@ -248,6 +282,9 @@ renames a larger `activity.jsonl` to `activity.jsonl.YYYYMMDD` (UTC) and does no
 task is open. `prune` never removes a rotated file, and `activity`, `self-check` and review receipts
 read only the current file. A failed removal keeps the entry, is reported on stderr and does not
 change the exit code. An invalid number exits 2.
+
+`prune` does not list or remove `<runtime>/measure/`. The ledger grows by one short line per model
+response and per turn or subagent boundary, a few hundred bytes each, and nothing shortens it.
 
 ## Legacy and special-purpose commands
 
