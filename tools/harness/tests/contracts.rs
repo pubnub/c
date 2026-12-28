@@ -12032,3 +12032,180 @@ fn cursor_self_check_reports_every_hook_of_the_repository_as_registered() {
         assert!(hooks.contains_key(event), "{event}");
     }
 }
+
+/// Run the launcher of `f` with the hook word `word` and `input` on standard input, as `client`.
+/// Gives the exit code and the standard output.
+#[cfg(unix)]
+fn launcher_hook_as(
+    f: &LauncherFixture,
+    client: Option<&str>,
+    word: &str,
+    input: &str,
+) -> (Option<i32>, String) {
+    use std::io::Write;
+    let mut command = bash_command();
+    command
+        .arg(&f.launcher)
+        .args(["hook", word])
+        .env_remove("HARNESS_BIN")
+        .env_remove("HARNESS_STALE_OK")
+        .env_remove("HARNESS_AUTO_BOOTSTRAP")
+        .env_remove("HARNESS_CONFIG")
+        .env_remove("HARNESS_CLIENT");
+    if let Some(client) = client {
+        command.env("HARNESS_CLIENT", client);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A word that reads no input may end before the write: a closed pipe is no failure here.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+/// One Cursor input per hook event with the word of the event's own command.
+#[cfg(unix)]
+fn cursor_launcher_inputs() -> Vec<(&'static str, String)> {
+    let tool = |tool: &str, command: &str| {
+        json!({"hook_event_name":"preToolUse","cursor_version":"3.36.16","tool_name":tool,"tool_input":{"command":command,"file_path":"/work/a.c"}}).to_string()
+    };
+    let event = |name: &str| json!({"hook_event_name":name,"cursor_version":"3.36.16"}).to_string();
+    vec![
+        ("pre-tool", tool("Write", "")),
+        ("pre-tool", tool("Shell", "git status --short")),
+        ("pre-tool", tool("Shell", "bash tools/harness.sh bootstrap")),
+        ("pre-tool", tool("Read", "")),
+        ("pre-tool", tool("Task", "")),
+        ("session-start", event("sessionStart")),
+        ("prompt-start", event("beforeSubmitPrompt")),
+        ("post-edit", event("postToolUse")),
+        ("stop", event("stop")),
+        ("subagent-start", event("subagentStart")),
+        ("subagent-stop", event("subagentStop")),
+        ("session-end", event("sessionEnd")),
+    ]
+}
+
+/// With the binary missing, the one hook command of Cursor answers each event as the command
+/// with the word of that event does.
+#[cfg(unix)]
+#[test]
+fn a_missing_binary_answers_the_one_cursor_hook_command_by_the_event_name() {
+    let f = LauncherFixture::new();
+    fs::remove_file(&f.binary).unwrap();
+    let denial = "{\"permission\":\"deny\",\"agent_message\":\"Harness unavailable. Run `bash tools/harness.sh bootstrap` first. Until then only reads and that command are allowed.\"}\n";
+    for (index, (word, input)) in cursor_launcher_inputs().into_iter().enumerate() {
+        let by_word = launcher_hook_as(&f, Some("cursor"), word, &input);
+        // Guard: what the word of the event answers today.
+        match index {
+            0 | 1 | 4 => assert_eq!(by_word, (Some(0), denial.to_owned()), "{input}"),
+            2 | 3 => assert_eq!(by_word, (Some(0), String::new()), "{input}"),
+            _ => assert_eq!(by_word.0, Some(0), "{input}"),
+        }
+        assert_eq!(
+            launcher_hook_as(&f, Some("cursor"), "event", &input),
+            by_word,
+            "{word}: {input}"
+        );
+    }
+    // A name that no word stands for, or no name: silent.
+    for input in [
+        json!({"hook_event_name":"afterFileEdit","tool_name":"Write"}).to_string(),
+        json!({"tool_name":"Write"}).to_string(),
+    ] {
+        assert_eq!(
+            launcher_hook_as(&f, Some("cursor"), "event", &input),
+            (Some(0), String::new()),
+            "{input}"
+        );
+    }
+    // An input that cannot be read names no event: refused, as the tool call word refuses it.
+    assert_eq!(
+        launcher_hook_as(&f, Some("cursor"), "event", "{ not json"),
+        launcher_hook_as(&f, Some("cursor"), "pre-tool", "{ not json")
+    );
+    assert_eq!(
+        launcher_hook_as(&f, Some("cursor"), "event", "{ not json"),
+        (Some(2), String::new())
+    );
+    // For the other clients the word is silent, whatever the input names.
+    let write = cursor_launcher_inputs().remove(0).1;
+    for client in [None, Some("claude"), Some("codex")] {
+        assert_eq!(
+            launcher_hook_as(&f, client, "event", &write),
+            (Some(0), String::new()),
+            "{client:?}"
+        );
+    }
+}
+
+/// With a binary, the one hook command of Cursor reaches the binary under the word of the event
+/// and with the bytes of the input; a stale binary is treated as under that word.
+#[cfg(unix)]
+#[test]
+fn the_one_cursor_hook_command_runs_the_binary_with_the_word_of_the_event_name() {
+    let f = LauncherFixture::new();
+    // The stand-in binary prints its arguments and then its standard input.
+    write_exec(&f.binary, "#!/usr/bin/env bash\nprintf '%s|' \"$@\"\ncat\n");
+    let root = fs::canonicalize(f.r.root()).unwrap();
+    let ran = |word: &str, input: &str| format!("--root|{}|hook|{word}|{input}", root.display());
+    let normal = |answer: (Option<i32>, String)| -> (Option<i32>, String) {
+        let seen = fs::canonicalize(f.r.root()).unwrap();
+        (
+            answer.0,
+            answer.1.replace(
+                &f.r.root().display().to_string(),
+                &seen.display().to_string(),
+            ),
+        )
+    };
+    for (word, input) in cursor_launcher_inputs() {
+        // A line end after the input and one inside it reach the binary unchanged.
+        let input = format!("{input}\n\n");
+        let by_word = normal(launcher_hook_as(&f, Some("cursor"), word, &input));
+        assert_eq!(by_word, (Some(0), ran(word, &input)), "{word}");
+        assert_eq!(
+            normal(launcher_hook_as(&f, Some("cursor"), "event", &input)),
+            by_word,
+            "{word}"
+        );
+    }
+    // A name that no word stands for is left to the binary, under the word `event`.
+    let unknown = json!({"hook_event_name":"afterFileEdit"}).to_string();
+    assert_eq!(
+        normal(launcher_hook_as(&f, Some("cursor"), "event", &unknown)),
+        (Some(0), ran("event", &unknown))
+    );
+    // The other clients: silent, and the binary is not started.
+    for client in [None, Some("claude"), Some("codex")] {
+        assert_eq!(
+            launcher_hook_as(&f, client, "event", &unknown),
+            (Some(0), String::new()),
+            "{client:?}"
+        );
+    }
+    // Stale binary: the stop notice, silence for the subagent events, the binary for the others.
+    fs::write(&f.top, "fn main() { /* changed */ }\n").unwrap();
+    for (word, input) in cursor_launcher_inputs() {
+        let by_word = normal(launcher_hook_as(&f, Some("cursor"), word, &input));
+        match word {
+            "stop" => assert!(by_word.1.contains("Harness binary is stale"), "{by_word:?}"),
+            "subagent-start" | "subagent-stop" => {
+                assert_eq!(by_word, (Some(0), String::new()), "{word}");
+            }
+            _ => assert_eq!(by_word, (Some(0), ran(word, &input)), "{word}"),
+        }
+        assert_eq!(
+            normal(launcher_hook_as(&f, Some("cursor"), "event", &input)),
+            by_word,
+            "{word}"
+        );
+    }
+}

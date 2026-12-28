@@ -150,8 +150,9 @@ const STALE_NOTICE: &str = "The installed harness binary is older than its sourc
 /// - `c`: Loaded repository policy.
 /// - `event`: Hook name, or structured lifecycle event for telemetry.
 pub fn hook(root: &Path, c: &Config, event: &str) -> Result<i32> {
-    // The word of another client's usage hook: nothing to do here, and nothing is read.
-    if event == "model-request" {
+    // The word of another client's usage hook, or the word under which another client names
+    // its event in the input: nothing to do here, and nothing is read.
+    if matches!(event, "model-request" | "event") {
         return Ok(0);
     }
     if event == "plan-approved" {
@@ -1261,8 +1262,9 @@ fn repair_launcher_call(command: &str) -> bool {
 /// - `event`: Hook name from the command line.
 /// - `error`: Policy load error text.
 pub fn degraded(root: &Path, event: &str, error: &str) -> Result<i32> {
-    // The word of another client's usage hook: nothing to do here.
-    if event == "model-request" {
+    // The word of another client's usage hook, or the word under which another client names
+    // its event in the input: nothing to do here.
+    if matches!(event, "model-request" | "event") {
         return Ok(0);
     }
     let mut raw = String::new();

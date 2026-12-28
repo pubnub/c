@@ -177,6 +177,38 @@ if [ "${1:-}" = bootstrap ]; then
     fi
 fi
 if [ -n "${HARNESS_BIN:-}" ]; then BIN="$HARNESS_BIN"; fi
+# Cursor approves hook commands one by one and cannot ask about a command whose event fires after
+# the turn ended, so its hooks file gives every event one command text: `hook event`. The input
+# names the event. The launcher decides by the hook word in several places below, so it reads the
+# input here, puts the word of the named event in place of `event` and gives the same bytes back as
+# standard input. A name that no word stands for keeps the word `event`.
+EVENT_UNREADABLE=0
+if [ "${1:-}" = hook ] && [ "${2:-}" = event ]; then
+    # For every other client the word means nothing: silent, and nothing is read.
+    if [ "${HARNESS_CLIENT:-}" != cursor ]; then exit 0; fi
+    # The marker keeps the line ends that a command substitution would drop.
+    HOOK_INPUT="$(cat; printf x)"
+    HOOK_INPUT="${HOOK_INPUT%x}"
+    if name="$(printf '%s' "$HOOK_INPUT" | jq -r '.hook_event_name // empty | strings' 2>/dev/null)"; then
+        case "$name" in
+            sessionStart) word=session-start;;
+            beforeSubmitPrompt) word=prompt-start;;
+            preToolUse) word=pre-tool;;
+            postToolUse) word=post-edit;;
+            stop) word=stop;;
+            subagentStart) word=subagent-start;;
+            subagentStop) word=subagent-stop;;
+            sessionEnd) word=session-end;;
+            *) word=event;;
+        esac
+        shift 2
+        set -- hook "$word" "$@"
+    else
+        # jq is missing or the input is no JSON object: the event is not known.
+        EVENT_UNREADABLE=1
+    fi
+    exec < <(printf '%s' "$HOOK_INPUT")
+fi
 unavailable() {
     if [ "${1:-}" = hook ]; then
         case "${2:-}" in
@@ -223,6 +255,14 @@ unavailable() {
                 printf '%s\n' '{"systemMessage":"Harness binary missing or stale; verification is unavailable. Run bash tools/harness.sh bootstrap before implementation verification. This notice does not block a read-only response or establish verified completion."}'
                 exit 0;;
             session-end|subagent-start|subagent-stop|plan-approved|model-request) exit 0;;
+            event)
+                # Cursor input whose event has no word. An input that could not be read may be a
+                # tool call: refuse it as `pre-tool` does.
+                if [ "$EVENT_UNREADABLE" = 1 ]; then
+                    echo 'BLOCKED: harness unavailable; jq is missing or the hook input is invalid.' >&2
+                    exit 2
+                fi
+                exit 0;;
             *) echo 'BLOCKED: unknown hook event' >&2; exit 2;;
         esac
         printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"Harness binary missing or stale. Run tools/harness.sh bootstrap before coding; verification is unavailable."}}\n' "$event"
@@ -304,7 +344,7 @@ if [ "$STALE" = 1 ]; then
                 printf '%s\n' '{"systemMessage":"Harness binary is stale. Maintenance may continue with installed guards; bootstrap before verification or a verified-completion claim."}'
                 exit 0
             fi
-            if [ "${2:-}" = subagent-start ] || [ "${2:-}" = subagent-stop ] || [ "${2:-}" = plan-approved ] || [ "${2:-}" = model-request ]; then
+            if [ "${2:-}" = subagent-start ] || [ "${2:-}" = subagent-stop ] || [ "${2:-}" = plan-approved ] || [ "${2:-}" = model-request ] || { [ "${2:-}" = event ] && [ "$EVENT_UNREADABLE" = 0 ]; }; then
                 # An older binary rejects this event; the rules resume after bootstrap.
                 exit 0
             fi

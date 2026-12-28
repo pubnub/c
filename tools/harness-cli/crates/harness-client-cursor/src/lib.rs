@@ -12,7 +12,7 @@
 //! of a subagent's transcript were seen in a live session of Cursor 3.36.16. Not seen: an answer
 //! on `subagentStart` and on `subagentStop`, and whether the subagent's transcript is complete
 //! when `subagentStop` fires. Token usage of a subagent is not available from Cursor.
-use harness_core::{extensions, Config, Result};
+use harness_core::{extensions, operations, policy_path, Config, Result};
 use serde_json::Value;
 use std::{
     env, fs,
@@ -33,11 +33,15 @@ impl extensions::ClientAdapter for Cursor {
     }
     /// Translate the Cursor input on standard input, judge it as the shared decisions do and
     /// answer in the shape Cursor reads. `plan-approved` and `model-request` have no Cursor event.
+    /// Under the word `event` the input names its event (see [`named`]).
     fn hook(&self, root: &Path, c: &Config, event: &str) -> Result<i32> {
         if matches!(event, "plan-approved" | "model-request") {
             return Ok(0);
         }
         let data = harness_client_claude::input()?;
+        let Some(event) = named(root, event, &data) else {
+            return Ok(0);
+        };
         // Measurement only: it returns nothing and prints nothing.
         usage::record(root, event, &data);
         answer(root, event, &data, &|input| {
@@ -52,6 +56,15 @@ impl extensions::ClientAdapter for Cursor {
         let mut raw = String::new();
         let _ = io::stdin().read_to_string(&mut raw);
         let data: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let one_command = event == ONE_COMMAND;
+        let Some(event) = named(root, event, &data) else {
+            return Ok(0);
+        };
+        if one_command && event != "pre-tool" && !policy_path(root).exists() {
+            // Without the policy file only a tool call is judged; the word of every other
+            // event gets the notice of the shared CLI, and so does the event named in the input.
+            return harness_core::cli::missing_policy_notice(root, event);
+        }
         usage::record(root, event, &data);
         answer(root, event, &data, &|input| {
             harness_client_claude::degraded_event(root, event, error, input)
@@ -60,6 +73,28 @@ impl extensions::ClientAdapter for Cursor {
     fn self_check(&self, root: &Path, c: &Config) -> Result<Value> {
         installation::self_check(root, c)
     }
+}
+
+/// The word that stands for "the input names the event". Cursor approves hook commands one by
+/// one and cannot ask for the approval of a command whose event fires after the turn ended, so a
+/// checkout registers one command text for every event.
+const ONE_COMMAND: &str = "event";
+
+/// The hook word to answer: `event` itself, or under the word `event` the word of the Cursor
+/// event that `hook_event_name` of `data` names. A name that is missing or that no word stands
+/// for gives none: the activity row `hook:event` with the status `unknown-cursor-event` is
+/// stored, and the caller ends silently with exit code 0.
+fn named<'a>(root: &Path, event: &'a str, data: &Value) -> Option<&'a str> {
+    if event != ONE_COMMAND {
+        return Some(event);
+    }
+    let word = data["hook_event_name"]
+        .as_str()
+        .and_then(installation::word);
+    if word.is_none() {
+        let _ = operations::activity(root, "hook:event", "unknown-cursor-event");
+    }
+    word
 }
 
 /// Answer `event` for the Cursor input `data`: translate it, run `judge` on what it becomes and

@@ -26492,11 +26492,12 @@ fn cursor_hooks_template_names_every_hook_word() {
     let keys: Vec<&String> = template.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["hooks", "version"]);
     assert_eq!(template["version"], 1);
-    for (event, word) in CURSOR_HOOK_WORDS {
+    // One command text for every event: the input names the event.
+    for (event, _) in CURSOR_HOOK_WORDS {
         let entries = template["hooks"][event].as_array().expect(event);
         assert_eq!(entries.len(), 1, "{event}");
-        let command = format!("env HARNESS_CLIENT=cursor bash \"<launcher>\" hook {word}");
-        assert_eq!(entries[0]["command"], command.as_str(), "{event}");
+        let command = "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event";
+        assert_eq!(entries[0]["command"], command, "{event}");
         let fail_closed = entries[0].get("failClosed").cloned();
         if event == "preToolUse" {
             assert_eq!(fail_closed, Some(json!(true)), "{event}");
@@ -26560,4 +26561,338 @@ fn cursor_self_check_reports_the_registered_hooks() {
         broken["hooks"]["preToolUse"]["configured"], false,
         "{broken}"
     );
+}
+
+/// `cursor_hook` with further environment variables for the hook process.
+fn cursor_hook_with(r: &Repo, event: &str, data: Value, vars: &[(&str, &str)]) -> Output {
+    let mut input = json!({"conversation_id":"cu1","generation_id":"gen1","model":"model-c","session_id":"cu1","cursor_version":"3.36.16","workspace_roots":[r.root],"user_email":"dev@example.invalid","transcript_path":null});
+    for (key, value) in data.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    let mut command = r.command();
+    command
+        .args(["hook", event])
+        .env("HARNESS_CLIENT", "cursor")
+        .env("HOME", cursor_home(r))
+        .env_remove("CURSOR_TRANSCRIPT_PATH");
+    for (key, value) in vars {
+        command.env(key, value);
+    }
+    let mut p = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    p.stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    p.wait_with_output().unwrap()
+}
+
+/// One Cursor input per hook event, with the word that the event's own command carries. The data
+/// is chosen so that the events answer: a denied shell command, a session context, a stop that
+/// asks for a continuation and a usage row.
+fn cursor_event_inputs(r: &Repo) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "session-start",
+            json!({"hook_event_name":"sessionStart","composer_mode":"agent","is_background_agent":false}),
+        ),
+        (
+            "prompt-start",
+            json!({"hook_event_name":"beforeSubmitPrompt","prompt":"p","attachments":[]}),
+        ),
+        (
+            "pre-tool",
+            json!({"hook_event_name":"preToolUse","tool_name":"Shell","tool_use_id":"u1","tool_input":{"command":"HARNESS_CLIENT=none bash tools/harness.sh self-check","cwd":"","timeout":30000}}),
+        ),
+        (
+            "pre-tool",
+            json!({"hook_event_name":"preToolUse","tool_name":"Write","tool_use_id":"w1","tool_input":{"file_path":r.root.join("docs/scratch.md"),"content":"x\n"}}),
+        ),
+        (
+            "post-edit",
+            json!({"hook_event_name":"postToolUse","tool_name":"Write","tool_use_id":"w1","tool_input":{"file_path":r.root.join("docs/scratch.md"),"content":"x\n"}}),
+        ),
+        (
+            "subagent-start",
+            json!({"hook_event_name":"subagentStart","subagent_id":"s1","subagent_type":"explorer","task":"t","tool_call_id":"s1"}),
+        ),
+        (
+            "subagent-stop",
+            json!({"hook_event_name":"subagentStop","subagent_id":"s1","subagent_type":"explorer","status":"completed","child_conversation_id":"c1","duration_ms":5,"task":"t","description":"d","agent_transcript_path":null}),
+        ),
+        (
+            "stop",
+            json!({"hook_event_name":"stop","status":"completed","loop_count":0,"input_tokens":120,"output_tokens":40,"cache_read_tokens":100,"cache_write_tokens":7}),
+        ),
+        (
+            "session-end",
+            json!({"hook_event_name":"sessionEnd","input_tokens":120,"output_tokens":40,"cache_read_tokens":100,"cache_write_tokens":7}),
+        ),
+    ]
+}
+
+#[test]
+fn cursor_hook_event_answers_as_the_word_of_the_event_name() {
+    // The same events in two fixtures: once under the word of each event, once under `event`.
+    type Answers = Vec<(String, Option<i32>)>;
+    let run = |one_command: bool| -> (Answers, Vec<String>, Vec<String>) {
+        let r = routed_edit_repo();
+        fs::create_dir_all(r.root.join("docs")).unwrap();
+        fs::write(r.root.join("docs/scratch.md"), "x\n").unwrap();
+        let root = r.root.to_string_lossy().into_owned();
+        let answers = cursor_event_inputs(&r)
+            .into_iter()
+            .map(|(word, data)| {
+                if word == "stop" {
+                    // A changed source makes the stop ask for a continuation.
+                    fs::write(r.root.join("new.c"), "int x;").unwrap();
+                }
+                let o = cursor_hook(&r, if one_command { "event" } else { word }, data);
+                (
+                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
+                    o.status.code(),
+                )
+            })
+            .collect();
+        let kinds = ledger_rows(&r)
+            .iter()
+            .filter_map(|row| row["kind"].as_str().map(str::to_owned))
+            .collect();
+        let operations = json_out(&r.call(&["activity", "--limit", "200"]))["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["operation"].as_str().map(str::to_owned))
+            .filter(|operation| operation.starts_with("hook"))
+            .collect();
+        (answers, kinds, operations)
+    };
+    let (words, word_kinds, word_operations) = run(false);
+    // Guard: the fixture makes the events answer, so the comparison below compares something.
+    assert!(words[0].0.contains("additional_context"), "{words:?}");
+    assert!(words[2].0.contains("\"permission\":\"deny\""), "{words:?}");
+    assert!(words[3].0.contains("\"permission\":\"allow\""), "{words:?}");
+    assert!(words[7].0.contains("followup_message"), "{words:?}");
+    assert!(words.iter().all(|(_, code)| *code == Some(0)), "{words:?}");
+    assert!(
+        word_kinds.contains(&"usage".to_owned()) && word_kinds.contains(&"turn-end".to_owned()),
+        "{word_kinds:?}"
+    );
+    let (events, event_kinds, event_operations) = run(true);
+    assert_eq!(events, words);
+    assert_eq!(event_kinds, word_kinds);
+    assert_eq!(event_operations, word_operations);
+}
+
+#[test]
+fn cursor_hook_event_with_an_unknown_event_name_is_silent_and_stored() {
+    let r = Repo::new();
+    for data in [
+        json!({"hook_event_name":"afterFileEdit","tool_name":"Write"}),
+        json!({"tool_name":"Write"}),
+        json!({"hook_event_name":7}),
+    ] {
+        let o = cursor_hook(&r, "event", data.clone());
+        assert_eq!(o.status.code(), Some(0), "{data}");
+        assert!(o.stdout.is_empty(), "{data}");
+    }
+    let rows: Vec<(String, String)> = json_out(&r.call(&["activity", "--limit", "200"]))["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            e["operation"]
+                .as_str()
+                .is_some_and(|o| o.starts_with("hook") && o != "hook")
+        })
+        .map(|e| {
+            (
+                e["operation"].as_str().unwrap().to_owned(),
+                e["status"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![("hook:event".to_owned(), "unknown-cursor-event".to_owned()); 3]
+    );
+    assert!(ledger_rows(&r).is_empty());
+}
+
+#[test]
+fn hook_event_is_silent_for_the_clients_other_than_cursor() {
+    let r = Repo::new();
+    let command = "HARNESS_CLIENT=none bash tools/harness.sh self-check";
+    let input = json!({"hook_event_name":"preToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":command}});
+    // Guard: the input is one that the word of the event denies.
+    assert!(denial(&r.hook("pre-tool", input.clone())).is_some());
+    // Every hook call stores the row `hook`; the rows of an event that was read have other names.
+    let event_rows = || -> Vec<String> {
+        fs::read_to_string(r.root.join(".git/harness/activity.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter_map(|row| row["operation"].as_str().map(str::to_owned))
+            .filter(|operation| operation != "hook")
+            .collect()
+    };
+    let before = event_rows();
+    assert!(!before.is_empty());
+    for client in [None, Some("claude"), Some("codex")] {
+        for required in [false, true] {
+            let mut c = r.command();
+            c.args(["hook", "event"]).env_remove("HARNESS_CLIENT");
+            if let Some(client) = client {
+                c.env("HARNESS_CLIENT", client);
+            }
+            if required {
+                c.env("HARNESS_REQUIRED", "1");
+            }
+            let mut p = c
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // The input is not read, so the write may meet a closed pipe.
+            let _ = p
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes());
+            let o = p.wait_with_output().unwrap();
+            assert_eq!(o.status.code(), Some(0), "{client:?}");
+            assert!(o.stdout.is_empty(), "{client:?}");
+            assert!(o.stderr.is_empty(), "{client:?}");
+        }
+    }
+    assert_eq!(event_rows(), before);
+    // Without the policy file the word stays silent for them as well.
+    fs::remove_file(r.root.join("tools/harness/harness.json")).unwrap();
+    for client in ["claude", "codex"] {
+        let mut p = r
+            .command()
+            .args(["hook", "event"])
+            .env("HARNESS_CLIENT", client)
+            .env("HARNESS_REQUIRED", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = p
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes());
+        let o = p.wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{client}");
+        assert!(o.stdout.is_empty(), "{client}");
+    }
+}
+
+#[test]
+fn cursor_hook_event_without_a_policy_answers_as_the_word_of_the_event_name() {
+    for required in [true, false] {
+        let run = |one_command: bool| -> Vec<(String, Option<i32>)> {
+            let r = Repo::new();
+            fs::remove_file(r.root.join("tools/harness/harness.json")).unwrap();
+            let root = r.root.to_string_lossy().into_owned();
+            let vars: &[(&str, &str)] = if required {
+                &[("HARNESS_REQUIRED", "1")]
+            } else {
+                &[]
+            };
+            cursor_event_inputs(&r)
+                .into_iter()
+                .map(|(word, data)| {
+                    let event = if one_command { "event" } else { word };
+                    let o = cursor_hook_with(&r, event, data, vars);
+                    (
+                        String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
+                        o.status.code(),
+                    )
+                })
+                .collect()
+        };
+        let words = run(false);
+        if required {
+            // Guard: without the policy a Cursor tool call is denied in the words of Cursor.
+            let denied: Value = serde_json::from_str(words[3].0.trim()).unwrap();
+            assert_eq!(denied["permission"], "deny", "{denied}");
+            assert!(
+                denied["agent_message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("the policy file is missing"),
+                "{denied}"
+            );
+        }
+        assert_eq!(run(true), words, "required: {required}");
+    }
+    // A policy that does not load: the same comparison for a tool call and a stop.
+    let run = |one_command: bool| -> Vec<(String, Option<i32>)> {
+        let mut r = Repo::new();
+        r.config["unexpected_root_key"] = json!(true);
+        r.save();
+        let root = r.root.to_string_lossy().into_owned();
+        cursor_event_inputs(&r)
+            .into_iter()
+            .map(|(word, data)| {
+                let o = cursor_hook(&r, if one_command { "event" } else { word }, data);
+                (
+                    String::from_utf8_lossy(&o.stdout).replace(&root, "ROOT"),
+                    o.status.code(),
+                )
+            })
+            .collect()
+    };
+    let words = run(false);
+    assert!(words[3].0.contains("\"permission\":\"deny\""), "{words:?}");
+    assert_eq!(run(true), words);
+}
+
+#[test]
+fn cursor_self_check_counts_the_one_command_and_the_word_of_the_event() {
+    let r = Repo::new();
+    let command =
+        |word: &str| format!("env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook {word}");
+    let hooks = json!({"version":1,"hooks":{
+        "preToolUse":[{"command":command("event"),"failClosed":true}],
+        "stop":[{"command":command("event")}],
+        "sessionEnd":[{"command":command("session-end")}],
+        "sessionStart":[{"command":command("pre-tool")}],
+        "subagentStop":[{"command":command("event --json")}],
+        "postToolUse":[{"command":"bash \"tools/harness.sh\" event"}],
+    }});
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    fs::write(r.root.join(".cursor/hooks.json"), hooks.to_string()).unwrap();
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "cursor")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let report = json_out(&o);
+    for (event, configured) in [
+        ("preToolUse", true),
+        ("stop", true),
+        ("sessionEnd", true),
+        ("sessionStart", false),
+        ("subagentStop", false),
+        ("postToolUse", false),
+        ("beforeSubmitPrompt", false),
+        ("subagentStart", false),
+    ] {
+        assert_eq!(
+            report["hooks"][event]["configured"], configured,
+            "{event}: {report}"
+        );
+    }
 }

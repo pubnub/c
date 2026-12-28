@@ -3,43 +3,43 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook session-start"
+        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
       }
     ],
     "beforeSubmitPrompt": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook prompt-start"
+        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
       }
     ],
     "preToolUse": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook pre-tool",
+        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event",
         "failClosed": true
       }
     ],
     "postToolUse": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook post-edit"
+        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
       }
     ],
     "stop": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook stop"
+        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
       }
     ],
     "subagentStart": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook subagent-start"
+        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
       }
     ],
     "subagentStop": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook subagent-stop"
+        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
       }
     ],
     "sessionEnd": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook session-end"
+        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
       }
     ]
   }

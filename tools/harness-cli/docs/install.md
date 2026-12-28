@@ -177,8 +177,18 @@ hook process starts in the project root, so a launcher path relative to that roo
 command starts with `env HARNESS_CLIENT=cursor`, which makes the `hook` command read Cursor input
 and answer in the shape Cursor reads. The `preToolUse` entry has `"failClosed": true`.
 `HARNESS_CLIENT=cursor bash "<launcher>" self-check` reports under `hooks_file` whether the file
-exists and reads as JSON, and under `hooks` which events name a command that ends in `hook WORD`. It
-cannot show whether Cursor loaded the file, and its `ready` does not depend on the hooks.
+exists and reads as JSON, and under `hooks` which events name a command that ends in `hook event` or
+in `hook WORD` with the word of that event. It cannot show whether Cursor loaded the file, and its
+`ready` does not depend on the hooks.
+
+Every event has the same command text: `env HARNESS_CLIENT=cursor bash "<launcher>" hook event`. The
+word `event` means that the input names the event: the hook reads `hook_event_name` and goes on as
+for the word of the table below. A name that is missing or that the table does not hold gets no
+answer and exit code 0; with the binary it is stored as the activity row `hook:event` with the
+status `unknown-cursor-event`. With another client the word `event` does nothing. The launcher reads
+the name with `jq` before it starts the binary, because a missing or stale binary is answered by the
+word, and hands the same input on. The command with the word of an event (`hook pre-tool`, for
+example) keeps working for Cursor.
 
 What each hook does:
 
@@ -236,14 +246,18 @@ conversation. Cursor counts the cache-read part inside `input_tokens`; the row s
 part. Token usage of a Cursor subagent is not available: its transcript holds no counters and no
 hook reports them.
 
-Cursor asks the user to approve each hook command of a workspace and skips a command that is not
-approved, without a message in the chat. In the agents window the hooks that fire during a turn were
-asked and ran; the `stop` hook fires when the turn has ended, its question could not be asked and
-the command was skipped (the daemon log reads "workspace hook approval question failed, skipping the
-command: Agent host question has no active turn"). Until the `stop` command is approved there, that
-window gives no completion reminder, no end of a turn and no token counters. In the editor's chat
-the `stop` hook ran. When `task-stats` shows turns that start and never end for the client `cursor`,
-this is the cause.
+Why one command. Cursor asks the user to approve each hook command of a workspace and skips a
+command that is not approved, without a message in the chat. With one command text per event, the
+agents window asked for the hooks that fire during a turn and ran them; the `stop` hook fires when
+the turn has ended, its question could not be asked and the command was skipped every time (the
+daemon log reads "workspace hook approval question failed, skipping the command: Agent host question
+has no active turn"). That window then gave no completion reminder, no end of a turn and no token
+counters, and no setting was found that approves the command by hand. With one command text, the
+approval given during a turn is meant to cover the hooks that fire after it. That an approval
+belongs to the command text is an inference: the approval store held one entry per command that had
+run. It is not proven, and whether the `stop` hook now runs in the agents window must be seen in a
+live session. When `task-stats` shows turns that start and never end for the client `cursor`, the
+`stop` hook did not run.
 
 The Claude Code adapter does not judge Cursor input. Cursor runs the hooks of
 `.claude/settings.json` beside its own (seen in three of four sessions), with its own input shape. A

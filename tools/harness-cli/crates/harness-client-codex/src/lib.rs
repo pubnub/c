@@ -36,10 +36,11 @@ impl extensions::ClientAdapter for Codex {
         "codex"
     }
     /// Translate the Codex input on standard input and answer as the shared decisions do.
-    /// `model-request` only stores a usage row; `plan-approved` has no Codex event.
+    /// `model-request` only stores a usage row; `plan-approved` has no Codex event, and `event`
+    /// is the word of another client: nothing is read for it.
     fn hook(&self, root: &Path, c: &Config, event: &str) -> Result<i32> {
         match event {
-            "plan-approved" => return Ok(0),
+            "plan-approved" | "event" => return Ok(0),
             "model-request" => {
                 usage::record(root, event, &lenient_input());
                 return Ok(0);
@@ -66,6 +67,9 @@ impl extensions::ClientAdapter for Codex {
     }
     /// The answers of a policy that did not load, for the translated input.
     fn degraded(&self, root: &Path, event: &str, error: &str) -> Result<i32> {
+        if event == "event" {
+            return Ok(0);
+        }
         let data = lenient_input();
         usage::record(root, event, &data);
         if matches!(event, "plan-approved" | "model-request") {

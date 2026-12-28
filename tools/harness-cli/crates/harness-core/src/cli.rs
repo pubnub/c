@@ -211,6 +211,37 @@ fn timed(
     task::record_event(root, command, rest, &result);
     result
 }
+/// Answer the hook word `word` when the policy file is missing: a passive notice for the events
+/// that can carry one, nothing for the others. It reads no input. A tool call is not answered
+/// here; it goes through `degraded`.
+///
+/// # Errors
+/// Returns an error for a word that is no hook event.
+pub fn missing_policy_notice(root: &Path, word: &str) -> Result<i32> {
+    let event = match word {
+        "session-start" => "SessionStart",
+        "prompt-start" | "subagent-start" | "subagent-stop" | "plan-approved" | "model-request" => {
+            return Ok(0)
+        }
+        "pre-tool" => "PreToolUse",
+        "post-edit" => "PostToolUse",
+        "stop" => {
+            println!(
+                "{}",
+                json!({"systemMessage":"Harness policy missing; verification is unavailable. Restore the selected configuration before claiming implementation verification."})
+            );
+            return Ok(0);
+        }
+        "session-end" => return Ok(0),
+        _ => return Err("unknown hook event".into()),
+    };
+    println!(
+        "{}",
+        json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":format!("Harness policy missing at {}. Restore the selected configuration and run self-check; verification is unavailable.",policy_path(root).display())}})
+    );
+    Ok(0)
+}
+
 /// Parse CLI arguments, resolve the checkout and dispatch a command, returning its requested exit code.
 pub fn main_inner() -> Result<i32> {
     let _ = ctrlc::set_handler(|| process::CANCELLED.store(true, Ordering::SeqCst));
@@ -452,29 +483,14 @@ pub fn main_inner() -> Result<i32> {
     if command == "hook" && !policy_path(&root).exists() {
         if env::var_os("HARNESS_REQUIRED").is_some() {
             // Routing needs the policy: a missing file gates tool calls as an invalid one does.
-            if args.get(pos + 1).is_some_and(|e| e == "pre-tool") {
-                return degraded(&root, "pre-tool", "the policy file is missing");
+            // Under the word `event` the input names the event, and only the client adapter
+            // reads the input: it answers a tool call the same way and every other event
+            // through `missing_policy_notice`.
+            let word = args.get(pos + 1).map(String::as_str).unwrap_or("");
+            if matches!(word, "pre-tool" | "event") {
+                return degraded(&root, word, "the policy file is missing");
             }
-            let event = match args.get(pos + 1).map(String::as_str).unwrap_or("") {
-                "session-start" => "SessionStart",
-                "prompt-start" | "subagent-start" | "subagent-stop" | "plan-approved"
-                | "model-request" => return Ok(0),
-                "pre-tool" => "PreToolUse",
-                "post-edit" => "PostToolUse",
-                "stop" => {
-                    println!(
-                        "{}",
-                        json!({"systemMessage":"Harness policy missing; verification is unavailable. Restore the selected configuration before claiming implementation verification."})
-                    );
-                    return Ok(0);
-                }
-                "session-end" => return Ok(0),
-                _ => return Err("unknown hook event".into()),
-            };
-            println!(
-                "{}",
-                json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":format!("Harness policy missing at {}. Restore the selected configuration and run self-check; verification is unavailable.",policy_path(&root).display())}})
-            );
+            return missing_policy_notice(&root, word);
         }
         return Ok(0);
     }

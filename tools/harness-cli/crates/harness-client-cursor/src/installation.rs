@@ -19,8 +19,17 @@ pub(crate) const EVENTS: [(&str, &str); 8] = [
     ("sessionEnd", "session-end"),
 ];
 
+/// The launcher word of the Cursor hook event `name`; none for a name that is no event of
+/// [`EVENTS`].
+pub(crate) fn word(name: &str) -> Option<&'static str> {
+    EVENTS
+        .iter()
+        .find(|(event, _)| *event == name)
+        .map(|(_, word)| *word)
+}
+
 /// Report whether `.cursor/hooks.json` exists and reads as JSON and, per event, whether a command
-/// that ends in `hook <word>` is registered. A report only: `ready` does not depend on the hooks,
+/// that ends in `hook event` (the one command of every event) or in `hook <word>` is registered. A report only: `ready` does not depend on the hooks,
 /// and no file here shows whether Cursor loaded them.
 pub(crate) fn self_check(root: &Path, c: &Config) -> Result<Value> {
     let raw = fs::read(root.join(HOOKS_FILE)).ok();
@@ -56,15 +65,29 @@ pub(crate) fn self_check(root: &Path, c: &Config) -> Result<Value> {
     }))
 }
 
-/// Whether the hook command `command` ends in the two words `hook` and `word`.
+/// Whether the hook command `command` ends in the word `hook` and then `word` or `event`, the
+/// word under which the input names the event.
 fn registered(command: &str, word: &str) -> bool {
     let mut words = command.split_whitespace().rev();
-    words.next() == Some(word) && words.next() == Some("hook")
+    words
+        .next()
+        .is_some_and(|last| last == word || last == "event")
+        && words.next() == Some("hook")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::registered;
+    use super::{registered, word};
+
+    #[test]
+    fn an_event_name_has_the_word_of_its_command() {
+        assert_eq!(word("beforeSubmitPrompt"), Some("prompt-start"));
+        assert_eq!(word("postToolUse"), Some("post-edit"));
+        assert_eq!(word("stop"), Some("stop"));
+        assert_eq!(word("pre-tool"), None);
+        assert_eq!(word("PreToolUse"), None);
+        assert_eq!(word(""), None);
+    }
 
     #[test]
     fn a_registration_is_a_command_that_ends_in_the_hook_word() {
@@ -76,5 +99,9 @@ mod tests {
         assert!(!registered("bash x hook pre-tool", "stop"));
         assert!(!registered("bash x hook stop --json", "stop"));
         assert!(!registered("bash x stop", "stop"));
+        assert!(registered("bash x hook event", "stop"));
+        assert!(registered("bash x hook event", "pre-tool"));
+        assert!(!registered("bash x event", "stop"));
+        assert!(!registered("bash x hook event --json", "stop"));
     }
 }
