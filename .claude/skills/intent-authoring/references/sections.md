@@ -18,24 +18,28 @@ checks the rest with the per-section checklist.
 - G7 Ids are stable. Never renumber ids after they were shown to the user. Retired ids stay with
   `~~strikethrough~~` and a reason.
 - G8 Remove every `<!-- … -->` guidance comment on finalize, except the BEGIN/END markers.
+- G9 A proposal in a source (the author's cause, fix, design or code) is a hypothesis. It appears in
+  A12 as `proposal: …` and nowhere in A4, A6 or A7.
+- G10 Every requirement has a stated basis: what makes it possible for the product (Part A) and in
+  the target project (B11). An unknown basis is an open question, not an assumption.
 
 ## Part A — base intent
 
-| Section                    | Required content                                                                        | Checklist                                      |
-| -------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| A1 Summary                 | 2–4 sentences: change + audience + value.                                               | No implementation words.                       |
-| A2 Problem and motivation  | Current pain, who has it, evidence.                                                     | Evidence cites A12 or says "author statement". |
-| A3 Users and use cases     | ≥1 `UC-n` in "As … I want … so that …" form.                                            | Each persona is a real role, not "user".       |
-| A4 Goals                   | ≥1 `G-n`, each observable.                                                              | No goal is a restated requirement.             |
-| A5 Non-goals               | ≥1 item or `None — <reason>`.                                                           | Covers the most likely scope creep.            |
-| A6 Requirements            | **[V]** table with ≥1 `R-n`; level ∈ MUST/SHOULD/MAY; UC column filled.                 | Each row testable; one behavior per row.       |
-| A7 Acceptance criteria     | **[V]** every MUST `R-n` referenced by ≥1 `AC-n`.                                       | Given/When/Then; observable result.            |
-| A8 Constraints             | Business constraints or `None — <reason>`.                                              | Dates are absolute (YYYY-MM-DD).               |
-| A9 Affected scope          | Product families from fixed list.                                                       | `Unknown` needs a matching OQ.                 |
-| A10 Success metrics        | Metric + target, or `Not measured — <reason>`.                                          |                                                |
-| A11 Dependencies and risks | Dependencies; risks with impact level.                                                  | Server-side readiness stated for API work.     |
-| A12 Sources                | **[V]** one line per source with status. **[V]** no `inaccessible` at stage ≥ inflated. | Every link from user input is listed.          |
-| A13 Open questions         | **[V]** `OQ-n` lines with `[OPEN]`/`[RESOLVED]`.                                        | Resolved items carry the answer.               |
+| Section                    | Required content                                                                        | Checklist                                                                                         |
+| -------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| A1 Summary                 | 2–4 sentences: change + audience + value.                                               | No implementation words.                                                                          |
+| A2 Problem and motivation  | Current pain, who has it, evidence.                                                     | Evidence cites A12 or says "author statement".                                                    |
+| A3 Users and use cases     | ≥1 `UC-n` in "As … I want … so that …" form.                                            | Each persona is a real role, not "user".                                                          |
+| A4 Goals                   | ≥1 `G-n`, each observable.                                                              | No goal is a restated requirement.                                                                |
+| A5 Non-goals               | ≥1 item or `None — <reason>`.                                                           | Covers the most likely scope creep.                                                               |
+| A6 Requirements            | **[V]** table with ≥1 `R-n`; level ∈ MUST/SHOULD/MAY; UC column filled.                 | Each row testable; one behavior per row; each row has a known basis (G10).                        |
+| A7 Acceptance criteria     | **[V]** every MUST `R-n` referenced by ≥1 `AC-n`.                                       | Given/When/Then; observable result.                                                               |
+| A8 Constraints             | Business constraints or `None — <reason>`.                                              | Dates are absolute (YYYY-MM-DD).                                                                  |
+| A9 Affected scope          | Product families from fixed list.                                                       | `Unknown` needs a matching OQ.                                                                    |
+| A10 Success metrics        | Metric + target, or `Not measured — <reason>`.                                          |                                                                                                   |
+| A11 Dependencies and risks | Dependencies; risks with impact level.                                                  | Server-side readiness stated for API work; every capability that does not exist yet has an owner. |
+| A12 Sources                | **[V]** one line per source with status. **[V]** no `inaccessible` at stage ≥ inflated. | Every link from user input is listed; a proposal is marked `proposal:` (G9).                      |
+| A13 Open questions         | **[V]** `OQ-n` lines with `[OPEN]`/`[RESOLVED]`.                                        | Resolved items carry the answer.                                                                  |
 
 ### Base author differences
 
@@ -51,21 +55,21 @@ checks the rest with the per-section checklist.
 
 Every B section is required. `N/A — <reason>` is valid only where the profile below allows it.
 
-| Section                            | Required content                                                        |
-| ---------------------------------- | ----------------------------------------------------------------------- |
-| B1 Target environment              | Environment, repo, products, languages, min platform/runtime versions.  |
-| B2 Current state                   | Verified facts with file paths. No guesses.                             |
-| B3 REST API surface                | Endpoints, params, auth, errors, limits, link to reference read.        |
-| B4 Public interface impact         | Added/changed/deprecated surface + semver impact with reason.           |
-| B5 Cross-product parity            | Parity status vs sibling products.                                      |
-| B6 Compatibility and migration     | Breaking behavior, migration notes, deprecation timeline.               |
-| B7 Security and privacy            | Keys, tokens, crypto, PII, licenses.                                    |
-| B8 Quality and verification intent | Verification levels mapped to AC ids. **[V]** every AC id appears.      |
-| B9 Observability and diagnostics   | Logging/telemetry expectations.                                         |
-| B10 Documentation and release      | Docs, changelog type, samples, release coordination.                    |
-| B11 Requirement traceability       | **[V]** every R id from A6 appears exactly once.                        |
-| B12 Open questions                 | **[V]** `EOQ-n` lines with status and `to:` field.                      |
-| B13 Engineering approval           | **[V]** at stage `approved`: name, date, `Base checksum verified: yes`. |
+| Section                            | Required content                                                                                                        |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| B1 Target environment              | Environment, repo, products, languages, min platform/runtime versions.                                                  |
+| B2 Current state                   | Verified facts with file paths. No guesses.                                                                             |
+| B3 REST API surface                | Endpoints, params, auth, errors, limits, link to reference read.                                                        |
+| B4 Public interface impact         | Added/changed/deprecated surface + semver impact with reason.                                                           |
+| B5 Cross-product parity            | Parity status vs sibling products.                                                                                      |
+| B6 Compatibility and migration     | Breaking behavior, migration notes, deprecation timeline.                                                               |
+| B7 Security and privacy            | Keys, tokens, crypto, PII, licenses.                                                                                    |
+| B8 Quality and verification intent | Verification levels mapped to AC ids. **[V]** every AC id appears.                                                      |
+| B9 Observability and diagnostics   | Logging/telemetry expectations.                                                                                         |
+| B10 Documentation and release      | Docs, changelog type, samples, release coordination.                                                                    |
+| B11 Requirement traceability       | **[V]** every R id from A6 appears exactly once. Status from the project check; `partially` and `blocked` carry an EOQ. |
+| B12 Open questions                 | **[V]** `EOQ-n` lines with status and `to:` field.                                                                      |
+| B13 Engineering approval           | **[V]** at stage `approved`: name, date, `Base checksum verified: yes`.                                                 |
 
 ### Environment profiles
 

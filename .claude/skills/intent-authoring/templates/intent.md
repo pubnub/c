@@ -86,13 +86,16 @@ in-house tooling, example apps, customer PoC, docs, none.
 ## A11. Dependencies and risks
 
 <!-- External teams, server-side readiness (REST endpoint availability), third parties.
+Name every capability a requirement needs that does not exist yet, with its owner and readiness.
 Risk format: "<risk> — impact: low|medium|high — mitigation idea". -->
 
 ## A12. Sources
 
 <!-- Every external source given by the author. One line each:
 - [<type>] <ref> — status: read | inaccessible | not-provided — <one-line takeaway>
-Status `inaccessible` blocks finalization. Never paraphrase content you did not read. -->
+Status `inaccessible` blocks finalization. Never paraphrase content you did not read.
+A cause, fix or design the source proposes goes into the takeaway as `proposal: <one line>`; it is
+not a requirement. -->
 
 ## A13. Open questions (base)
 
@@ -164,7 +167,9 @@ performance. Map to AC ids. Not test code. -->
 
 ## B11. Requirement traceability
 
-<!-- Every R id from Part A appears once. Status: covered | partially | not-applicable | blocked. -->
+<!-- Every R id from Part A appears once. Status: covered | partially | not-applicable | blocked.
+The status is the result of checking the requirement against this project; the note cites the B
+section that shows it. `partially` and `blocked` each need an EOQ; `blocked` stops approval. -->
 
 | R id | Status | Engineering note (B section refs) |
 | ---- | ------ | --------------------------------- |

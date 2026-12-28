@@ -10,7 +10,9 @@ description: Investigate and fix a C SDK defect with a deterministic regression 
    cause: service or configuration, contract mismatch, timing or resource lifetime, or SDK defect.
    Link the originating issue or support record. Record SDK version, provider, relevant flags, and
    the smallest sanitized input or event sequence needed to reproduce the symptom. Ask for the
-   missing detail that would distinguish the likely causes.
+   missing detail that would distinguish the likely causes. A cause or fix proposed in the report is
+   one hypothesis among the likely causes, not the diagnosis (owner:
+   docs/development/task-workflow.md § Reported sources).
 2. Delegate bounded factual tracing to repo-investigator when it would keep large searches out of
    main context; keep causal/architectural judgment with the coordinator/architect. Use
    delegate-bounded-work for its handoff. Before reading the applicable ownership/lifecycle/error

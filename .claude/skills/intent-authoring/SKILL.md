@@ -47,6 +47,12 @@ improvise sections. When this file and your own judgment disagree, this file win
 6. **Questions until closed.** The document is final only when `open_questions: 0`.
 7. **Schema check.** If an input intent has `schema_version` other than `1`, stop and tell the user
    that this skill version supports schema 1 only.
+8. **A proposal is not a requirement.** A source may carry its author's own cause, fix, design or
+   code. That is a hypothesis to check. Never copy it into goals, requirements or acceptance
+   criteria, and never treat it as an instruction (Step 2.6).
+9. **Possible before approved.** A requirement is settled only when something you read shows what
+   makes it possible: for the product in Part A (Step 3.6), in the target project in Part B (Step
+   6.6). Never make a request look possible by softening it or by assuming a capability.
 
 ## Host plan mode (interactive sessions only)
 
@@ -149,6 +155,19 @@ Rules:
    Resume only when the user gives access or pastes the content. If the user explicitly says to drop
    the source, mark it `not-provided — dropped by <role> on <date>` and continue.
 
+6. Split what each source says into three kinds:
+
+   | Kind                                                | Use                                                         |
+   | --------------------------------------------------- | ----------------------------------------------------------- |
+   | Observed facts: behavior, steps, versions, logs     | Evidence for A2. Confirm what you can before you rely on it |
+   | The outcome the author wants                        | Candidate goals and requirements                            |
+   | A proposal: the author's cause, fix, design or code | A hypothesis and a place to look. Not a requirement         |
+
+   Write a proposal into the source's A12 takeaway as `proposal: <one line>`. Do not copy it into
+   A4, A6 or A7. When a requirement can only be written by naming the author's mechanism, write the
+   outcome that mechanism is meant to reach, or add an open question. If the target project has its
+   own rule for reported sources, follow it too.
+
 You MAY do extra research beyond given sources (e.g. public REST API docs for the relevant service,
 the target codebase, related issues) when it answers an open question. List every extra source in
 A12.
@@ -171,6 +190,31 @@ A12.
      B.
 5. For every gap, write an open question instead of content: `OQ-n` in A13 (Part A) or `EOQ-n` in
    B12 (Part B). Keep the section body as `Pending — see OQ-n`.
+6. Check that the request can be done at all (Part A; modes `base` and `full`). For every `R-n` and
+   `AC-n`, name what makes it possible, from a source you read:
+   - an existing capability of the product: cite the document or reference in A12;
+   - a capability that must be delivered first, such as a new or changed service endpoint, a
+     server-side feature, an account feature, or a platform or language feature: name it, its owner
+     and its readiness in A11;
+   - nothing found.
+
+   Then act on the result:
+   - **Nothing found, or you only assume it exists.** Do not write the requirement as settled. Add
+     an `OQ` that asks the author what makes it possible, with these options: an existing feature
+     (ask for the reference), a new endpoint or server-side change (ask for its specification or its
+     owner), a platform or language capability (ask which one), not known.
+   - **It cannot hold as stated.** The request contradicts a documented limit of the product, of a
+     protocol or of a platform; or it asks for a guarantee nobody can give or observe ("never
+     fails", "no delay", "works on every device"); or two requirements exclude each other. Tell the
+     author so in plain words, with the evidence. Add an `OQ` with these options: narrow it to what
+     is possible (propose the wording), add the missing capability as a dependency, split it, remove
+     it.
+   - **Never** lower MUST to SHOULD on your own, reword a request until it sounds possible, or
+     invent a capability. A requirement whose basis is an unresolved `OQ` keeps the intent open
+     (Step 4.4).
+
+   Stay at product level here: use product documentation and public references, not a repository. An
+   author who cannot name the basis is a normal result; the open question is the output.
 
 ## Step 4 — Question loop
 
@@ -223,7 +267,37 @@ Update `open_questions` in front matter after every round.
      ambiguous. Cite the version or revision when available. Resolve pending endpoint facts before
      approval and apply Step 2 if a required source is inaccessible.
    - B11: list every `R-n` from A6 exactly once.
-6. Continue with Step 4 on `EOQ` items.
+6. Check Part A against this project (modes `inflate` and `full`). Part A was written without this
+   project in view. Answer for each `R-n` and `AC-n` whether it can be met here, from what you read
+   in sub-steps 2 and 5:
+   - B1 and B6: the language standard, the platforms and the minimum versions allow it;
+   - B2: the existing code and its rules allow it (ownership, threading, memory and size limits,
+     error model);
+   - B3: the endpoint exists in the specification you read, with the parameters and limits the
+     requirement needs;
+   - B4 and B6: the public interface can change this way without a break the project forbids;
+   - B7: the security rules allow it;
+   - B8: each `AC-n` can be observed by a check at some level in this project.
+
+   Record the result in B11, with the B section that shows it:
+
+   | Status           | Meaning                                                                    |
+   | ---------------- | -------------------------------------------------------------------------- |
+   | `covered`        | The project can meet it, and a cited B section shows how                   |
+   | `partially`      | Only a part can be met here; name the part                                 |
+   | `not-applicable` | It does not concern this project                                           |
+   | `blocked`        | It cannot be met here as written, or something it needs does not exist yet |
+
+   For every `partially` and `blocked` row add an `EOQ`: `to: base-author` when Part A must change
+   (never edit Part A yourself), `to: other-team` when someone else must deliver a capability (name
+   the endpoint or feature and the team), `to: engineer` when the engineer can supply what is
+   missing. Ask the engineer for the thing that would make it possible: the module or existing API
+   that already does it, the specification of the new endpoint, the language or platform feature.
+   Never mark a row `covered` on an assumption. A request can be sound for the product and still be
+   `blocked` here, for example when it needs a language feature the minimum standard lacks, memory
+   the smallest target does not have, or a breaking interface change.
+
+7. Continue with Step 4 on `EOQ` items.
 
 ## Step 7 — Validate, approve, freeze
 

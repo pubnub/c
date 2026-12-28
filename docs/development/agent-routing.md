@@ -62,6 +62,11 @@ output budget. This is a handoff convention, not a CLI command or enforced JSON 
 Fields: `question`, `scope` (paths/symbols), `constraints` (read only; separate observed facts from
 inference), `evidence` expected, `output_budget`.
 
+When the question comes from a reported source, hand over the symptom and the question. Name the
+author's proposed cause or fix as a hypothesis to check, and ask what else could produce the
+symptom. Do not hand it over as the answer to confirm (owner: docs/development/task-workflow.md §
+Reported sources).
+
 repo-investigator returns referenced findings and unknowns. The coordinator spot-checks decisive
 references and judges whether evidence is sufficient. If the question needs architecture judgment,
 keep that judgment with the coordinator/architect or split off another factual question; do not keep
