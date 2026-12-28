@@ -138,8 +138,8 @@ fn tool(out: &mut Map<String, Value>) {
 /// Where the transcript of the subagent that a `subagentStop` input ends may be, the first that
 /// can be read wins: the input's `agent_transcript_path`; `subagents/CHILD.jsonl` in the folder
 /// of `session_transcript` (the environment's `CURSOR_TRANSCRIPT_PATH`) and of the input's
-/// `transcript_path`; `HOME/.cursor/projects/SLUG/agent-transcripts/SESSION/subagents/CHILD.jsonl`,
-/// where `SLUG` is the project root (the first of `workspace_roots`, else `cwd`) without its
+/// `transcript_path`; `HOME/.cursor/projects/SLUG/agent-transcripts/SESSION/subagents/CHILD.jsonl` (the editor) and
+/// the same below `HOME/.grok/agent-host-daemon/projects` (the agents window), where `SLUG` is the project root (the first of `workspace_roots`, else `cwd`) without its
 /// leading `/` and with every `/` replaced by `-`. `CHILD` is `child_conversation_id`; an id that
 /// is no plain file name gives only the first place.
 pub(crate) fn transcripts(
@@ -171,15 +171,19 @@ pub(crate) fn transcripts(
         .filter(plain);
     if let (Some(home), Some(root), Some(session)) = (home, root, session) {
         let slug = root.trim_start_matches('/').replace('/', "-");
-        places.push(
-            Path::new(home)
-                .join(".cursor/projects")
-                .join(slug)
-                .join("agent-transcripts")
-                .join(session)
-                .join("subagents")
-                .join(&file),
-        );
+        // The editor keeps its transcripts under the first folder, the agents window under the
+        // second (both seen in live sessions).
+        for store in [".cursor/projects", ".grok/agent-host-daemon/projects"] {
+            places.push(
+                Path::new(home)
+                    .join(store)
+                    .join(&slug)
+                    .join("agent-transcripts")
+                    .join(session)
+                    .join("subagents")
+                    .join(&file),
+            );
+        }
     }
     places
 }
@@ -435,13 +439,26 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_window_keeps_its_transcripts_in_another_folder() {
+        let data = json!({"session_id":"s1","workspace_roots":["/Users/me/my/repo"],"child_conversation_id":"c1"});
+        assert!(transcripts(&data, None, Some("/home/me")).contains(&PathBuf::from(
+            "/home/me/.grok/agent-host-daemon/projects/Users-me-my-repo/agent-transcripts/s1/subagents/c1.jsonl"
+        )));
+    }
+
+    #[test]
     fn the_transcript_of_a_subagent_is_looked_for_in_order() {
         let data = json!({"session_id":"s1","workspace_roots":["/Users/me/my/repo"],"child_conversation_id":"c1","agent_transcript_path":null,"transcript_path":null});
         assert_eq!(
             transcripts(&data, None, Some("/home/me")),
-            [PathBuf::from(
-                "/home/me/.cursor/projects/Users-me-my-repo/agent-transcripts/s1/subagents/c1.jsonl"
-            )]
+            [
+                PathBuf::from(
+                    "/home/me/.cursor/projects/Users-me-my-repo/agent-transcripts/s1/subagents/c1.jsonl"
+                ),
+                PathBuf::from(
+                    "/home/me/.grok/agent-host-daemon/projects/Users-me-my-repo/agent-transcripts/s1/subagents/c1.jsonl"
+                ),
+            ]
         );
         let mut full = data.clone();
         full["agent_transcript_path"] = json!("/given.jsonl");

@@ -224,7 +224,8 @@ At `subagentStop` the reviewer's final text is the last assistant text of the su
 The file is the input's `agent_transcript_path` when it is given, else `subagents/CHILD.jsonl` in
 the folder of the session's transcript (`CURSOR_TRANSCRIPT_PATH` of the environment or
 `transcript_path` of the input), else
-`~/.cursor/projects/SLUG/agent-transcripts/SESSION/subagents/CHILD.jsonl`, where `CHILD` is
+`~/.cursor/projects/SLUG/agent-transcripts/SESSION/subagents/CHILD.jsonl` (the editor) or the same
+below `~/.grok/agent-host-daemon/projects` (the agents window), where `CHILD` is
 `child_conversation_id` and `SLUG` is the project root without its leading `/` and with every `/`
 replaced by `-`. A transcript that is missing gives no text: the receipt then has the source `empty`
 and cannot satisfy `task-review`.
@@ -235,10 +236,20 @@ conversation. Cursor counts the cache-read part inside `input_tokens`; the row s
 part. Token usage of a Cursor subagent is not available: its transcript holds no counters and no
 hook reports them.
 
-The Claude Code adapter does not judge Cursor input. Cursor ran the hooks of `.claude/settings.json`
-in one session, with its own input shape. A hook input with a string `cursor_version` that reaches
-the Claude Code adapter is stored as an activity row `hook:EVENT` with the status
-`ignored-cursor-input` and gets no answer; the hooks of `.cursor/hooks.json` judge the call.
+Cursor asks the user to approve each hook command of a workspace and skips a command that is not
+approved, without a message in the chat. In the agents window the hooks that fire during a turn were
+asked and ran; the `stop` hook fires when the turn has ended, its question could not be asked and
+the command was skipped (the daemon log reads "workspace hook approval question failed, skipping the
+command: Agent host question has no active turn"). Until the `stop` command is approved there, that
+window gives no completion reminder, no end of a turn and no token counters. In the editor's chat
+the `stop` hook ran. When `task-stats` shows turns that start and never end for the client `cursor`,
+this is the cause.
+
+The Claude Code adapter does not judge Cursor input. Cursor runs the hooks of
+`.claude/settings.json` beside its own (seen in three of four sessions), with its own input shape. A
+hook input with a string `cursor_version` that reaches the Claude Code adapter is stored as an
+activity row `hook:EVENT` with the status `ignored-cursor-input` and gets no answer; the hooks of
+`.cursor/hooks.json` judge the call.
 
 The Cursor integration was checked in live sessions of Cursor 3.36.16: the input fields and the
 tools named above arrive as described; a `preToolUse` denial stops the call and the model reports
