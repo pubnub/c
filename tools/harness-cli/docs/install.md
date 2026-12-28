@@ -78,8 +78,10 @@ The SDK's `tools/harness.sh` is one example, not a requirement: it adds `bootstr
 `session-end` it skips the stale check: they run on the installed binary with no notice. When the
 binary is stale, `session-start` still runs and adds a notice to the session context, `stop` exits 0
 with a system message that the binary is stale and runs no check, and `subagent-start`,
-`subagent-stop` and `plan-approved` exit 0 silently without calling the binary. No stale check
-happens at all when `HARNESS_BIN` is set.
+`subagent-stop`, `plan-approved` and `model-request` exit 0 silently without calling the binary.
+When the binary is missing, `pre-tool` denies the tools that change files or start an agent, those
+of Codex (`apply_patch`, `spawn_agent`) included. No stale check happens at all when `HARNESS_BIN`
+is set.
 
 ## Client hooks
 

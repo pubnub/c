@@ -7615,6 +7615,65 @@ fn a_missing_binary_leaves_the_unjudged_host_tools_alone() {
     }
 }
 
+/// Answer of the launcher's `hook EVENT` for `input` with the binary missing: exit status,
+/// standard output and standard error.
+#[cfg(unix)]
+fn hook_without_binary(f: &LauncherFixture, event: &str, input: &Value) -> (bool, String, String) {
+    use std::io::Write;
+    let mut child = bash_command()
+        .arg(&f.launcher)
+        .args(["hook", event])
+        .env_remove("HARNESS_BIN")
+        .env_remove("HARNESS_STALE_OK")
+        .env_remove("HARNESS_AUTO_BOOTSTRAP")
+        .env_remove("HARNESS_CONFIG")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The tools with which another client changes files or starts an agent are denied with the
+/// binary missing, as the edit tools of Claude Code are.
+#[cfg(unix)]
+#[test]
+fn a_missing_binary_denies_the_patch_and_agent_tools_of_other_clients() {
+    let f = LauncherFixture::new();
+    fs::remove_file(&f.binary).unwrap();
+    for tool in ["apply_patch", "spawn_agent"] {
+        let input = json!({"tool_name": tool, "tool_input": {"command": "*** Begin Patch"}});
+        let (ok, stdout, stderr) = hook_without_binary(&f, "pre-tool", &input);
+        assert!(ok, "{tool}: {stderr}");
+        assert!(stdout.contains("\"deny\""), "{tool}: {stdout}");
+        assert!(stdout.contains("Harness unavailable"), "{tool}: {stdout}");
+    }
+}
+
+/// The usage hook of another client is measurement: with the binary missing it is silent and
+/// succeeds.
+#[cfg(unix)]
+#[test]
+fn a_missing_binary_leaves_the_usage_hook_silent() {
+    let f = LauncherFixture::new();
+    fs::remove_file(&f.binary).unwrap();
+    let (ok, stdout, stderr) = hook_without_binary(&f, "model-request", &json!({}));
+    assert!(ok, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+}
+
 #[cfg(unix)]
 #[test]
 fn failed_bootstrap_keeps_the_previous_binary_as_stale() {

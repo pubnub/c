@@ -198,7 +198,8 @@ unavailable() {
                             *) printf '%s\n' "$deny"; exit 0;;
                         esac;;
                     # A tool that no rule judges (TodoWrite, a tool of an MCP server) is left alone.
-                    Edit|MultiEdit|Write|NotebookEdit|Agent|Task|'') printf '%s\n' "$deny"; exit 0;;
+                    # apply_patch and spawn_agent are the edit and agent tools of Codex.
+                    Edit|MultiEdit|Write|NotebookEdit|Agent|Task|apply_patch|spawn_agent|'') printf '%s\n' "$deny"; exit 0;;
                     *) exit 0;;
                 esac
                 event=PreToolUse;;
@@ -207,7 +208,7 @@ unavailable() {
                 # Stop.additionalContext asks Claude to continue. A setup warning must not.
                 printf '%s\n' '{"systemMessage":"Harness binary missing or stale; verification is unavailable. Run bash tools/harness.sh bootstrap before implementation verification. This notice does not block a read-only response or establish verified completion."}'
                 exit 0;;
-            session-end|subagent-start|subagent-stop|plan-approved) exit 0;;
+            session-end|subagent-start|subagent-stop|plan-approved|model-request) exit 0;;
             *) echo 'BLOCKED: unknown hook event' >&2; exit 2;;
         esac
         printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"Harness binary missing or stale. Run tools/harness.sh bootstrap before coding; verification is unavailable."}}\n' "$event"
@@ -289,7 +290,7 @@ if [ "$STALE" = 1 ]; then
                 printf '%s\n' '{"systemMessage":"Harness binary is stale. Maintenance may continue with installed guards; bootstrap before verification or a verified-completion claim."}'
                 exit 0
             fi
-            if [ "${2:-}" = subagent-start ] || [ "${2:-}" = subagent-stop ] || [ "${2:-}" = plan-approved ]; then
+            if [ "${2:-}" = subagent-start ] || [ "${2:-}" = subagent-stop ] || [ "${2:-}" = plan-approved ] || [ "${2:-}" = model-request ]; then
                 # An older binary rejects this event; the rules resume after bootstrap.
                 exit 0
             fi

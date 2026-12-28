@@ -10,6 +10,22 @@ approvals, Red, scope, verification and completion for every client. The write g
 reminder and reviewer receipts exist only where hooks run; without them, say which checks did not
 apply, and never claim an independent review you did not get.
 
+When hooks do not run in your session (the client has none, or its hooks are not installed or not
+yet trusted), nothing stops a wrong step when you take it; the CLI refuses it later, at approval or
+at `complete`. Keep these rules yourself:
+
+- At the start of each turn of a task, run
+  `bash tools/harness.sh task-assess --input TASK.json --json` and read `transition.phase` and
+  `transition.next_action`.
+- Draft only the current document, and edit no protected SDK source before the plan is approved and
+  the Red of its requirement is recorded (owner: docs/development/task-workflow.md § Before
+  editing).
+- Run harness commands plain, wait for a run with `progress --wait RUN`, and never poll a file or
+  sleep.
+- Do not end a turn that says the work is done before `bash tools/harness.sh complete` exits 0.
+- A review counts only from a separate agent context. If your client cannot give one, report the
+  review as not obtained.
+
 ## Request scope
 
 Explanations, investigations, planning, read-only reviews and commit-message drafts need no task
