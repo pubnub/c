@@ -121,12 +121,13 @@ The same hook rules judge a Codex session. The template
 `<launcher>` with the host's launcher path and save it as `.codex/hooks.json` in the repository.
 Every command starts with `HARNESS_CLIENT=codex`, which makes the `hook` command read Codex input.
 
-Codex runs a project hook only after the user trusted it. Open `/hooks` in Codex and trust the hooks
-of the repository, and do it again after every change of `.codex/hooks.json`: an edited hook does
-not run until it is trusted again. `HARNESS_CLIENT=codex bash "<launcher>" self-check` reports under
-`hooks_file` whether the file exists and reads as JSON, and under `hooks` which events name a
-command that ends in `hook WORD`. It cannot show whether the hooks are trusted, and its `ready` does
-not depend on them.
+Codex reads the project's `.codex` folder only in a trusted project (it asks at the first start
+there; `codex exec --trust` does the same without a prompt), and runs a project hook only after the
+user trusted that hook. Open `/hooks` in Codex and trust the hooks of the repository, and do it
+again after every change of `.codex/hooks.json`: an edited hook does not run until it is trusted
+again. `HARNESS_CLIENT=codex bash "<launcher>" self-check` reports under `hooks_file` whether the
+file exists and reads as JSON, and under `hooks` which events name a command that ends in
+`hook WORD`. It cannot show whether the hooks are trusted, and its `ready` does not depend on them.
 
 What each hook does:
 
@@ -147,8 +148,9 @@ Codex sends a file change as one `apply_patch` call. The hook reads the files fr
 each one as the same `Write` or `Edit` of Claude Code, with a relative path joined to the working
 folder of the call. The first denied file denies the whole patch. A patch without such a header is
 denied with the rule `patch-unread`, because its files cannot be checked. A `spawn_agent` call is
-judged as the start of a subagent of the type its `agent_type`, else `agent`, else `name` gives.
-Matchers are regular expressions; the template's `Bash|apply_patch|spawn_agent` names the three
+judged as the start of a subagent of the type its `agent_type`, else `agent`, else `name` gives; a
+live session names that tool `collaborationspawn_agent`, and every tool name that ends in
+`spawn_agent` is read this way. Matchers are regular expressions; the template's matcher names the
 judged tools. With another client the word `model-request` does nothing.
 
 The write gates need roles: an edit of a protected file by the main conversation is denied with the
@@ -156,8 +158,14 @@ rule `protected-route`, in Codex as in Claude Code. Define the Codex agents of t
 before the hooks are switched on, or every protected edit is refused. A command that Codex runs in
 its shell is judged as a `Bash` command, also when it writes files.
 
-The Codex integration follows the published hook schemas; it was not run in a live Codex session.
-Check it in one before relying on it.
+The Codex integration was checked in a live session of Codex 0.180.0: a `Bash` command and an
+`apply_patch` call arrive as described; a denial stops the call; the context of `SessionStart`,
+`UserPromptSubmit`, `PostToolUse` and `SubagentStart` reaches the model; a blocked `Stop` continues
+the turn once; a tool call inside a subagent carries `agent_type`, which is the `name` of a custom
+agent from `.codex/agents/`; `SubagentStop` carries `agent_transcript_path` and
+`last_assistant_message`; `PostModelRequest` carries `token_usage`, whose `input_tokens` include the
+cached part. Without an instruction to use the patch tool, Codex may also change files through its
+shell; those commands are judged by the shell rules.
 
 ## Permissions the host repository needs
 

@@ -24,7 +24,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|apply_patch|spawn_agent",
+        "matcher": "Bash|apply_patch|spawn_agent|collaborationspawn_agent",
         "hooks": [
           {
             "type": "command",
@@ -36,7 +36,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|apply_patch|spawn_agent",
+        "matcher": "Bash|apply_patch|spawn_agent|collaborationspawn_agent",
         "hooks": [
           {
             "type": "command",

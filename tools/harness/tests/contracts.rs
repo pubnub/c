@@ -7653,7 +7653,7 @@ fn hook_without_binary(f: &LauncherFixture, event: &str, input: &Value) -> (bool
 fn a_missing_binary_denies_the_patch_and_agent_tools_of_other_clients() {
     let f = LauncherFixture::new();
     fs::remove_file(&f.binary).unwrap();
-    for tool in ["apply_patch", "spawn_agent"] {
+    for tool in ["apply_patch", "spawn_agent", "collaborationspawn_agent"] {
         let input = json!({"tool_name": tool, "tool_input": {"command": "*** Begin Patch"}});
         let (ok, stdout, stderr) = hook_without_binary(&f, "pre-tool", &input);
         assert!(ok, "{tool}: {stderr}");

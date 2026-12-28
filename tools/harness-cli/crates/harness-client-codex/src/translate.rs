@@ -2,7 +2,7 @@
 //!
 //! Pure: no file is read and nothing is printed. The decisions know the tools `Bash`, `Edit`,
 //! `Write` and `Agent`; Codex sends a file change as one `apply_patch` call whose paths stand only
-//! inside the patch text, and starts a subagent with `spawn_agent`.
+//! inside the patch text, and starts a subagent with a tool whose name ends in `spawn_agent`.
 
 use serde_json::{json, Value};
 use std::path::Path;
@@ -23,14 +23,15 @@ pub(crate) enum Translation {
 ///   added lines; each `*** Update File: P` an `Edit` of `P` whose `new_string` is the added
 ///   lines; each `*** Delete File: P` an `Edit` of `P`; a `*** Move to: Q` adds an `Edit` of `Q`
 ///   with the added lines of its update. A relative path is joined to `cwd`.
-/// - `spawn_agent` becomes `Agent`, with `tool_input.subagent_type` taken from
+/// - The tool that starts a subagent (`spawn_agent`, in a live session `collaborationspawn_agent`:
+///   any name that ends in `spawn_agent`) becomes `Agent`, with `tool_input.subagent_type` taken from
 ///   `tool_input.agent_type`, else `tool_input.agent`, else `tool_input.name`. A call that
 ///   already arrives as `Agent` gets the same field when it has none.
 /// - Every other tool, and an event without a tool, is returned unchanged.
 pub(crate) fn translate(data: &Value) -> Translation {
     match data["tool_name"].as_str() {
         Some("apply_patch") => patch_inputs(data),
-        Some("spawn_agent" | "Agent") => {
+        Some(name) if name == "Agent" || name.ends_with("spawn_agent") => {
             let mut out = data.clone();
             out["tool_name"] = json!("Agent");
             let input = &data["tool_input"];
@@ -266,6 +267,19 @@ mod tests {
         let mut other = patch("");
         other["tool_input"] = json!({"command":["apply_patch","*** Add File: /abs/a"]});
         assert_eq!(translate(&other), Translation::Unread);
+    }
+
+    #[test]
+    fn the_spawn_tool_of_a_live_session_becomes_agent() {
+        let data = json!({"session_id":"s","tool_name":"collaborationspawn_agent","tool_input":{"agent_type":"file-helper","task_name":"t","message":"m"}});
+        let Translation::Inputs(out) = translate(&data) else {
+            panic!("unread")
+        };
+        assert_eq!(out[0]["tool_name"], "Agent");
+        assert_eq!(out[0]["tool_input"]["subagent_type"], "file-helper");
+        // A tool that only waits for a subagent is no start of one.
+        let wait = json!({"tool_name":"collaborationwait_agent","tool_input":{"timeout_ms":1}});
+        assert_eq!(translate(&wait), Translation::Inputs(vec![wait.clone()]));
     }
 
     #[test]

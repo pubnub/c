@@ -25987,7 +25987,12 @@ fn codex_hooks_template_names_every_hook_word() {
     );
     for event in ["PreToolUse", "PostToolUse"] {
         let matcher = template["hooks"][event][0]["matcher"].as_str().unwrap();
-        for tool in ["Bash", "apply_patch", "spawn_agent"] {
+        for tool in [
+            "Bash",
+            "apply_patch",
+            "spawn_agent",
+            "collaborationspawn_agent",
+        ] {
             assert!(
                 matcher.split('|').any(|name| name == tool),
                 "{event}: {matcher}"

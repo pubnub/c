@@ -7,7 +7,9 @@
 //! read and runs them; it holds no decision of its own but one: a patch whose files cannot be
 //! read is denied.
 //!
-//! The integration follows the published hook schemas; it was not run in a live Codex session.
+//! The integration follows the published hook schemas and was checked in a live session of Codex
+//! 0.180.0: the shell and patch inputs, a denial, the context of every event that gives one, the
+//! continuation after a blocked Stop, the subagent fields and the usage of a model request.
 use harness_core::{extensions, Config, Result};
 use serde_json::{json, Value};
 use std::{

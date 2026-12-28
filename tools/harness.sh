@@ -198,8 +198,8 @@ unavailable() {
                             *) printf '%s\n' "$deny"; exit 0;;
                         esac;;
                     # A tool that no rule judges (TodoWrite, a tool of an MCP server) is left alone.
-                    # apply_patch and spawn_agent are the edit and agent tools of Codex.
-                    Edit|MultiEdit|Write|NotebookEdit|Agent|Task|apply_patch|spawn_agent|'') printf '%s\n' "$deny"; exit 0;;
+                    # apply_patch and the tools that end in spawn_agent are the edit and agent tools of Codex.
+                    Edit|MultiEdit|Write|NotebookEdit|Agent|Task|apply_patch|*spawn_agent|'') printf '%s\n' "$deny"; exit 0;;
                     *) exit 0;;
                 esac
                 event=PreToolUse;;
