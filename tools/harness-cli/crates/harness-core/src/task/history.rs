@@ -87,13 +87,21 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
         // names, with any draft of that name: none of those records is its own.
         let in_draft = super::documents::draft_directory(root, input).is_ok();
         let own = |value: Value| if in_draft { value } else { Value::Null };
+        let completed_at_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        // Measurement only: wall time per stage, closed by the completion time of this entry.
+        let (timeline, stats) = super::timeline::archived(
+            root,
+            input,
+            &id,
+            u64::try_from(completed_at_ms).unwrap_or(u64::MAX),
+        );
         write_json(
             &path,
             &json!({
                 "schema_version": 1,
                 "entry": entry,
                 "task_id": id,
-                "completed_at_ms": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+                "completed_at_ms": completed_at_ms,
                 "baseline": plan["baseline"],
                 "source_fingerprint": plan["source_fingerprint"],
                 "profiles": plan["profiles"],
@@ -109,6 +117,8 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
                 "amendments": own(amendments(root, input)),
                 "red": own(red(root, input)),
                 "attempts": own(json!(super::attempt::record_value(root, input))),
+                "timeline": own(timeline),
+                "stats": own(stats),
                 "breaking_changes": own(breaking_changes(root, input, contract.as_ref())),
                 "reviews": reviews(&selection),
                 "commit": commit(root, input, contract.as_ref()),
@@ -126,6 +136,7 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
         super::amendment::remove(root, input)?;
         super::attempt::remove(root, input)?;
         remove_record(root, input, ABI)?;
+        super::timeline::remove(root, input);
     }
     // The archived task is finished: drop the pointer so `complete` no longer reads its plan.
     // The pointer was verified above to be the bytes this call evaluated.

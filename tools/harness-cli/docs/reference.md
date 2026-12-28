@@ -149,12 +149,13 @@ profile and stage descriptions and result semantics.
 
 These commands measure; none of them is verification evidence. Each reads only what it is given.
 
-| Command                                                      | Input                                                                                | Output                                                                                                                                                         | Does not prove                                                    |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `compare --input FILE [--output FILE]`                       | `{"cases":[{"id","plain":[argv],"filtered":[argv],"exit_code","required_strings"}]}` | Per command: `bytes`, `seconds`, `exit_code`, `information_checks_passed`, `missing_strings`, `sha256`; per case `byte_reduction_percent`; `all_checks_passed` | Token counts; that the two outputs mean the same                  |
-| `cost-report --input FILE [--output FILE]`                   | `{"attempts":[{"task","strategy","cost_usd","verified"}]}`                           | Per strategy: `total_cost_usd`, `verified_tasks`, `cost_per_verified_task_usd`                                                                                 | That the supplied `verified` flags are true                       |
-| `usage-report --input FILE…`                                 | Transcript files, one JSON object per line with `message.id` and `message.usage`     | Input, output, cache-read and cache-creation tokens; for a repeated message id the largest value is taken                                                      | Billing; requests not in the supplied files                       |
-| `timings [--limit N] [--steps --run RUN --stage ID --top N]` | Run records in the runtime folder                                                    | Per run `wall_seconds` and `stage_seconds_sum`; with `--steps`, the slowest steps                                                                              | That the sum of stage seconds is elapsed time; use `wall_seconds` |
+| Command                                                      | Input                                                                                                   | Output                                                                                                                                                         | Does not prove                                                      |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `compare --input FILE [--output FILE]`                       | `{"cases":[{"id","plain":[argv],"filtered":[argv],"exit_code","required_strings"}]}`                    | Per command: `bytes`, `seconds`, `exit_code`, `information_checks_passed`, `missing_strings`, `sha256`; per case `byte_reduction_percent`; `all_checks_passed` | Token counts; that the two outputs mean the same                    |
+| `cost-report --input FILE [--output FILE]`                   | `{"attempts":[{"task","strategy","cost_usd","verified"}]}`                                              | Per strategy: `total_cost_usd`, `verified_tasks`, `cost_per_verified_task_usd`                                                                                 | That the supplied `verified` flags are true                         |
+| `usage-report --input FILE…`                                 | Transcript files, one JSON object per line with `message.id` and `message.usage`                        | Input, output, cache-read and cache-creation tokens; for a repeated message id the largest value is taken                                                      | Billing; requests not in the supplied files                         |
+| `timings [--limit N] [--steps --run RUN --stage ID --top N]` | Run records in the runtime folder                                                                       | Per run `wall_seconds` and `stage_seconds_sum`; with `--steps`, the slowest steps                                                                              | That the sum of stage seconds is elapsed time; use `wall_seconds`   |
+| `task-stats --id TASK`                                       | The timeline record of the draft `TASK`, else the newest archive entry of that id that holds a timeline | Per stage `wall_seconds`, `intervals`, `events` and `failed`; the rows as `events`; `sessions` and `clients`; `turns` and `usage` as not available             | Working time: idle time between two commands is inside every number |
 
 `compare` runs both commands of each case, one after the other, and exits 1 when a case misses its
 exit code or a required string. With `cmp.json`:
@@ -203,6 +204,12 @@ and a `cost_per_verified_task_usd` of 2.0.
 `timings --limit 1` prints the newest run with its `wall_seconds`, `stage_seconds_sum` and the
 seconds of each stage. `timings --steps --run RUN --stage ID --top 5` prints the five largest gaps
 between timestamped log lines of that stage; add `--json` for the same as JSON.
+
+Each task command that changes a task stores one row with its time, result and client session id in
+`<runtime>/records/timeline/<task id>.json`, and `task-stats` counts the time between two
+neighbouring rows for the stage of the later row. The timeline is measurement only: no command reads
+it to allow or refuse anything, a row that cannot be stored is dropped without changing the
+command's result, and an unreadable record is no gap.
 
 ## Retention of runtime folders
 

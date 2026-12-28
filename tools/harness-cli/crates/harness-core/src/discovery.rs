@@ -71,6 +71,9 @@ Task operations:
     Render the active task's outcome from its records only (requirements with test results and
     run IDs, profiles, plan hash, changed paths, deviations of this task), print it and store
     outcome.md in the task folder. task-archive runs this step first and stores it in the entry.
+  task-stats --id TASK [--json]
+    Wall time per stage of one task, from the time of each task command (a draft's timeline, else
+    its newest archive entry). Idle time is included; it is measurement and gates nothing.
   task-history [--limit N] [--task ID] [--json]
     To preview retention use --prune-keep N; add --apply to prune.
     List archived completions. Use --entry ENTRY by itself to read the full handoff.

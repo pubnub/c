@@ -159,6 +159,7 @@ except four whose root forbids keys it does not name (`additionalProperties: fal
 | assessment, plan, completion                                          | task-assess, task-plan, complete and task-status |
 | job-list                                                              | job list                                         |
 | prune                                                                 | prune --json                                     |
+| task-stats                                                            | task-stats                                       |
 | error                                                                 | any command that fails under --json              |
 | bootstrap                                                             | tools/harness.sh bootstrap --json                |
 

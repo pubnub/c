@@ -62,7 +62,7 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "activity" => &["--limit"],
         "task-history" => &["--limit", "--entry", "--task", "--prune-keep"],
         "task-archive" => &["--id", "--summary"],
-        "task-outcome" => &["--id"],
+        "task-outcome" | "task-stats" => &["--id"],
         "task-open" => &["--input", "--plan", "--reviews-dir"],
         "task-assess" => &["--input"],
         "task-plan" => &["--input", "--output"],
@@ -161,6 +161,7 @@ pub const JSON_DEFAULT_COMMANDS: &[&str] = &[
     "task-red",
     "paths",
     "task-history",
+    "task-stats",
     "task-archive",
     "task-assess",
     "task-plan",
@@ -197,6 +198,18 @@ fn strip_json(args: &mut Vec<String>, from: usize) {
         .filter(|a| a != "--json")
         .collect();
     args.extend(tail);
+}
+/// Run a task command and store its timeline row. The row is measurement: the result of `run`
+/// is returned unchanged whether or not a row was stored, and read-only commands store none.
+fn timed(
+    root: &Path,
+    command: &str,
+    rest: &[String],
+    run: impl FnOnce(&[String]) -> Result<i32>,
+) -> Result<i32> {
+    let result = run(rest);
+    task::record_event(root, command, rest, &result);
+    result
 }
 /// Parse CLI arguments, resolve the checkout and dispatch a command, returning its requested exit code.
 pub fn main_inner() -> Result<i32> {
@@ -525,18 +538,23 @@ pub fn main_inner() -> Result<i32> {
             return jobs::start(&root, &args);
         }
         if env::var_os("HARNESS_TASK_JOB_ID").is_some() {
-            return jobs::worker(&root, &c, &args[pos + 1..]);
+            return timed(&root, command, &args[pos + 1..], |rest| {
+                jobs::worker(&root, &c, rest)
+            });
         }
     }
 
+    let rest = args.get(pos + 1..).unwrap_or(&[]);
     if command == "task-open" {
-        return task::open(&root, &c, args.get(pos + 1..).unwrap_or(&[]));
+        return timed(&root, command, rest, |rest| task::open(&root, &c, rest));
     }
     if matches!(
         command,
         "self-check" | "complete" | "activity" | "progress" | "compare" | "cost-report"
     ) {
-        return operations::dispatch(&root, &c, command, args.get(pos + 1..).unwrap_or(&[]));
+        return timed(&root, command, rest, |rest| {
+            operations::dispatch(&root, &c, command, rest)
+        });
     }
     if matches!(
         command,
@@ -550,14 +568,19 @@ pub fn main_inner() -> Result<i32> {
             | "task-review"
             | "task-archive"
             | "task-outcome"
+            | "task-stats"
     ) {
-        return task::operate(&root, &c, command, args.get(pos + 1..).unwrap_or(&[]));
+        return timed(&root, command, rest, |rest| {
+            task::operate(&root, &c, command, rest)
+        });
     }
     if matches!(command, "restore" | "checkpoint") {
         return safeguard::operate(&root, &c, command, args.get(pos + 1..).unwrap_or(&[]));
     }
     if matches!(command, "task-assess" | "task-plan" | "task-status") {
-        return task::dispatch(&root, &c, command, args.get(pos + 1..).unwrap_or(&[]));
+        return timed(&root, command, rest, |rest| {
+            task::dispatch(&root, &c, command, rest)
+        });
     }
     let profile = value(&args, "--profile").unwrap_or_else(|| c.completion_profile.clone());
     match command {

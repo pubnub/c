@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-stats:1",
+  "title": "Harness task-stats result",
+  "description": "Result of task-stats: wall time per stage of one task, computed from the time of each task command. Idle time is included. It is measurement and is never read to allow or refuse anything.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "task_id",
+    "archived",
+    "started_at_ms",
+    "ended_at_ms",
+    "wall_seconds",
+    "stages",
+    "events",
+    "turns",
+    "usage",
+    "note"
+  ],
+  "properties": {
+    "schema_version": { "const": 1, "description": "Version of this result." },
+    "task_id": { "type": "string", "description": "The task id given with --id." },
+    "archived": {
+      "type": "boolean",
+      "description": "True when the timeline was read from the newest archive entry of the id; false for the timeline record of a draft."
+    },
+    "started_at_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Time of the first row in Unix milliseconds."
+    },
+    "ended_at_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Time of the last row, or the archive time of an archived task, in Unix milliseconds."
+    },
+    "wall_seconds": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Seconds from started_at_ms to ended_at_ms."
+    },
+    "stages": {
+      "type": "array",
+      "description": "Stages with at least one interval, in the order intent, spec, plan, red, deviation, repair, implementation, verification, handoff.",
+      "items": {
+        "type": "object",
+        "description": "One stage. The time between two neighbouring rows counts for the stage of the later row.",
+        "required": ["stage", "wall_seconds", "intervals", "events", "failed"],
+        "properties": {
+          "stage": {
+            "enum": [
+              "intent",
+              "spec",
+              "plan",
+              "red",
+              "deviation",
+              "repair",
+              "implementation",
+              "verification",
+              "handoff"
+            ],
+            "description": "Stage name."
+          },
+          "wall_seconds": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Sum of the stage's intervals in seconds."
+          },
+          "intervals": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Number of intervals counted for the stage."
+          },
+          "events": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Rows that closed the stage's intervals. The interval that the archive time closes has no row."
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Of those rows, the ones whose command exited nonzero."
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "The timeline rows, oldest first.",
+      "items": { "$ref": "#/$defs/row", "description": "One timeline row." }
+    },
+    "sessions": {
+      "type": "array",
+      "description": "Client session ids seen in the rows, in order of first use.",
+      "items": { "type": "string", "description": "One session id." }
+    },
+    "clients": {
+      "type": "array",
+      "description": "Client names seen in the rows, in order of first use.",
+      "items": { "type": "string", "description": "One client name, such as claude-code or codex." }
+    },
+    "turns": { "$ref": "#/$defs/availability", "description": "Turn times of the client sessions." },
+    "usage": { "$ref": "#/$defs/availability", "description": "Token usage of the task." },
+    "note": { "type": "string", "description": "States that the numbers are wall time and not evidence." }
+  },
+  "$defs": {
+    "row": {
+      "type": "object",
+      "description": "One task command. It holds no command text, no path and no document text.",
+      "required": ["time_unix_ms", "event", "result"],
+      "properties": {
+        "time_unix_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "When the command returned, in Unix milliseconds."
+        },
+        "event": { "type": "string", "description": "The command, such as task-approve." },
+        "result": {
+          "enum": ["ok", "failed"],
+          "description": "ok for exit code 0, else failed; a refusal is failed."
+        },
+        "detail": {
+          "type": "object",
+          "description": "Only the keys that apply: stage (task-approve), entry (task-deviation), loop, item and attempt_result (task-attempt), scope and status (task-review). Absent when empty.",
+          "additionalProperties": { "type": "string", "description": "The option value as given." }
+        },
+        "session": {
+          "type": ["string", "null"],
+          "description": "Session id of the client that ran the command, from its environment; null when unknown."
+        },
+        "client": {
+          "type": ["string", "null"],
+          "description": "Client named by the environment variable that carried the session id; null when unknown."
+        }
+      }
+    },
+    "availability": {
+      "type": "object",
+      "description": "Whether a kind of data is recorded for the task. Data that is not recorded is reported as not available, never estimated.",
+      "required": ["available"],
+      "properties": {
+        "available": { "type": "boolean", "description": "False when nothing is recorded." },
+        "reason": { "type": "string", "description": "Why the data is not available." }
+      }
+    }
+  }
+}

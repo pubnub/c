@@ -476,6 +476,10 @@ impl extensions::LanguageAdapter for Languages {
                     ),
                     ("prune", include_str!("../../../schemas/prune.schema.json")),
                     (
+                        "task-stats",
+                        include_str!("../../../schemas/task-stats.schema.json"),
+                    ),
+                    (
                         "self-check",
                         include_str!("../../../schemas/self-check.schema.json"),
                     ),

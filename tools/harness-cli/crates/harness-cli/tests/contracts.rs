@@ -2657,6 +2657,7 @@ fn every_command_accepts_json_and_prints_one_json_value() {
             strings(&["task-archive", "--id", "probe", "--summary", pairs]),
         ),
         ("task-outcome", strings(&["task-outcome", "--id", "probe"])),
+        ("task-stats", strings(&["task-stats", "--id", "probe"])),
         (
             "task-deviation",
             strings(&["task-deviation", "--entry", "D-1"]),
@@ -5915,6 +5916,7 @@ fn runtime_evidence_is_not_shell_writable() {
             format!("echo x > {}", at("records/deviations/x.json")),
             format!("echo x > {}", at("records/amendments/x.json")),
             format!("echo x > {}", at("records/attempts/x.json")),
+            format!("echo x > {}", at("records/timeline/x.json")),
             format!("touch {}", at("runs/r1/verify.json")),
             format!("rm -rf {}", at("runs")),
             format!("echo x > {}", at("out.txt")),
@@ -24917,4 +24919,205 @@ fn activity_and_self_check_show_shared_reviewer_receipts_with_their_store() {
             .contains("compat-reviewer"),
         "{check}"
     );
+}
+
+/// Timeline record of the draft `id`: `<runtime>/records/timeline/<id>.json`.
+fn timeline_file(r: &Repo, id: &str) -> PathBuf {
+    r.root
+        .join(".git/harness/records/timeline")
+        .join(format!("{id}.json"))
+}
+
+/// Rows of the timeline record of the draft `id`; empty when there is no record.
+fn timeline_rows(r: &Repo, id: &str) -> Vec<Value> {
+    fs::read(timeline_file(r, id))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|record| record["events"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+#[test]
+fn task_init_opens_the_timeline_of_an_id_it_chose_itself() {
+    let r = Repo::new();
+    let created = json_out(&r.call(&["task-init", "--kind", "change"]));
+    let id = created["id"].as_str().unwrap();
+    let rows = timeline_rows(&r, id);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["event"], "task-init");
+    assert_eq!(rows[0]["result"], "ok");
+}
+
+#[test]
+fn task_commands_store_timeline_rows_in_order() {
+    let r = Repo::new();
+    let dir = new_draft(&r, "tl");
+    let input = dir.join("task.json");
+    let input = input.to_str().unwrap();
+    // No intent.md yet: the approval is refused and still leaves a row.
+    let refused = task_approve_cli(&r, &dir, "intent");
+    assert!(!refused.status.success(), "{}", printed(&refused));
+    write_docs(&dir, &["intent"]);
+    let accepted = r
+        .command()
+        .env("CLAUDE_CODE_SESSION_ID", "abc")
+        .args([
+            "task-approve",
+            "--input",
+            input,
+            "--stage",
+            "intent",
+            "--approver-ref",
+            "fixture engineer",
+            "--decision",
+            "approve",
+        ])
+        .output()
+        .unwrap();
+    assert!(accepted.status.success(), "{}", printed(&accepted));
+    // Read-only commands store nothing.
+    assert!(r.call(&["task-assess", "--input", input]).status.success());
+    let _ = r.call(&["task-attempt", "--input", input, "--list"]);
+    let red = r.call(&["task-red", "--input", input, "--run", "iteration-none"]);
+    assert!(!red.status.success(), "{}", printed(&red));
+
+    let rows = timeline_rows(&r, "tl");
+    let events: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row["event"].as_str())
+        .collect();
+    assert_eq!(
+        events,
+        ["task-init", "task-approve", "task-approve", "task-red"],
+        "{rows:?}"
+    );
+    let results: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row["result"].as_str())
+        .collect();
+    assert_eq!(results, ["ok", "failed", "ok", "failed"], "{rows:?}");
+    assert!(rows[0].get("detail").is_none(), "{rows:?}");
+    assert_eq!(rows[1]["detail"]["stage"], "intent", "{rows:?}");
+    assert_eq!(rows[2]["session"], "abc", "{rows:?}");
+    assert_eq!(rows[2]["client"], "claude-code", "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row["time_unix_ms"].is_u64()),
+        "{rows:?}"
+    );
+    let record: Value =
+        serde_json::from_slice(&fs::read(timeline_file(&r, "tl")).unwrap()).unwrap();
+    assert_eq!(record["schema_version"], 1);
+}
+
+#[test]
+fn timeline_never_gates_a_task_command() {
+    let r = Repo::new();
+    // A directory where the record file should be: no row can be stored and none can be removed.
+    fs::create_dir_all(timeline_file(&r, "blocked")).unwrap();
+    let dir = new_draft(&r, "blocked");
+    write_docs(&dir, &["intent"]);
+    let approved = task_approve_cli(&r, &dir, "intent");
+    assert!(approved.status.success(), "{}", printed(&approved));
+    assert_eq!(
+        json_out(&approved)["stage"],
+        "intent",
+        "{}",
+        printed(&approved)
+    );
+    assert!(timeline_file(&r, "blocked").is_dir());
+
+    // An invalid record is no gap, and the next command still runs.
+    let dir = new_draft(&r, "bad");
+    fs::write(timeline_file(&r, "bad"), "not json").unwrap();
+    let gaps = task_gaps(&r, &dir.join("task.json"));
+    assert!(!gaps.iter().any(|gap| gap.contains("timeline")), "{gaps:?}");
+    write_docs(&dir, &["intent"]);
+    let approved = task_approve_cli(&r, &dir, "intent");
+    assert!(approved.status.success(), "{}", printed(&approved));
+}
+
+#[test]
+fn task_stats_reports_stage_times_of_a_live_draft() {
+    let r = Repo::new();
+    opened_draft(&r, "st");
+    let o = r.call(&["task-stats", "--id", "st"]);
+    assert!(o.status.success(), "{}", printed(&o));
+    let stats = json_out(&o);
+    assert_eq!(stats["schema_version"], 1, "{stats}");
+    assert_eq!(stats["task_id"], "st", "{stats}");
+    assert_eq!(stats["archived"], false, "{stats}");
+    let events: Vec<&str> = stats["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["event"].as_str())
+        .collect();
+    assert_eq!(events, ["task-init", "task-plan", "task-open"], "{stats}");
+    let stages = stats["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 1, "{stats}");
+    assert_eq!(stages[0]["stage"], "implementation", "{stats}");
+    assert_eq!(stages[0]["intervals"], 2, "{stats}");
+    assert_eq!(stages[0]["events"], 2, "{stats}");
+    assert_eq!(stages[0]["failed"], 0, "{stats}");
+    assert!(
+        stages[0]["wall_seconds"].as_f64().unwrap() >= 0.0,
+        "{stats}"
+    );
+    assert!(stats["wall_seconds"].as_f64().unwrap() >= 0.0, "{stats}");
+    assert!(stats["started_at_ms"].as_u64() <= stats["ended_at_ms"].as_u64());
+    assert_eq!(stats["turns"]["available"], false, "{stats}");
+    assert_eq!(stats["usage"]["available"], false, "{stats}");
+    assert!(
+        stats["note"].as_str().unwrap().contains("idle time"),
+        "{stats}"
+    );
+    // Reading the statistics stores no row, and --json changes nothing.
+    let again = r.call(&["task-stats", "--id", "st", "--json"]);
+    assert_eq!(json_out(&again)["events"].as_array().unwrap().len(), 3);
+
+    let none = r.call(&["task-stats", "--id", "nothing"]);
+    assert_eq!(none.status.code(), Some(2), "{}", printed(&none));
+    assert!(
+        String::from_utf8_lossy(&none.stderr).contains("no timeline recorded for nothing"),
+        "{}",
+        printed(&none)
+    );
+}
+
+#[test]
+fn archive_stores_timeline_and_stats_and_task_stats_reads_the_entry() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "fixture");
+    let o = complete_and_archive(&r, "fixture");
+    let record = history_entry(&r, json_out(&o)["entry"].as_str().unwrap());
+    let rows = record["timeline"]
+        .as_array()
+        .expect("timeline in the entry");
+    assert_eq!(rows[0]["event"], "task-init", "{record}");
+    assert!(
+        rows.iter().any(|row| row["event"] == "complete"),
+        "{record}"
+    );
+    assert_eq!(record["stats"]["task_id"], "fixture", "{record}");
+    assert_eq!(record["stats"]["archived"], true, "{record}");
+    assert!(record["stats"].get("events").is_none(), "{record}");
+    assert!(!timeline_file(&r, "fixture").exists());
+
+    let stats = json_out(&r.call(&["task-stats", "--id", "fixture"]));
+    assert_eq!(stats["archived"], true, "{stats}");
+    assert_eq!(stats["ended_at_ms"], record["completed_at_ms"], "{stats}");
+    let stages: Vec<&str> = stats["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|stage| stage["stage"].as_str())
+        .collect();
+    assert_eq!(
+        stages,
+        ["implementation", "verification", "handoff"],
+        "{stats}"
+    );
+    let outcome = fs::read_to_string(dir.join("outcome.md")).unwrap();
+    assert!(outcome.contains("\n## Time\n"), "{outcome}");
+    assert!(outcome.contains("idle time"), "{outcome}");
 }

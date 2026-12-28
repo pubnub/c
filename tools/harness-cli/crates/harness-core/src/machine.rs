@@ -26,6 +26,7 @@ pub const COMMANDS: &[&str] = &[
     "task-history",
     "task-archive",
     "task-outcome",
+    "task-stats",
     "task-assess",
     "task-plan",
     "task-open",
@@ -77,6 +78,7 @@ fn summary(command: &str) -> &'static str {
         "task-history" => "List, read, or explicitly prune archived completions",
         "task-archive" => "Archive a successful current completion and its Markdown handoff",
         "task-outcome" => "Print and store the Markdown outcome of the active task from its records",
+        "task-stats" => "Wall time per stage of one task from its timeline of task commands; measurement, not evidence",
         "task-assess" => "List explicit decision and configured-evidence gaps",
         "task-plan" => "Bind acceptance criteria to current policy, baseline and source state",
         "task-open" => "Select a current ready task plan for this checkout; refuses to replace another open task without --replace",
@@ -132,6 +134,7 @@ fn output(command: &str) -> Value {
         "explain"=>("text",Some("--json"),"Diagnostics were read; this does not change the run's verdict"),
         "task-history"=>("json",None,"Exit 0 means the history operation completed; archived outcomes are historical"),
         "task-archive"=>("json",None,"Exit 0 means the currently verified plan has an archive entry; for a task.json in the drafts folder --id must name the active task. The entry stores the approved documents, approvals, deviations, amendments, Red, attempts, breaking changes, reviews and the commit"),
+        "task-stats"=>("json",None,"Exit 0 means the timeline of the draft, or of the newest archive entry of that id that holds one, was read and summed per stage; idle time is included and nothing is verified. Exit 2 means no timeline is recorded for the id"),
         "task-outcome"=>("text",None,"Exit 0 means the Markdown outcome was printed and stored in the task folder; it approves nothing. --json is accepted and changes nothing"),
         "task-assess"=>("json",None,"Exit 0 means assessment ran; inspect ready and gaps"),
         "task-plan"=>("json",None,"Exit 0 requires a ready plan; edits can make it stale"),
@@ -168,7 +171,7 @@ fn output(command: &str) -> Value {
     out
 }
 /// Every name `schema --name` resolves; the contract test checks the runtime bundle against it.
-pub const SCHEMA_NAMES: [&str; 30] = [
+pub const SCHEMA_NAMES: [&str; 31] = [
     "repository",
     "request",
     "assessment",
@@ -199,6 +202,7 @@ pub const SCHEMA_NAMES: [&str; 30] = [
     "task-deviation",
     "task-attempt",
     "prune",
+    "task-stats",
 ];
 /// Name of the `schema --name` document that describes a command's JSON result, when one exists.
 /// `inspect` is described for its tasks section; other sections are not covered by a schema.
@@ -223,6 +227,7 @@ pub fn schema_name(command: &str) -> Option<&'static str> {
         "task-red" => "task-red",
         "task-deviation" => "task-deviation",
         "task-attempt" => "task-attempt",
+        "task-stats" => "task-stats",
         _ => return None,
     })
 }
@@ -443,6 +448,16 @@ fn fields(command: &str) -> Option<Value> {
             ("preview", "boolean", "True for a prune preview without --apply"),
             ("candidates", "array<object>", "Entries older than the newest keep count"),
             ("removed", "array<string>", "Archive IDs removed with --apply"),
+        ],
+        "task-stats" => &[
+            ("archived", "boolean", "True when the timeline was read from an archive entry"),
+            ("wall_seconds", "number", "Seconds from the first task command to the last, or to the archive time; idle time is included"),
+            ("stages[].stage", "string", "intent, spec, plan, red, deviation, repair, implementation, verification or handoff; only stages with an interval"),
+            ("stages[].wall_seconds", "number", "Seconds before the commands of this stage, each counted from the command before it"),
+            ("stages[].failed", "integer", "Commands of this stage that exited nonzero"),
+            ("events", "array<object>", "One row per task command: time_unix_ms, event, result, detail, session, client"),
+            ("turns.available", "boolean", "False: no turn events are recorded"),
+            ("usage.available", "boolean", "False: no usage is recorded for the task"),
         ],
         "task-archive" => &[
             ("entry", "string", "Archive entry ID derived from task ID and plan hash"),
@@ -668,7 +683,7 @@ pub fn command(command: &str) -> Result<Value> {
         "task-deviation" => &["--entry"],
         "task-attempt" => &["--input"],
         "task-archive" => &["--id", "--summary"],
-        "task-outcome" => &["--id"],
+        "task-outcome" | "task-stats" => &["--id"],
         "task-assess" => &["--input"],
         "task-plan" => &["--input", "--output"],
         "task-open" => &["--input", "--plan", "--reviews-dir"],

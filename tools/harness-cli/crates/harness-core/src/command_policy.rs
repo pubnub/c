@@ -2094,13 +2094,14 @@ const PASS_THROUGH: [&str; 2] = ["cat", "tee"];
 /// [`READING_FILTERS`] may read their output as the last command of the pipeline.
 /// Every other command, a new one included, is a verdict until it is classified here; the test
 /// `every_command_is_classified_as_verdict_or_no_verdict` holds the classification.
-pub const NO_VERDICT_COMMANDS: [&str; 10] = [
+pub const NO_VERDICT_COMMANDS: [&str; 11] = [
     "capabilities",
     "schema",
     "inspect",
     "recommend",
     "paths",
     "task-brief",
+    "task-stats",
     "timings",
     "usage-report",
     "activity",

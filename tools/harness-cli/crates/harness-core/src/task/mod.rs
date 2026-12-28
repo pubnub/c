@@ -20,6 +20,7 @@ mod proof;
 mod red;
 mod review;
 mod status;
+mod timeline;
 mod transition;
 mod waiver;
 
@@ -42,6 +43,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub(crate) use timeline::record as record_event;
 pub use waiver::{approved_edit_paths, red_gate, repair_limit, requirements_covering, RedGate};
 
 /// Shared receipts and final texts older than this are pruned when a task is opened.
@@ -142,7 +144,7 @@ pub fn dispatch(root: &Path, c: &Config, command: &str, args: &[String]) -> Resu
     Ok(if result["complete"] == true { 0 } else { 1 })
 }
 
-/// Run workflow helpers: task-init, task-verify, task-brief and task-review.
+/// Run workflow helpers: task-init, task-verify, task-brief, task-review and the record commands.
 ///
 /// task-init needs no active task; the others operate on the checkout's active task.
 pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Result<i32> {
@@ -154,6 +156,7 @@ pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Resul
         "task-attempt" => attempt::run(root, c, args),
         "task-archive" => history::archive(root, c, args),
         "task-outcome" => outcome::run(root, c, args),
+        "task-stats" => timeline::run(root, args),
         "task-verify" => init::verify_all(root, c, args),
         "task-brief" => review::brief(root, c, args),
         "task-review" => review::write(root, c, args),

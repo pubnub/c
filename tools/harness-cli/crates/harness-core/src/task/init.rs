@@ -187,7 +187,10 @@ pub(super) fn init(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
     let removed_records =
         super::history::remove_record(root, &file.to_string_lossy(), super::history::ABI)?
             || removed_records;
+    // The timeline is measurement: its removal never fails the command and is not reported.
+    super::timeline::remove(root, &file.to_string_lossy());
     write_json(&file, &task)?;
+    super::timeline::opened(root, &file.to_string_lossy(), args);
     let file = crate::paths::canonicalize(&file).unwrap_or(file);
     let assessment = assess(root, c, &task, &file.to_string_lossy())?;
     // Snapshot the whole working tree before any worker edits it. Failure is reported, not fatal.

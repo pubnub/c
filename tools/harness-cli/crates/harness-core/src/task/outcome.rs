@@ -217,6 +217,12 @@ pub(super) fn render(
     for line in super::attempt::extension_lines(root, input) {
         out.push_str(&format!("- {line}\n"));
     }
+    // Only a draft has a timeline of its own: a task.json kept elsewhere shares its record name.
+    if documents::task_directory(root, input).is_some() {
+        if let Some(time) = super::timeline::outcome_section(root, input, id) {
+            out.push_str(&time);
+        }
+    }
     let breaking = super::contract::breaking_statuses(root, input, &task);
     if !breaking.is_empty() {
         out.push_str("\n## Breaking changes\n\n");
