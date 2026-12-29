@@ -435,16 +435,17 @@ answers the prompt.
 - An agent cannot point a harness command at another policy file, another binary or another
   checkout, or switch off a refusal: `--config`, `HARNESS_CONFIG`, `HARNESS_BIN`, `HARNESS_CLI_EXE`
   (the binary `{harness}` runs), `HARNESS_STALE_OK` (a stale binary), `HARNESS_CLIENT` (`none` turns
-  the hook decisions off) and `--root` naming another checkout are denied, the variables also in the
-  appending form `NAME+=value`. `check config` on a named file is the exception. A read-only program
-  (`grep`, `rg`, `cat`, `head`, `tail`, `less`, `wc`) that only names such a variable in an argument
-  sets nothing and is allowed. `PATH` and `PRE_COMMIT_HOME` (they choose the programs that the
-  launcher and every stage run) and the harness's own `HARNESS_BASE`, `HARNESS_TASK_JOB_ID`,
-  `HARNESS_DETACHED_RUN` and `HARNESS_VERIFY_LOCK_FD` are denied only where they reach a harness
-  call: as a prefix assignment of the same simple command, as an operand of `env` there (after its
-  options, behind `nice`, `timeout`, `command`, `time`, `nohup`, `stdbuf` or `exec`), or set for the
-  shell by `export`, `declare -x` or a bare assignment in an earlier clause. An assignment for
-  another command of the line, or after the call, is allowed.
+  the hook decisions off), `--client` (the same choice as an argument) and `--root` naming another
+  checkout are denied, the variables also in the appending form `NAME+=value`. `check config` on a
+  named file is the exception. A read-only program (`grep`, `rg`, `cat`, `head`, `tail`, `less`,
+  `wc`) that only names such a variable in an argument sets nothing and is allowed. `PATH` and
+  `PRE_COMMIT_HOME` (they choose the programs that the launcher and every stage run) and the
+  harness's own `HARNESS_BASE`, `HARNESS_TASK_JOB_ID`, `HARNESS_DETACHED_RUN` and
+  `HARNESS_VERIFY_LOCK_FD` are denied only where they reach a harness call: as a prefix assignment
+  of the same simple command, as an operand of `env` there (after its options, behind `nice`,
+  `timeout`, `command`, `time`, `nohup`, `stdbuf` or `exec`), or set for the shell by `export`,
+  `declare -x` or a bare assignment in an earlier clause. An assignment for another command of the
+  line, or after the call, is allowed.
 - A Bash command that sends a hook event is denied for every role (rule `shell`, reason id
   `hook-forgery`): any harness call whose command word is `hook`, through the launcher in any form
   or the binary, behind wrappers and unknown programs, in substitutions and in nested `bash -c`;

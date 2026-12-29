@@ -26,6 +26,8 @@ mod usage;
 
 pub struct Cursor;
 pub static CURSOR: Cursor = Cursor;
+/// The project hooks file of Cursor, which `doctor` reports and repairs.
+pub static HOOKS: installation::Hooks = installation::Hooks;
 
 impl extensions::ClientAdapter for Cursor {
     fn name(&self) -> &'static str {

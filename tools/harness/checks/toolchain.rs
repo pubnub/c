@@ -269,6 +269,15 @@ pub fn allowed(c: &[String], fmt_major: Option<u32>, pin: Option<&str>) -> bool 
     }
 }
 
+/// The install suggestion for a missing jq on Windows; None on every other host.
+fn windows_jq_note(host: &str, missing: &[&ToolStatus]) -> Option<String> {
+    if host == "windows" && missing.iter().any(|t| t.key == "jq") {
+        Some(format!("jq: {}", choco_suggestion("jq")))
+    } else {
+        None
+    }
+}
+
 /// Manual notes for what the installer does not cover.
 fn manual_notes(root: &Path, os: Os, missing: &[&ToolStatus]) -> Vec<String> {
     let mut notes = Vec::new();
@@ -304,6 +313,10 @@ fn manual_notes(root: &Path, os: Os, missing: &[&ToolStatus]) -> Vec<String> {
     }
     if missing.iter().any(|t| t.key == "libclang") {
         notes.push("libclang: set LIBCLANG_PATH to the directory holding libclang if installed in a non-default location".into());
+    }
+    let host = std::env::var("HARNESS_FIX_OS").unwrap_or_else(|_| std::env::consts::OS.into());
+    if let Some(note) = windows_jq_note(&host, missing) {
+        notes.push(note);
     }
     notes
 }
@@ -349,13 +362,14 @@ fn optional_install_line(os: Os, brew_pkg: &str, apt_pkg: &str, choco_pkg: &str)
     match os {
         Os::Macos => format!("brew install {brew_pkg}"),
         Os::Linux if tool_exists("apt-get") => format!("sudo apt-get install {apt_pkg}"),
-        Os::Other if name == "windows" => {
-            format!(
-                "choco install {choco_pkg} (suggestion; package name not verified on this host)"
-            )
-        }
+        Os::Other if name == "windows" => choco_suggestion(choco_pkg),
         _ => "see the package manager documentation for cmocka and ccache".into(),
     }
+}
+
+/// The Windows install suggestion; no package name was verified on a Windows host.
+fn choco_suggestion(choco_pkg: &str) -> String {
+    format!("choco install {choco_pkg} (suggestion; package name not verified on this host)")
 }
 
 /// The Rust version the shared workspace pins, which the launcher exports; None without the file.
@@ -902,5 +916,34 @@ mod tests {
         let plan = vec![c(&["touch", marker.to_str().unwrap()])];
         assert_eq!(execute_plan(dir.path(), &plan, Some(19)).unwrap(), 1);
         assert!(!marker.exists());
+    }
+
+    #[test]
+    /// A missing jq on Windows gets a suggestion note and no install command; other hosts get none.
+    fn windows_missing_jq_gets_a_suggestion_and_no_install_command() {
+        let jq = ToolStatus {
+            name: "jq".into(),
+            ok: false,
+            detail: "not found".into(),
+            key: "jq",
+        };
+        assert_eq!(
+            windows_jq_note("windows", &[&jq]),
+            Some(
+                "jq: choco install jq (suggestion; package name not verified on this host)"
+                    .to_string()
+            )
+        );
+        assert_eq!(windows_jq_note("linux", &[&jq]), None);
+        assert_eq!(windows_jq_note("macos", &[&jq]), None);
+        assert!(install_plan(Os::Other, &[&jq], None, None).is_empty());
+        let present = ToolStatus {
+            name: "jq".into(),
+            ok: true,
+            detail: "jq-1.7".into(),
+            key: "jq",
+        };
+        let missing: Vec<&ToolStatus> = [&present].into_iter().filter(|t| !t.ok).collect();
+        assert_eq!(windows_jq_note("windows", &missing), None);
     }
 }

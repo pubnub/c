@@ -109,6 +109,8 @@ allocations, binary size? Each item has a limit or "no change — <reason>".
 - Which files and symbols change? Did you open each one?
 - Which paths are protected (control paths, generated, vendored) and who may edit them?
 - Which docs, samples, changelog entries change?
+- Which build or test units do the changed paths belong to? When more than one, add a "Test hosts"
+  table: | suite or workspace | path of the test file | profile | coverage label | T ids |.
 
 ### S12 Verification design
 
@@ -121,10 +123,23 @@ implementation. Questions:
   without a test needs a review entry with the reason.
 - What does each test protect (Purpose)? Could a test-writing agent write it from this row alone?
 - Which test level proves each SR? Which project test target/runner hosts it?
+- Can the host reach the code under test? Open the fixture or helper that the test would use. What
+  program does it launch (a compiled binary, a launcher script, a library, a mock)? Does that
+  program run the code the SR changes? Cite `path:line` of the helper in S1.
+- Which independent test suites, workspaces or CI stages does the project have? Name the one that
+  hosts each T and the profile and coverage label that suite supplies, from the stage definition.
+  When S11 touches more than one build or test unit, S11 holds a "Test hosts" table.
+- Can that suite read what the T needs: files outside its package, a standalone export, a sandbox,
+  the real launcher? A T that needs a checkout-root file is not hosted by a suite that is exported
+  or run without the checkout.
+- Does a T location name a file that exists, or a file the change creates (listed in S11 New files)?
 - If the project matches test results by registered test name: does each T of one SR have its own
   registered test? Two cases inside one registered test are one T.
 - Which fixtures and doubles are needed and where do they live?
 - What cannot be tested, and which reviewer proves it with which checklist?
+- Does the T's host file also hold production code of the SRs it proves (an inline unit test in a
+  source file)? If so, say it in the Location cell. The red record binds the production paths of an
+  SR, so the plan must then scaffold that file in a `setup` step; prefer a separate test file.
 - Could each T fail before the change (red-first)? If not, why? The plan uses this when the engineer
   chooses red-first.
 

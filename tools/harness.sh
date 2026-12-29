@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 # Bootstrap explicitly; normal calls never install or compile tools implicitly.
 set -euo pipefail
+# `--client NAME` or `--client=NAME` as the first words names the client without a shell-specific
+# environment assignment in a hooks file. The argument wins over HARNESS_CLIENT and is not passed on.
+case "${1:-}" in
+    --client|--client=*)
+        if [ "$1" = --client ]; then
+            CLIENT_NAME="${2:-}"
+            if [ $# -ge 2 ]; then shift 2; else shift 1; fi
+        else
+            CLIENT_NAME="${1#--client=}"
+            shift 1
+        fi
+        case "$CLIENT_NAME" in
+            claude|codex|cursor|none) ;;
+            *) echo "BLOCKED: unknown HARNESS_CLIENT $CLIENT_NAME; use claude, codex, cursor or none" >&2; exit 2;;
+        esac
+        export HARNESS_CLIENT="$CLIENT_NAME";;
+esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GIT_DIR_PATH=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) || {
     echo 'BLOCKED: the harness keeps its state in the Git directory; run it inside a Git checkout' >&2

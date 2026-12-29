@@ -26,7 +26,7 @@ fn draft_status_line(root: &Path) -> Option<String> {
     let next = match newest.next_artifact {
         Some(name) if newest.artifact_exists => format!("{name} (exists)"),
         Some(name) => format!("{name} (missing)"),
-        None => "none".to_owned(),
+        None => "no document; implement: execute plan.md P6 in order".to_owned(),
     };
     let mut line = format!(
         "Task {}: stage {}; next {}; approvals intent={} spec={} plan={}",
@@ -675,7 +675,7 @@ pub fn pre_tool_decision(root: &Path, c: &Config, data: &Value) -> Result<PreToo
         ));
     }
     if control_source(&path, root, c)? && !c.hooks.control_editing_roles.iter().any(|r| r == role) {
-        return Ok(PreToolVerdict::rule("control-path", "Harness control files require coordinator/architect maintenance; fast workers cannot change their own policy"));
+        return Ok(PreToolVerdict::rule("control-path", "Harness control files require coordinator/architect maintenance; fast workers cannot change their own policy. Edit as the coordinator, or dispatch a role listed under control_editing_roles by `bash tools/harness.sh inspect --section roles`."));
     }
     if metadata_path(&path, root)? {
         // Task drafts live in the Git directory (`<git-dir>/harness/tasks`); the
@@ -5481,7 +5481,7 @@ fn word_forms(root: &Path, word: &str, dirs: &[String]) -> (Vec<String>, bool) {
     (forms, fold)
 }
 
-const HARNESS_OVERRIDE: &str = "Harness commands run against this repository's policy and installed binary. --config, HARNESS_CONFIG, HARNESS_BIN and the tool selections HARNESS_PRETTIER and HARNESS_CLANG_TIDY are for the engineer's own terminal and for test fixtures.";
+const HARNESS_OVERRIDE: &str = "Harness commands run against this repository's policy and installed binary. --config, --client, HARNESS_CONFIG, HARNESS_BIN, HARNESS_CLIENT and the tool selections HARNESS_PRETTIER and HARNESS_CLANG_TIDY are for the engineer's own terminal and for test fixtures.";
 const LAUNCHER_OVERRIDE: &str = "Harness commands run against this repository's policy and installed binary. PATH and PRE_COMMIT_HOME in front of a harness command choose the programs that the launcher and every stage run, and HARNESS_BASE, HARNESS_TASK_JOB_ID, HARNESS_DETACHED_RUN and HARNESS_VERIFY_LOCK_FD are set by the harness itself: run the harness command without them.";
 /// Variables that steer a harness command only when it runs on the same line: `PATH` chooses the
 /// `jq`, `git`, `cargo` and `python3` that the launcher and every stage run, `PRE_COMMIT_HOME` the
@@ -5975,6 +5975,8 @@ fn harness_cli_denial(
                 options.next();
             } else if word.starts_with("--config=") {
                 config = true;
+            } else if word == "--client" || word.starts_with("--client=") {
+                return Ok(Some(Denial::of("harness-override", HARNESS_OVERRIDE)));
             } else if word == "--root" || word.starts_with("--root=") {
                 let value = match word.strip_prefix("--root=") {
                     Some(value) => Some(value.to_string()),

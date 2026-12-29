@@ -1,7 +1,7 @@
 ---
 name: intent-authoring
-description: Create, inflate, or finalize an intent.md (stage 1 of the intent → spec → plan pipeline) for software projects. Use when a product owner or engineer wants to write a new intent, turn a GitHub issue / JIRA ticket / idea into an intent, or take a product owner's base intent and inflate it with engineering context in a target project.
-version: 1.1.0
+description: Create, inflate, or finalize an intent.md (stage 1 of the intent → spec → plan pipeline) for software projects. Use when a product owner or engineer wants to write a new intent, turn a GitHub issue / JIRA ticket / idea into an intent, or take a product owner's base intent and inflate it with engineering context in a target project. Also use to explain why an intent's severity is high, what would lower it, or how severity is scored, and to reassess severity after the work is done.
+version: 1.2.0
 metadata:
   schema_version: 1
   min_model: haiku
@@ -18,11 +18,12 @@ improvise sections. When this file and your own judgment disagree, this file win
 ## Files in this skill
 
 - `templates/intent.md` — the required template for all projects. Part A (base) + Part B
-  (engineering).
-- `references/sections.md` — required content per section, environment profiles. Read it in Step 3.
+  (engineering) + the severity block.
+- `references/sections.md` — required content per section, environment profiles, severity anchors.
+  Read it in Step 3.
 - `scripts/sdlc_check.py` — shared checks for intent, spec and plan: `validate`, `freeze`, `gate`,
-  `link`, `hash`, `digest`, `publish`, `finalize`, and `reopen`. Identical copy in intent-authoring,
-  spec-authoring and plan-authoring. Python 3.8+, standard library only.
+  `link`, `hash`, `digest`, `publish`, `finalize`, `reopen`, and `severity`. Identical copy in
+  intent-authoring, spec-authoring and plan-authoring. Python 3.8+, standard library only.
 - `scripts/document_approval.py` — approval, digest and publish helpers that `sdlc_check.py`
   imports; not run on its own. Identical copy in the same three skills.
 - `examples/approved-sdk-intent.md` — short valid approved example. Format only, never content.
@@ -88,8 +89,10 @@ this section "the plan file" is the host's plan file, not `plan.md`.
    plan mode and go to step 7. Otherwise run `publish` with the plan file as the preview, validate
    the stored file (an intent needs `--part all`), and record the decision through the project's
    recorder as the steps say.
-9. The approval covers this document only. Do not draft the next document or edit any source in the
-   same step; the project's own gates decide what comes next.
+9. The approval covers this document only: do not draft another document under it. After the
+   approval is recorded, run the project's assess command and write its `next_artifact` (`spec.md`)
+   in the same turn, unless the engineer said to stop after each stage. Present that draft as its
+   own review.
 
 | Mode      | Enter plan mode                                                                             | Done in plan mode                                                                                     | Present for approval                 | After approval                                                                  |
 | --------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------- |
@@ -102,12 +105,13 @@ this section "the plan file" is the host's plan file, not `plan.md`.
 
 Determine the mode in Step 1, then follow only that mode's route.
 
-| Mode      | Route                                                                                                                                          |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `base`    | Step 2 → Step 3 (Part A) → Step 4 → Step 5 → Step 8                                                                                            |
-| `full`    | Step 2 → Step 6.1–6.4 (project context) → Step 3 (Part A + Part B together) → Step 4 → Step 7 → Step 8                                         |
-| `inflate` | Step 1 checksum check → Step 2 (new sources only) → Step 6 → Step 4 → Step 7 → Step 8                                                          |
-| `resume`  | Read file `stage`: `base` without checksum → `base` route from Step 4; `base` with checksum → `inflate` route; `inflated` → Step 4 then Step 7 |
+| Mode       | Route                                                                                                                                          |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base`     | Step 2 → Step 3 (Part A) → Step 4 → Step 5 → Step 6a (product-owner factors) → Step 8                                                          |
+| `full`     | Step 2 → Step 6.1–6.4 (project context) → Step 3 (Part A + Part B together) → Step 4 → Step 6a → Step 7 → Step 8                               |
+| `inflate`  | Step 1 checksum check → Step 2 (new sources only) → Step 6 → Step 4 → Step 6a → Step 7 → Step 8                                                |
+| `resume`   | Read file `stage`: `base` without checksum → `base` route from Step 4; `base` with checksum → `inflate` route; `inflated` → Step 4 then Step 7 |
+| `reassess` | Approved intent and completed work → Step 9 (writes `severity.md`, never edits `intent.md`)                                                    |
 
 ## Step 1 — Determine role and mode
 
@@ -267,6 +271,8 @@ Update `open_questions` in front matter after every round.
      ambiguous. Cite the version or revision when available. Resolve pending endpoint facts before
      approval and apply Step 2 if a required source is inaccessible.
    - B11: list every `R-n` from A6 exactly once.
+   - Severity: score the factors of the `SEVERITY` block that are still empty, with the anchors and
+     the facts in `references/sections.md` § Severity assessment (Step 6a).
 6. Check Part A against this project (modes `inflate` and `full`). Part A was written without this
    project in view. Answer for each `R-n` and `AC-n` whether it can be met here, from what you read
    in sub-steps 2 and 5:
@@ -278,6 +284,10 @@ Update `open_questions` in front matter after every round.
    - B4 and B6: the public interface can change this way without a break the project forbids;
    - B7: the security rules allow it;
    - B8: each `AC-n` can be observed by a check at some level in this project.
+
+   When a requirement or AC names a list of environments (shells, operating systems, runtimes,
+   compilers, versions), repeat this check once per named item against the existing artifact
+   (`references/sections.md` § Requirements that name a list of environments).
 
    Record the result in B11, with the B section that shows it:
 
@@ -299,6 +309,25 @@ Update `open_questions` in front matter after every round.
 
 7. Continue with Step 4 on `EOQ` items.
 
+## Step 6a — Severity assessment
+
+Fill the `SEVERITY` block of the template. The block sits outside Part A and Part B.
+
+The agent proposes every score from a fact; a person confirms or changes it. The agent never sets
+the level: the checker computes it from the scores.
+
+1. `base` mode: propose the factors marked `product_owner` (F3, F6, F7) and ask the product owner to
+   confirm or change each one, quoting its anchor row. Leave the rest empty. Never ask the product
+   owner for an engineering factor.
+2. `full` and `inflate` modes: propose every factor that is still empty and ask the engineer to
+   confirm or change it. Use a fact for each score: an estimate for F1, a version-control count over
+   the touched paths for F4 (for example the number of fix commits in the last 12 months), the
+   S12-level proof you expect for F5. Do not search the code for this: use what B1-B11 already hold.
+3. Write `- Score: N/21`, `- Level:` and `- Assessed: YYYY-MM-DD (initial)`. Run
+   `python3 "<skill_dir>/scripts/sdlc_check.py" severity "<draft>"` to see the level the checker
+   computes. Copy it into the block.
+4. Do not store a reason for any score. A reviewer who disagrees changes the score.
+
 ## Step 7 — Validate, approve, freeze
 
 1. Finish the question loop and run the relevant per-section checklists.
@@ -306,7 +335,8 @@ Update `open_questions` in front matter after every round.
    and leave frozen Part A untouched in inflate mode.
 3. Run
    `finalize --kind intent --mode full|inflate "<review-copy>" --approver "<name>" --date YYYY-MM-DD --output "<new-preview>"`.
-   The tool validates the whole candidate, freezes or verifies Part A, and fills B13.
+   The tool validates the whole candidate, freezes or verifies Part A, and fills B13. It requires
+   the severity block and prints one line: `severity: stage=initial level=L score=N/21`.
 4. Present the exact preview for the publication review in Step 8. If the approver or date changes,
    regenerate the preview and present it again.
 5. On approval, publish those exact bytes through Step 8 and use the project's approval recorder
@@ -341,14 +371,62 @@ Update `open_questions` in front matter after every round.
      to it later.
 4. Before requesting approval, use `digest` on the preview and destination and keep both results.
    Show the exact preview, destination, diff against the stored draft, and any downstream approval
-   affected. Ask once to publish that revision at that path. If the preview or destination changes
-   during review, show the new diff and request approval again.
+   affected. Ask once to publish that revision at that path. The question states the severity first,
+   in this form:
+   `Severity (initial): <level> (<score>/21; F1..F7 = a,b,c,d,e,f,g). Change the intent, or approve it?`
+   If the preview or destination changes during review, show the new diff and request approval
+   again.
 5. Run `publish --kind intent "<preview>" --output "<destination>"` with `--preview-digest` and
    `--expected-destination` from the review. Run `validate --kind intent` on the stored file
    (`--part A` at stage `base`, otherwise `--part all`). If project recording is interrupted, check
    whether the same revision was already recorded before retrying with the original decision.
 6. Report in at most 6 lines: path, stage, intent_id, base checksum (first 12 chars), question
    counts (resolved / total), next pipeline stage.
+
+## Step 9 — Final severity assessment (mode `reassess`, engineer only)
+
+Run it after the work is complete, when the project's completion check has passed. It never edits
+`intent.md`: the intent approval is bound to the file digest, so an edit would make the intent, the
+spec and the plan stale.
+
+1. Read the approved `intent.md`, its `(initial)` block and the completed diff against the task
+   baseline: `git diff --shortstat <baseline>..HEAD` and `git diff --numstat <baseline>..HEAD`
+   (leave out tests and generated files), plus `git log --since=12.months` counts over the final
+   paths for F4.
+2. Copy the SEVERITY block into a new `severity.md` beside `intent.md`. Score F1-F7 from the
+   final-measurement column of `references/sections.md` § Severity assessment. Set
+   `- Assessed: YYYY-MM-DD (final)`.
+3. Run
+   `python3 "<skill_dir>/scripts/sdlc_check.py" severity "<folder>/severity.md" --compare "<folder>/intent.md"`.
+   It prints the final line and `drift: initial=<l> final=<l> levels=<n> score=<n>`.
+4. Ask the engineer once:
+   `Severity (final): <level> (<score>/21), initial was <level>. Change the scores, or approve severity.md?`
+   On approval stop. The pipeline reads `severity.md` when it exists and `intent.md` otherwise.
+
+## Step 10 — Explain a severity (read-only, any time)
+
+Use it when the user asks in prose why a severity is high, which factor drives it, or what would
+lower it. It reads files and runs `severity`; it writes nothing and starts no mode.
+
+1. Read `intent.md` (and `severity.md` when it exists) and run
+   `python3 "<skill_dir>/scripts/sdlc_check.py" severity "<file>"` for the computed score and level.
+2. Name the factors in descending score. For each factor above 0 quote its anchor row from
+   `references/sections.md` § Severity assessment and the fact in the intent that put it there (a B
+   section, an A9 scope line, a requirement). Say which floor applies, if one does.
+3. For "what would lower it": for each factor above 0 give the lever from the table in
+   `references/sections.md` § Levers, say which requirement or scope line it touches, and run
+   `severity "<file>" --what-if F5=1,F3=1` to show the level the change would give. A lever that
+   removes a requirement is a change of the intent: say so, and offer `reopen`.
+4. Never present a what-if as the new severity. The stored scores change only through a reviewed
+   revision (Step 7) or a `reassess` (Step 9), and only a person confirms them.
+5. Do not invent a reason for a score that the intent does not support. Say which fact is missing.
+
+## When the user asks what this skill can do
+
+Answer from this file only: the `description`, the mode table, and the one-line purpose of each
+step. Name the modes (`base`, `full`, `inflate`, `resume`, `reassess`) and the read-only Step 10.
+Say what each needs from the user. Do not start a mode, read the repository or run a command until
+the user picks one.
 
 ## Report formats
 

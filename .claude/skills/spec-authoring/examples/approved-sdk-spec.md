@@ -4,7 +4,7 @@ spec_id: INT-20261213-message-actions-pagination
 title: "Paginate message actions history"
 stage: approved
 intent_path: intent.md
-intent_checksum: "8261ecff698e8cb3ec73836a96886896eeadc4e851c1ef3ff0f835984db5dae4"
+intent_checksum: "1ea3fb6e9427ee8a1f81ed9f46bebbecd58fc4884f4d78745d5f2c40fc9070f4"
 target_environment: sdk
 author:
   name: "John Roe"

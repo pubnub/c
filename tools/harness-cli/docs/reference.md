@@ -16,12 +16,13 @@ tools whose versions bind evidence and the repository check metadata. recommend 
 it does not infer semantic requirements from a ticket. doctor checks prerequisites, not
 implementation success. A host policy can deny CLI commands to agents with
 hooks.denied_cli_commands. The Bash hook also denies an agent command line that sets HARNESS_BIN,
-HARNESS_CONFIG, HARNESS_CLI_EXE, HARNESS_STALE_OK or HARNESS_CLIENT, or that passes --root naming
-another checkout; those choose another binary, policy or checkout, or switch off a refusal, and are
-for the engineer's own terminal and for test fixtures. HARNESS_CLIENT names the client whose hook
-input the `hook` command reads: `claude` (the default), `codex`, `cursor`, or `none` for a host
-without hooks. It is set in the hook registration of the client, as
-[install.md](install.md#client-hooks) shows.
+HARNESS_CONFIG, HARNESS_CLI_EXE, HARNESS_STALE_OK or HARNESS_CLIENT, or that passes --client, or
+that passes --root naming another checkout; those choose another binary, policy or checkout, or
+switch off a refusal, and are for the engineer's own terminal and for test fixtures. The hook
+registrations name the client with the first launcher argument `--client NAME`; HARNESS_CLIENT is
+the same choice for the engineer's own terminal. The client is `claude` (the default), `codex`,
+`cursor`, or `none` for a host without hooks, and it decides whose hook input the `hook` command
+reads, as [install.md](install.md#client-hooks) shows.
 
 ## The --json flag
 

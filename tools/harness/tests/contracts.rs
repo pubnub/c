@@ -12079,6 +12079,244 @@ fn a_missing_binary_denies_the_tools_of_cursor_in_the_answer_shape_of_cursor() {
     }
 }
 
+/// Run the launcher of a fixture with `args`, `HARNESS_CLIENT` set to `client` (or removed) and
+/// `input` on standard input.
+#[cfg(unix)]
+fn launcher_with_input(
+    f: &LauncherFixture,
+    args: &[&str],
+    client: Option<&str>,
+    input: &str,
+) -> Output {
+    use std::io::Write;
+    let mut command = bash_command();
+    command
+        .arg(&f.launcher)
+        .args(args)
+        .env_remove("HARNESS_BIN")
+        .env_remove("HARNESS_STALE_OK")
+        .env_remove("HARNESS_AUTO_BOOTSTRAP")
+        .env_remove("HARNESS_CONFIG")
+        .env_remove("HARNESS_STALE_BINARY")
+        .env_remove("HARNESS_CLIENT");
+    if let Some(client) = client {
+        command.env("HARNESS_CLIENT", client);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The stub binary may not read its input, so the write may meet a closed pipe.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(unix)]
+fn jq_available() -> bool {
+    Command::new("jq")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// A stub binary that prints the client it was started for and its arguments.
+#[cfg(unix)]
+const ECHO_BINARY: &str =
+    "#!/usr/bin/env bash\nprintf 'client=%s args=%s\\n' \"${HARNESS_CLIENT:-}\" \"$*\"\n";
+
+#[cfg(unix)]
+#[test]
+fn launcher_client_argument_selects_the_client_like_the_variable() {
+    if !jq_available() {
+        return;
+    }
+    let f = LauncherFixture::new();
+    write_exec(&f.binary, ECHO_BINARY);
+    for (name, word) in [
+        ("sessionStart", "session-start"),
+        ("beforeSubmitPrompt", "prompt-start"),
+        ("preToolUse", "pre-tool"),
+        ("postToolUse", "post-edit"),
+        ("stop", "stop"),
+        ("subagentStart", "subagent-start"),
+        ("subagentStop", "subagent-stop"),
+        ("sessionEnd", "session-end"),
+    ] {
+        let input = json!({"hook_event_name": name}).to_string();
+        let with_argument =
+            launcher_with_input(&f, &["--client", "cursor", "hook", "event"], None, &input);
+        let with_variable = launcher_with_input(&f, &["hook", "event"], Some("cursor"), &input);
+        let shown = String::from_utf8_lossy(&with_argument.stdout).into_owned();
+        assert!(
+            with_argument.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&with_argument.stderr)
+        );
+        assert!(
+            shown.starts_with("client=cursor args=--root "),
+            "{name}: {shown}"
+        );
+        assert!(
+            shown.ends_with(&format!(" hook {word}\n")),
+            "{name}: {shown}"
+        );
+        assert!(!shown.contains("--client"), "{name}: {shown}");
+        assert_eq!(with_argument.stdout, with_variable.stdout, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_client_argument_selects_codex_like_the_variable() {
+    let f = LauncherFixture::new();
+    write_exec(&f.binary, ECHO_BINARY);
+    for word in ["pre-tool", "session-start"] {
+        let with_argument =
+            launcher_with_input(&f, &["--client", "codex", "hook", word], None, "{}");
+        let with_variable = launcher_with_input(&f, &["hook", word], Some("codex"), "{}");
+        let shown = String::from_utf8_lossy(&with_argument.stdout).into_owned();
+        assert!(
+            with_argument.status.success(),
+            "{word}: {}",
+            String::from_utf8_lossy(&with_argument.stderr)
+        );
+        assert!(
+            shown.starts_with("client=codex args=--root "),
+            "{word}: {shown}"
+        );
+        assert!(
+            shown.ends_with(&format!(" hook {word}\n")),
+            "{word}: {shown}"
+        );
+        assert!(!shown.contains("--client"), "{word}: {shown}");
+        assert_eq!(with_argument.stdout, with_variable.stdout, "{word}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_binary_with_the_client_argument_denies_cursor_tools_as_before() {
+    if !jq_available() {
+        return;
+    }
+    let f = LauncherFixture::new();
+    fs::remove_file(&f.binary).unwrap();
+    let call = |command: &str| {
+        json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "Shell",
+            "tool_input": {"command": command},
+        })
+        .to_string()
+    };
+    for (command, denied) in [("ls", true), ("bash tools/harness.sh bootstrap", false)] {
+        let input = call(command);
+        let with_argument =
+            launcher_with_input(&f, &["--client", "cursor", "hook", "event"], None, &input);
+        let with_variable = launcher_with_input(&f, &["hook", "event"], Some("cursor"), &input);
+        let stdout = String::from_utf8_lossy(&with_argument.stdout).into_owned();
+        assert_eq!(
+            with_argument.status.code(),
+            Some(0),
+            "{command}: {}",
+            String::from_utf8_lossy(&with_argument.stderr)
+        );
+        assert_eq!(with_argument.stdout, with_variable.stdout, "{command}");
+        if denied {
+            let answer: Value = serde_json::from_str(stdout.trim()).unwrap();
+            assert_eq!(answer["permission"], "deny", "{command}: {stdout}");
+        } else {
+            assert!(stdout.is_empty(), "{command}: {stdout}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_client_argument_without_a_value_or_with_an_unknown_value_is_blocked() {
+    let f = LauncherFixture::new();
+    write_exec(&f.binary, ECHO_BINARY);
+    for (args, value) in [
+        (vec!["--client"], ""),
+        (vec!["--client", "other", "self-check"], "other"),
+        (vec!["--client=other", "self-check"], "other"),
+        (vec!["--client=", "self-check"], ""),
+    ] {
+        let o = launcher_with_input(&f, &args, None, "");
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stderr),
+            format!("BLOCKED: unknown HARNESS_CLIENT {value}; use claude, codex, cursor or none\n"),
+            "{args:?}"
+        );
+        assert!(o.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn shipped_hooks_files_register_bash_with_the_client_argument() {
+    let root = sdk_root();
+    let cursor: Value =
+        serde_json::from_slice(&fs::read(root.join(".cursor/hooks.json")).unwrap()).unwrap();
+    let cursor_events = [
+        "sessionStart",
+        "beforeSubmitPrompt",
+        "preToolUse",
+        "postToolUse",
+        "stop",
+        "subagentStart",
+        "subagentStop",
+        "sessionEnd",
+    ];
+    assert_eq!(
+        cursor["hooks"].as_object().unwrap().len(),
+        cursor_events.len()
+    );
+    for event in cursor_events {
+        let entries = cursor["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        assert_eq!(
+            entries[0]["command"], "bash \"tools/harness.sh\" --client cursor hook event",
+            "{event}"
+        );
+        let fail_closed = entries[0].get("failClosed").cloned();
+        let expected = (event == "preToolUse").then_some(json!(true));
+        assert_eq!(fail_closed, expected, "{event}");
+    }
+    let codex: Value =
+        serde_json::from_slice(&fs::read(root.join(".codex/hooks.json")).unwrap()).unwrap();
+    let codex_events = [
+        ("SessionStart", "session-start"),
+        ("UserPromptSubmit", "prompt-start"),
+        ("PreToolUse", "pre-tool"),
+        ("PostToolUse", "post-edit"),
+        ("PostModelRequest", "model-request"),
+        ("Stop", "stop"),
+        ("SubagentStart", "subagent-start"),
+        ("SubagentStop", "subagent-stop"),
+        ("SessionEnd", "session-end"),
+    ];
+    assert_eq!(
+        codex["hooks"].as_object().unwrap().len(),
+        codex_events.len()
+    );
+    for (event, word) in codex_events {
+        let entries = codex["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        let hooks = entries[0]["hooks"].as_array().expect(event);
+        assert_eq!(hooks.len(), 1, "{event}");
+        assert_eq!(
+            hooks[0]["command"],
+            format!(
+                "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook {word}"
+            ),
+            "{event}"
+        );
+    }
+}
+
 #[test]
 fn cursor_agent_files_are_generated_from_the_claude_agent_files() {
     let python = Command::new("python3").arg("--version").output();

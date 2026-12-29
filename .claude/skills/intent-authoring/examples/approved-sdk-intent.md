@@ -148,3 +148,23 @@ Update message actions docs page and changelog (feature).
 - Notes: none
 
 <!-- ENGINEERING:END -->
+
+<!-- SEVERITY:BEGIN -->
+
+## S1. Severity assessment
+
+| ID  | Factor            | Score | Assessed by   |
+| --- | ----------------- | ----- | ------------- |
+| F1  | Work size         | 1     | engineer      |
+| F2  | Complexity        | 1     | engineer      |
+| F3  | Interface surface | 2     | product_owner |
+| F4  | Defect proneness  | 0     | engineer      |
+| F5  | Verifiability     | 0     | engineer      |
+| F6  | Blast radius      | 1     | product_owner |
+| F7  | Uncertainty       | 0     | product_owner |
+
+- Score: 5/21
+- Level: low
+- Assessed: 2026-12-13 (initial)
+
+<!-- SEVERITY:END -->

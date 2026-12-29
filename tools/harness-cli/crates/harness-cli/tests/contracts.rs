@@ -5442,7 +5442,7 @@ fn symlink_into_git_metadata_is_denied() {
 /// Denial reason of a shell write into the shared review store (`harness-shared`).
 const SHARED_STORE_DENIAL: &str = "Review receipts and review texts are written by the harness, not by hand. Run the review through its command.";
 /// Denial reason of the `control-path` rule.
-const CONTROL_DENIAL: &str = "Harness control files require coordinator/architect maintenance; fast workers cannot change their own policy";
+const CONTROL_DENIAL: &str = "Harness control files require coordinator/architect maintenance; fast workers cannot change their own policy. Edit as the coordinator, or dispatch a role listed under control_editing_roles by `bash tools/harness.sh inspect --section roles`.";
 
 /// The denial reason of one Bash command run by the hook in `root`, with the rule of the newest
 /// `hook-decision` receipt of that checkout; `None` when the hook allows the command.
@@ -8856,6 +8856,23 @@ fn root_override_to_another_checkout_is_denied() {
     }
 }
 
+/// An agent cannot pick the client of the hooks with `--client`, as it cannot with `HARNESS_CLIENT`.
+#[test]
+fn client_argument_is_denied_for_agent_harness_commands() {
+    let r = Repo::new();
+    for command in [
+        "bash tools/harness.sh --client none self-check",
+        "bash tools/harness.sh --client=none self-check",
+        "bash tools/harness.sh --client cursor self-check",
+    ] {
+        let (reason, rule) = bash_denial(&r, command).unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(rule, "harness-override", "{command}: {reason}");
+    }
+    // A read-only program that only names the option in an argument sets nothing.
+    let command = "grep -- --client docs/development/enforcement.md";
+    assert_eq!(bash_denial(&r, command), None, "{command}");
+}
+
 #[test]
 fn compare_must_stand_alone() {
     const ALONE: &str = "Run compare as its own command, with nothing before or after it.";
@@ -10793,6 +10810,184 @@ fn shared_cli_reports_missing_cargo_nextest_with_install_command() {
         text.contains("cargo install --locked cargo-nextest"),
         "{text}"
     );
+}
+
+/// A repository tool that declares the `doctor` operation and answers it with no missing tool.
+#[cfg(unix)]
+const DOCTOR_REPOSITORY_SCRIPT: &str = r###"#!/usr/bin/env bash
+set -eu
+query=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [ "${args[$i]}" = --query ]; then query="${args[$((i + 1))]}"; fi
+done
+if [ -n "$query" ]; then
+  case "$query" in
+    describe) printf '%s\n' '{"protocol_version":1,"name":"example","help":"example repository checks","commands":[],"operations":["doctor"],"environment":{},"extra_inputs":[]}' ;;
+    prerequisites) printf '%s\n' '{"protocol_version":1,"checks":{},"details":{}}' ;;
+    focused) printf '%s\n' '{"protocol_version":1,"stage":null}' ;;
+    *) exit 2 ;;
+  esac
+  exit 0
+fi
+case " $* " in
+  *" --json "*) printf '%s\n' '{"schema_version":1,"kind":"repository_prerequisites","ready":true,"tools":[]}' ;;
+  *) echo "tools: all present" ;;
+esac
+"###;
+
+/// The harness command that the Cursor hooks file holds for every event.
+#[cfg(unix)]
+const CURSOR_FIX_COMMAND: &str = "bash \"tools/harness.sh\" --client cursor hook event";
+
+#[cfg(unix)]
+fn doctor_hooks_repo() -> Repo {
+    let mut r = Repo::new();
+    repository_script(&mut r, DOCTOR_REPOSITORY_SCRIPT);
+    r
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_tools_reports_missing_hook_events_per_client_file() {
+    let r = doctor_hooks_repo();
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    fs::write(
+        r.root.join(".cursor/hooks.json"),
+        json!({"version": 1, "hooks": {"sessionStart": [{"command": CURSOR_FIX_COMMAND}]}})
+            .to_string(),
+    )
+    .unwrap();
+    let report = json_out(&r.call(&["doctor", "--tools", "--json"]));
+    let cursor_missing: Vec<&str> = CURSOR_HOOK_WORDS
+        .iter()
+        .map(|(event, _)| *event)
+        .filter(|event| *event != "sessionStart")
+        .collect();
+    let codex_missing: Vec<&str> = CODEX_HOOK_WORDS.iter().map(|(event, _)| *event).collect();
+    assert_eq!(
+        report["hooks"],
+        json!([
+            {"client": "codex", "path": ".codex/hooks.json", "state": "absent", "missing": codex_missing},
+            {"client": "cursor", "path": ".cursor/hooks.json", "state": "readable", "missing": cursor_missing},
+        ]),
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_adds_missing_hook_events_and_keeps_foreign_entries() {
+    let r = doctor_hooks_repo();
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    let file = r.root.join(".cursor/hooks.json");
+    fs::write(
+        &file,
+        json!({
+            "version": 1,
+            "extra": {"keep": true},
+            "hooks": {
+                "sessionStart": [{"command": CURSOR_FIX_COMMAND}],
+                "preToolUse": [{"command": "other-tool check"}],
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let o = r.call(&["doctor", "--fix", "--yes"]);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let fixed: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(fixed["extra"], json!({"keep": true}), "{text}");
+    assert_eq!(fixed["version"], 1, "{text}");
+    assert_eq!(
+        fixed["hooks"]["sessionStart"],
+        json!([{"command": CURSOR_FIX_COMMAND}]),
+        "{text}"
+    );
+    assert_eq!(
+        fixed["hooks"]["preToolUse"],
+        json!([
+            {"command": "other-tool check"},
+            {"command": CURSOR_FIX_COMMAND, "failClosed": true},
+        ]),
+        "{text}"
+    );
+    for (event, _) in CURSOR_HOOK_WORDS {
+        if event != "sessionStart" && event != "preToolUse" {
+            assert_eq!(
+                fixed["hooks"][event],
+                json!([{"command": CURSOR_FIX_COMMAND}]),
+                "{event}: {text}"
+            );
+        }
+    }
+    let first = fs::read(&file).unwrap();
+    let again = r.call(&["doctor", "--fix", "--yes"]);
+    assert_eq!(fs::read(&file).unwrap(), first, "{:?}", again);
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_leaves_unreadable_hooks_files_and_creates_absent_ones() {
+    let r = doctor_hooks_repo();
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    fs::create_dir_all(r.root.join(".codex")).unwrap();
+    fs::write(r.root.join(".cursor/hooks.json"), "not json").unwrap();
+    fs::write(r.root.join(".codex/hooks.json"), "{\"hooks\":[]}").unwrap();
+    let o = r.call(&["doctor", "--fix", "--yes"]);
+    assert_ne!(o.status.code(), Some(0), "{o:?}");
+    assert_eq!(
+        fs::read(r.root.join(".cursor/hooks.json")).unwrap(),
+        b"not json"
+    );
+    assert_eq!(
+        fs::read(r.root.join(".codex/hooks.json")).unwrap(),
+        b"{\"hooks\":[]}"
+    );
+
+    let r = doctor_hooks_repo();
+    r.call(&["doctor", "--fix", "--yes"]);
+    let cursor: Value =
+        serde_json::from_slice(&fs::read(r.root.join(".cursor/hooks.json")).unwrap()).unwrap();
+    assert_eq!(cursor["version"], 1);
+    for (event, _) in CURSOR_HOOK_WORDS {
+        let mut entry = json!({"command": CURSOR_FIX_COMMAND});
+        if event == "preToolUse" {
+            entry["failClosed"] = json!(true);
+        }
+        assert_eq!(cursor["hooks"][event], json!([entry]), "{event}");
+    }
+    let codex: Value =
+        serde_json::from_slice(&fs::read(r.root.join(".codex/hooks.json")).unwrap()).unwrap();
+    let timeouts = [
+        ("SessionStart", 15),
+        ("UserPromptSubmit", 15),
+        ("PreToolUse", 15),
+        ("PostToolUse", 30),
+        ("PostModelRequest", 10),
+        ("Stop", 20),
+        ("SubagentStart", 10),
+        ("SubagentStop", 10),
+        ("SessionEnd", 10),
+    ];
+    for (event, word) in CODEX_HOOK_WORDS {
+        let timeout = timeouts.iter().find(|(e, _)| *e == event).unwrap().1;
+        let mut entry = json!({"hooks": [{
+            "type": "command",
+            "command": format!(
+                "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook {word}"
+            ),
+            "timeout": timeout,
+        }]});
+        if event == "PreToolUse" || event == "PostToolUse" {
+            entry["matcher"] = json!("Bash|apply_patch|spawn_agent|collaborationspawn_agent");
+        }
+        assert_eq!(codex["hooks"][event], json!([entry]), "{event}");
+    }
 }
 
 // ---- task outcome and archive ----
@@ -26078,7 +26273,7 @@ fn codex_hooks_template_names_every_hook_word() {
     assert_eq!(keys, ["hooks"], "the template holds only the hooks object");
     for (event, word) in CODEX_HOOK_WORDS {
         let entries = template["hooks"][event].as_array().expect(event);
-        let command = format!("HARNESS_CLIENT=codex bash \"<launcher>\" hook {word}");
+        let command = format!("bash \"<launcher>\" --client codex hook {word}");
         for entry in entries {
             let hooks = entry["hooks"].as_array().expect(event);
             assert!(!hooks.is_empty(), "{event}");
@@ -26605,7 +26800,7 @@ fn cursor_hooks_template_names_every_hook_word() {
     for (event, _) in CURSOR_HOOK_WORDS {
         let entries = template["hooks"][event].as_array().expect(event);
         assert_eq!(entries.len(), 1, "{event}");
-        let command = "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event";
+        let command = "bash \"<launcher>\" --client cursor hook event";
         assert_eq!(entries[0]["command"], command, "{event}");
         let fail_closed = entries[0].get("failClosed").cloned();
         if event == "preToolUse" {
@@ -26617,6 +26812,153 @@ fn cursor_hooks_template_names_every_hook_word() {
     assert_eq!(
         template["hooks"].as_object().unwrap().len(),
         CURSOR_HOOK_WORDS.len()
+    );
+}
+
+/// Every hook command of a client template starts with `bash`, holds no `env` and no `NAME=value`
+/// prefix, and names its client with `--client`.
+#[test]
+fn hooks_templates_register_bash_with_the_client_argument() {
+    let cursor: Value =
+        serde_json::from_str(include_str!("../../../docs/cursor-hooks.example.json")).unwrap();
+    for (event, _) in CURSOR_HOOK_WORDS {
+        let entries = cursor["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        let command = entries[0]["command"].as_str().expect(event);
+        assert_eq!(
+            command, "bash \"<launcher>\" --client cursor hook event",
+            "{event}"
+        );
+        assert!(command.starts_with("bash "), "{event}");
+        assert!(!command.contains("env "), "{event}");
+        assert!(!command.contains("HARNESS_CLIENT="), "{event}");
+        let fail_closed = entries[0].get("failClosed").cloned();
+        let expected = (event == "preToolUse").then_some(json!(true));
+        assert_eq!(fail_closed, expected, "{event}");
+    }
+    assert_eq!(
+        cursor["hooks"].as_object().unwrap().len(),
+        CURSOR_HOOK_WORDS.len()
+    );
+    let codex: Value =
+        serde_json::from_str(include_str!("../../../docs/codex-hooks.example.json")).unwrap();
+    for (event, word) in CODEX_HOOK_WORDS {
+        let entries = codex["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        let hooks = entries[0]["hooks"].as_array().expect(event);
+        assert_eq!(hooks.len(), 1, "{event}");
+        assert_eq!(hooks[0]["type"], "command", "{event}");
+        let command = hooks[0]["command"].as_str().expect(event);
+        assert_eq!(
+            command,
+            format!("bash \"<launcher>\" --client codex hook {word}"),
+            "{event}"
+        );
+        assert!(command.starts_with("bash "), "{event}");
+        assert!(!command.contains("env "), "{event}");
+        assert!(!command.contains("HARNESS_CLIENT="), "{event}");
+    }
+    assert_eq!(
+        codex["hooks"].as_object().unwrap().len(),
+        CODEX_HOOK_WORDS.len()
+    );
+}
+
+/// A hooks file written for the earlier registration keeps selecting the client, and `self-check`
+/// counts the earlier and the new command text alike.
+#[test]
+fn earlier_registration_text_still_selects_the_client_and_is_counted() {
+    for text in [
+        "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook event",
+        "bash \"tools/harness.sh\" --client cursor hook event",
+    ] {
+        let r = Repo::new();
+        let mut hooks = serde_json::Map::new();
+        for (event, _) in CURSOR_HOOK_WORDS {
+            hooks.insert(event.to_owned(), json!([{ "command": text }]));
+        }
+        fs::create_dir_all(r.root.join(".cursor")).unwrap();
+        fs::write(
+            r.root.join(".cursor/hooks.json"),
+            json!({"version": 1, "hooks": hooks}).to_string(),
+        )
+        .unwrap();
+        let o = r
+            .command()
+            .arg("self-check")
+            .env("HARNESS_CLIENT", "cursor")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let report = json_out(&o);
+        assert_eq!(report["client"], "cursor", "{text}");
+        for (event, _) in CURSOR_HOOK_WORDS {
+            assert_eq!(
+                report["hooks"][event]["configured"], true,
+                "{text}: {event}: {report}"
+            );
+        }
+    }
+    for earlier in [true, false] {
+        let r = Repo::new();
+        let mut hooks = serde_json::Map::new();
+        for (event, word) in CODEX_HOOK_WORDS {
+            let text = if earlier {
+                format!("HARNESS_CLIENT=codex bash \"tools/harness.sh\" hook {word}")
+            } else {
+                format!("bash \"tools/harness.sh\" --client codex hook {word}")
+            };
+            hooks.insert(
+                event.to_owned(),
+                json!([{"hooks": [{"type": "command", "command": text}]}]),
+            );
+        }
+        fs::create_dir_all(r.root.join(".codex")).unwrap();
+        fs::write(
+            r.root.join(".codex/hooks.json"),
+            json!({ "hooks": hooks }).to_string(),
+        )
+        .unwrap();
+        let o = r
+            .command()
+            .arg("self-check")
+            .env("HARNESS_CLIENT", "codex")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let report = json_out(&o);
+        assert_eq!(report["client"], "codex", "earlier: {earlier}");
+        for (event, _) in CODEX_HOOK_WORDS {
+            assert_eq!(
+                report["hooks"][event]["configured"], true,
+                "earlier: {earlier}: {event}: {report}"
+            );
+        }
+    }
+}
+
+/// The install and reference documents show the `--client` registration and the Windows
+/// prerequisite, and no longer present the inline assignment as the way to register a hook.
+#[test]
+fn install_documents_show_the_client_argument_registration() {
+    let install = include_str!("../../../docs/install.md");
+    let reference = include_str!("../../../docs/reference.md");
+    for needle in [
+        "--client cursor",
+        "--client codex",
+        "On Windows, bash and jq must be on the search path of the shell that the client uses for hooks.",
+    ] {
+        assert!(install.contains(needle), "install.md lacks: {needle}");
+    }
+    for stale in [
+        "env HARNESS_CLIENT=cursor",
+        "Every command starts with `HARNESS_CLIENT=codex`",
+    ] {
+        assert!(!install.contains(stale), "install.md still holds: {stale}");
+    }
+    assert!(
+        reference.contains("--client"),
+        "reference.md lacks --client"
     );
 }
 

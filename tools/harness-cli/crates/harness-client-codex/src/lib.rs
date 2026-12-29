@@ -23,6 +23,8 @@ use translate::Translation;
 
 pub struct Codex;
 pub static CODEX: Codex = Codex;
+/// The project hooks file of Codex, which `doctor` reports and repairs.
+pub static HOOKS: installation::Hooks = installation::Hooks;
 
 /// Rule of the denial of a patch in which no file header was found.
 const PATCH_UNREAD: &str = "patch-unread";

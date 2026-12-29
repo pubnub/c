@@ -100,9 +100,29 @@ pub trait ClientAdapter: Sync + Send {
         false
     }
 }
+/// What `doctor` observed in the project hooks file of one client.
+pub struct HooksReport {
+    /// `absent`, `unreadable` or `readable`.
+    pub state: &'static str,
+    /// Events with no registered harness command, in the order of the client's event table.
+    pub missing: Vec<String>,
+}
+/// The project hooks file of one client, which `doctor` reports and repairs.
+pub trait HooksSetup: Sync + Send {
+    /// `cursor` or `codex`.
+    fn client(&self) -> &'static str;
+    /// The hooks file, relative to the checkout root.
+    fn file(&self) -> &'static str;
+    fn report(&self, root: &Path) -> Result<HooksReport>;
+    /// Add a harness command for every missing event and return those events. Never changes
+    /// another entry; an absent file is created; a file that is not readable is left as it is
+    /// and an error is returned.
+    fn repair(&self, root: &Path) -> Result<Vec<String>>;
+}
 pub struct Services {
     pub languages: &'static dyn LanguageAdapter,
     pub client: &'static dyn ClientAdapter,
+    pub hooks: &'static [&'static dyn HooksSetup],
 }
 static SERVICES: OnceLock<Services> = OnceLock::new();
 /// Install the shared application once. Repository checks are selected from runtime policy.
@@ -120,6 +140,10 @@ pub fn services() -> Result<&'static Services> {
 }
 pub fn client() -> &'static dyn ClientAdapter {
     SERVICES.get().map(|s| s.client).unwrap_or(&NONE)
+}
+/// The project hooks files that `doctor` reports and repairs, whatever the active client is.
+pub fn hooks_setups() -> &'static [&'static dyn HooksSetup] {
+    SERVICES.get().map(|s| s.hooks).unwrap_or(&[])
 }
 pub fn repository() -> Option<&'static dyn RepositoryAdapter> {
     crate::repository_tool::active()

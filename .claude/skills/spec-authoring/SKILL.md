@@ -15,6 +15,12 @@ Produce `spec.md`: the approved target SHAPE of the change in this project. Inpu
 
 Follow steps in order. When this file and your own judgment disagree, this file wins.
 
+## When the user asks what this skill can do
+
+Answer from this file only: the `description`, the hard rules and the one-line purpose of each step.
+Say what the skill needs (an approved `intent.md`) and what it produces (`spec.md`). Do not start
+the procedure, read the repository or run a command until the user asks for a spec.
+
 ## Files in this skill
 
 - `templates/spec.md` — the required template for all projects.
@@ -79,8 +85,10 @@ this section "the plan file" is the host's plan file, not `plan.md`.
    plan mode and go to step 7. Otherwise run `publish` with the plan file as the preview, validate
    the stored file (an intent needs `--part all`), and record the decision through the project's
    recorder as the steps say.
-9. The approval covers this document only. Do not draft the next document or edit any source in the
-   same step; the project's own gates decide what comes next.
+9. The approval covers this document only: do not draft another document under it. After the
+   approval is recorded, run the project's assess command and write its `next_artifact` (`plan.md`)
+   in the same turn, unless the engineer said to stop after each stage. Present that draft as its
+   own review.
 
 | Enter plan mode | Done in plan mode                                                                                                        | Present for approval                 | After approval                                          |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------ | ------------------------------------------------------- |
@@ -106,11 +114,16 @@ Read and list in S1 everything that constrains the change:
 
 1. Rules: the target project's contributor instructions and any scoped rules for the affected area.
 2. Docs: relevant architecture, API and testing guidance.
-3. Harness: if configured, read the policy for protected paths, roles, test targets and hooks.
+3. Harness: if configured, read the policy for protected paths, roles, test targets and hooks. List
+   the profiles with their `when` text (for the harness CLI:
+   `inspect --section profiles --all --json`) and name, for every path in S11, the profiles that
+   path requires. List the independent test suites or stages with the coverage label each supplies.
 4. Skills and agents available through the current client and project instructions: names and
    purpose only.
 5. Code: public headers/types, implementation areas, existing tests and test registration, build
-   files. Use a read-only search subagent for wide searches when available.
+   files. Use a read-only search subagent for wide searches when available. For each T you propose,
+   open the existing test closest to it and the helper it calls, and check that the helper runs the
+   changed code (a compiled binary does not run a launcher script) before writing the T location.
 6. External: for REST-dependent behavior, use the relevant OpenAPI spec from the intent. Ask for a
    URL or file if missing and confirm the method/path when ambiguous. Cite the spec version or
    revision in S5. Apply the blocked report when a required source is inaccessible.

@@ -80,9 +80,9 @@ binary is stale, `session-start` still runs and adds a notice to the session con
 with a system message that the binary is stale and runs no check, and `subagent-start`,
 `subagent-stop`, `plan-approved` and `model-request` exit 0 silently without calling the binary.
 When the binary is missing, `pre-tool` denies the tools that change files or start an agent, those
-of Codex (`apply_patch`, `spawn_agent`) included. With `HARNESS_CLIENT=cursor` it denies `Shell`
-(the two `bootstrap` commands excepted), `Write`, `Delete` and `Task` in the answer shape of Cursor.
-No stale check happens at all when `HARNESS_BIN` is set.
+of Codex (`apply_patch`, `spawn_agent`) included. With `--client cursor` it denies `Shell` (the two
+`bootstrap` commands excepted), `Write`, `Delete` and `Task` in the answer shape of Cursor. No stale
+check happens at all when `HARNESS_BIN` is set.
 
 ## Client hooks
 
@@ -120,15 +120,16 @@ events come from the host.
 The same hook rules judge a Codex session. The template
 [codex-hooks.example.json](codex-hooks.example.json) is a project hooks file for Codex: replace
 `<launcher>` with the host's launcher path and save it as `.codex/hooks.json` in the repository.
-Every command starts with `HARNESS_CLIENT=codex`, which makes the `hook` command read Codex input.
+Every command names its client with `--client codex`, which makes the `hook` command read Codex
+input.
 
 Codex reads the project's `.codex` folder only in a trusted project (it asks at the first start
 there; `codex exec --trust` does the same without a prompt), and runs a project hook only after the
 user trusted that hook. Open `/hooks` in Codex and trust the hooks of the repository, and do it
 again after every change of `.codex/hooks.json`: an edited hook does not run until it is trusted
-again. `HARNESS_CLIENT=codex bash "<launcher>" self-check` reports under `hooks_file` whether the
-file exists and reads as JSON, and under `hooks` which events name a command that ends in
-`hook WORD`. It cannot show whether the hooks are trusted, and its `ready` does not depend on them.
+again. `bash "<launcher>" --client codex self-check` reports under `hooks_file` whether the file
+exists and reads as JSON, and under `hooks` which events name a command that ends in `hook WORD`. It
+cannot show whether the hooks are trusted, and its `ready` does not depend on them.
 
 What each hook does:
 
@@ -174,19 +175,19 @@ The same hook rules judge a Cursor session. The template
 [cursor-hooks.example.json](cursor-hooks.example.json) is a project hooks file for Cursor: replace
 `<launcher>` with the host's launcher path and save it as `.cursor/hooks.json` in the repository. A
 hook process starts in the project root, so a launcher path relative to that root works. Every
-command starts with `env HARNESS_CLIENT=cursor`, which makes the `hook` command read Cursor input
+command names its client with `--client cursor`, which makes the `hook` command read Cursor input
 and answer in the shape Cursor reads. The `preToolUse` entry has `"failClosed": true`.
-`HARNESS_CLIENT=cursor bash "<launcher>" self-check` reports under `hooks_file` whether the file
-exists and reads as JSON, and under `hooks` which events name a command that ends in `hook event` or
-in `hook WORD` with the word of that event. It cannot show whether Cursor loaded the file, and its
+`bash "<launcher>" --client cursor self-check` reports under `hooks_file` whether the file exists
+and reads as JSON, and under `hooks` which events name a command that ends in `hook event` or in
+`hook WORD` with the word of that event. It cannot show whether Cursor loaded the file, and its
 `ready` does not depend on the hooks.
 
-Every event has the same command text: `env HARNESS_CLIENT=cursor bash "<launcher>" hook event`. The
-word `event` means that the input names the event: the hook reads `hook_event_name` and goes on as
-for the word of the table below. A name that is missing or that the table does not hold gets no
-answer and exit code 0; with the binary it is stored as the activity row `hook:event` with the
-status `unknown-cursor-event`. With another client the word `event` does nothing. The launcher reads
-the name with `jq` before it starts the binary, because a missing or stale binary is answered by the
+Every event has the same command text: `bash "<launcher>" --client cursor hook event`. The word
+`event` means that the input names the event: the hook reads `hook_event_name` and goes on as for
+the word of the table below. A name that is missing or that the table does not hold gets no answer
+and exit code 0; with the binary it is stored as the activity row `hook:event` with the status
+`unknown-cursor-event`. With another client the word `event` does nothing. The launcher reads the
+name with `jq` before it starts the binary, because a missing or stale binary is answered by the
 word, and hands the same input on. The command with the word of an event (`hook pre-tool`, for
 example) keeps working for Cursor.
 
@@ -281,6 +282,24 @@ place named above. Open points, not seen in a live session:
 - whether Cursor also runs the hooks of `.claude/settings.json`: it did in one session and not in
   the next;
 - whether Cursor has an editing tool other than `Write` and `Delete`.
+
+### Windows
+
+On Windows, bash and jq must be on the search path of the shell that the client uses for hooks.
+Start the first run with the full path to bash when bash is not on the search path.
+
+The hook commands hold no syntax of a single shell: every command begins with `bash` and names its
+client with `--client`. The Cursor commands run in PowerShell, `cmd` and POSIX shells. The Codex
+commands find the launcher with `$(git rev-parse --show-toplevel)`, which PowerShell and POSIX
+shells expand and `cmd` does not.
+
+A hooks file that holds the earlier form (an `env` prefix or an inline `HARNESS_CLIENT=` assignment
+before `bash`) keeps working on macOS and Linux and is not rewritten by any harness command.
+`bash tools/harness.sh doctor --tools` lists the hook events that a project hooks file lacks, and
+`bash tools/harness.sh doctor --fix` adds them without changing another entry.
+
+Cursor asks for approval of a changed hook command again, and Codex needs the hooks trusted again
+with `/hooks` after the file changed.
 
 ## Permissions the host repository needs
 

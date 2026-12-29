@@ -188,3 +188,31 @@ Questions about Part A content go here with "to: base-author". -->
 - Notes: -->
 
 <!-- ENGINEERING:END -->
+
+<!-- ═══════════════════════════════════════════════════════════════════════
+SEVERITY ASSESSMENT
+Owner: product owner for the factors marked product_owner, engineer for the rest.
+Not part of Part A (frozen) and not part of Part B. Scored twice: `(initial)` here, before the
+intent is approved, and `(final)` in `severity.md` beside this file after the work is complete.
+Anchors, floors and levels: references/sections.md § Severity assessment.
+Every score is 0-3. The sum and the level are recomputed by `sdlc_check.py severity`.
+════════════════════════════════════════════════════════════════════════ -->
+<!-- SEVERITY:BEGIN -->
+
+## S1. Severity assessment
+
+| ID  | Factor            | Score | Assessed by   |
+| --- | ----------------- | ----- | ------------- |
+| F1  | Work size         |       | engineer      |
+| F2  | Complexity        |       | engineer      |
+| F3  | Interface surface |       | product_owner |
+| F4  | Defect proneness  |       | engineer      |
+| F5  | Verifiability     |       | engineer      |
+| F6  | Blast radius      |       | product_owner |
+| F7  | Uncertainty       |       | product_owner |
+
+- Score: N/21
+- Level: low
+- Assessed: YYYY-MM-DD (initial)
+
+<!-- SEVERITY:END -->

@@ -110,3 +110,77 @@ Every B section is required. `N/A — <reason>` is valid only where the profile 
 - B4 focus: demo scenario steps that prove each AC.
 - B6 focus: lifetime of the PoC and hand-over expectations.
 - N/A allowed: B5, B6, B9 (with reason).
+
+## Requirements that name a list of environments
+
+A requirement or acceptance criterion that names several shells, operating systems, runtimes,
+compilers or versions is checked once per named item (Step 6.6). For each item, read the existing
+artifact the requirement changes (B2) and find the construct that item cannot run. Record the result
+per item in B11, with the B section that shows it. An item the existing artifact cannot support
+becomes an `EOQ` with `to: base-author`: narrow the requirement for that item, or deliver the
+missing capability. Never write the list into B11 as `covered` from the requirement text alone.
+
+## Severity assessment
+
+The `SEVERITY` block (`## S1. Severity assessment`) lies outside Part A and Part B. It is language
+agnostic: every factor is scored 0-3 against the anchors below, using only facts that any version
+control system and any issue tracker can supply. Neither the template nor the checker says what a
+pipeline does with the level.
+
+| ID  | Factor            | Initial estimate from                                      | Final measurement from                                                             |
+| --- | ----------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| F1  | Work size         | engineer's effort estimate in person-days                  | changed lines of the final diff, tests and generated files excluded                |
+| F2  | Complexity        | components the change must touch, hazards                  | components touched, hazards actually present                                       |
+| F3  | Interface surface | what consumers of the product will see                     | public interfaces actually changed or added                                        |
+| F4  | Defect proneness  | fix commits in the touched area, last 12 months            | the same count over the final paths, plus defects found in review and verification |
+| F5  | Verifiability     | how much automated proof can exist here                    | share of requirements proven by tests, not by review only                          |
+| F6  | Blast radius      | users and data that a defect reaches, and how it is undone | the same, restated from the final change                                           |
+| F7  | Uncertainty       | open questions and unverified assumptions at approval      | deviations and amendments recorded during the work                                 |
+
+Anchors (take the highest row that applies):
+
+| Score | F1 initial / final      | F2                                                                                            | F3                                                                                           |
+| ----- | ----------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 0     | ≤ 0.5 day / ≤ 50 lines  | one module, straight-line logic                                                               | internal only                                                                                |
+| 1     | ≤ 2 days / ≤ 300 lines  | one module with branching or state                                                            | internal interface shared by modules                                                         |
+| 2     | ≤ 5 days / ≤ 1000 lines | several modules, or one hazard: concurrency, protocol, state machine, cross-language boundary | additive public interface, flag or configuration key                                         |
+| 3     | > 5 days / > 1000 lines | two or more hazards, or a process or binary-interface boundary                                | breaking public change, or security, authentication, cryptography or persisted-format change |
+
+| Score | F4 (fix commits)                      | F5                                   | F6                                                              | F7                                                 |
+| ----- | ------------------------------------- | ------------------------------------ | --------------------------------------------------------------- | -------------------------------------------------- |
+| 0     | none                                  | strong automated proof possible      | developer-only, trivially undone                                | no open question, nothing assumed                  |
+| 1     | 1-2                                   | partial automated proof              | few users, undone by the next release                           | minor assumptions, each confirmed                  |
+| 2     | 3-5                                   | mostly manual proof                  | every user of a product, undone only by a new release           | an unverified assumption or an external dependency |
+| 3     | more than 5, or a known unstable area | cannot be proven in this environment | data loss, security exposure or an action that cannot be undone | unknown cause, or technology new to the team       |
+
+Level: add the seven scores (0-21). 0-5 `low`, 6-10 `medium`, 11-15 `high`, 16-21 `critical`.
+Floors: F3 = 3 or F6 = 3 gives at least `high`; F5 = 3 gives at least `medium`. The level is the
+higher of the sum level and the floor.
+
+- S1 **[V]** Each of F1-F7 appears once with a score 0-3 and `Assessed by` product_owner or
+  engineer. **[V]** `- Score: N/21` and `- Level:` equal the recomputed values. **[V]**
+  `- Assessed: YYYY-MM-DD (initial|final)`.
+- S2 At `base` stage the product owner scores only the factors marked product_owner and leaves the
+  others empty. The engineer completes the rest at `inflate` or `full`. A block with an empty score
+  does not pass `finalize` for those modes.
+- S3 A factor needs a fact, not a feeling: F1 an estimate or a diff size, F4 a `git log` or tracker
+  count over the touched paths, F5 the S12 verification design, F6 the A9 scope.
+- S4 No free-text reason is stored. A reviewer who disagrees changes the score.
+- S5 `(final)` lives in `severity.md` beside `intent.md`. It is not an approved document, and it
+  never changes `intent.md`, because the intent approval is bound to the file digest and every later
+  approval depends on it.
+
+### Levers
+
+Use these in Step 10. Each lever names the facts it needs and the factor it lowers. A lever that
+changes the scope of the intent is an intent revision, not a score edit.
+
+| Factor | Lever                                                                                       | Touches                       |
+| ------ | ------------------------------------------------------------------------------------------- | ----------------------------- |
+| F1     | Split the work into independent intents, or move a requirement to a follow-up               | A5 non-goals, A6 requirements |
+| F2     | Remove a hazard: avoid new concurrency, keep the protocol unchanged, stay inside one module | B2, S6 of the spec            |
+| F3     | Make the change additive, hide it behind a flag, or keep the interface internal             | A9, B4, B6                    |
+| F4     | Add a regression test for the area first, or avoid the files with many fix commits          | B2, B8                        |
+| F5     | Make the behavior observable: a seam, a fixture, a mock, a shipped test host                | B8, S12 of the spec           |
+| F6     | Roll out in stages, add a kill switch, keep a rollback that needs no release                | A9, A11, B6                   |
+| F7     | Resolve the open questions and confirm each assumption with its owner                       | A13, B12                      |

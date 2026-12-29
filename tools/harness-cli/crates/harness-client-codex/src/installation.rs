@@ -1,5 +1,6 @@
 //! What a checkout registers for Codex: the project hooks file, observed and reported.
 
+use harness_core::extensions::{HooksReport, HooksSetup};
 use harness_core::{git, policy_path, Config, Result};
 use serde_json::{json, Map, Value};
 use std::{fs, path::Path};
@@ -67,6 +68,155 @@ fn registered(command: &str, word: &str) -> bool {
     words.next() == Some(word) && words.next() == Some("hook")
 }
 
+/// The tools of Codex whose calls the pre-tool and post-edit hooks judge.
+const TOOL_MATCHER: &str = "Bash|apply_patch|spawn_agent|collaborationspawn_agent";
+
+/// The timeout in seconds of the hook of each Codex event.
+fn timeout(event: &str) -> u64 {
+    match event {
+        "PostToolUse" => 30,
+        "Stop" => 20,
+        "SessionStart" | "UserPromptSubmit" | "PreToolUse" => 15,
+        _ => 10,
+    }
+}
+
+/// The project hooks file of Codex as `doctor` reports and repairs it.
+pub struct Hooks;
+
+/// The state of the hooks file and, when it is readable, its value. A file is readable when it is
+/// a JSON object whose `hooks` is absent or an object, and whose events are arrays or absent.
+fn read_hooks(root: &Path) -> (&'static str, Option<Value>) {
+    let bytes = match fs::read(root.join(HOOKS_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ("absent", None),
+        Err(_) => return ("unreadable", None),
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value)
+            if value.is_object()
+                && value["hooks"]
+                    .as_object()
+                    .map_or(value["hooks"].is_null(), |hooks| {
+                        EVENTS
+                            .iter()
+                            .all(|(event, _)| hooks.get(*event).is_none_or(Value::is_array))
+                    }) =>
+        {
+            ("readable", Some(value))
+        }
+        _ => ("unreadable", None),
+    }
+}
+
+/// The events of [`EVENTS`] with no hook whose command `registered` accepts.
+fn missing_events(settings: &Value) -> Vec<String> {
+    EVENTS
+        .iter()
+        .filter(|(event, word)| {
+            !settings["hooks"][*event].as_array().is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry["hooks"].as_array().is_some_and(|hooks| {
+                        hooks.iter().any(|hook| {
+                            hook["command"]
+                                .as_str()
+                                .is_some_and(|command| registered(command, word))
+                        })
+                    })
+                })
+            })
+        })
+        .map(|(event, _)| (*event).to_owned())
+        .collect()
+}
+
+impl HooksSetup for Hooks {
+    fn client(&self) -> &'static str {
+        "codex"
+    }
+
+    fn file(&self) -> &'static str {
+        HOOKS_FILE
+    }
+
+    fn report(&self, root: &Path) -> Result<HooksReport> {
+        Ok(match read_hooks(root) {
+            ("absent", _) => HooksReport {
+                state: "absent",
+                missing: EVENTS
+                    .iter()
+                    .map(|(event, _)| (*event).to_owned())
+                    .collect(),
+            },
+            ("readable", Some(settings)) => HooksReport {
+                state: "readable",
+                missing: missing_events(&settings),
+            },
+            _ => HooksReport {
+                state: "unreadable",
+                missing: vec![],
+            },
+        })
+    }
+
+    fn repair(&self, root: &Path) -> Result<Vec<String>> {
+        let (state, settings) = read_hooks(root);
+        let (mut value, missing) = match (state, settings) {
+            ("readable", Some(value)) => {
+                let missing = missing_events(&value);
+                (value, missing)
+            }
+            ("absent", _) => (
+                json!({"hooks": {}}),
+                EVENTS
+                    .iter()
+                    .map(|(event, _)| (*event).to_owned())
+                    .collect(),
+            ),
+            _ => return Err(format!("{HOOKS_FILE} is not readable as a hooks file").into()),
+        };
+        if missing.is_empty() {
+            return Ok(missing);
+        }
+        if !value["hooks"].is_object() {
+            value["hooks"] = json!({});
+        }
+        let hooks = value["hooks"].as_object_mut().expect("hooks is an object");
+        for event in &missing {
+            let word = EVENTS
+                .iter()
+                .find(|(name, _)| name == event)
+                .map(|(_, word)| *word)
+                .expect("a missing event is an event of the table");
+            let mut entry = json!({"hooks": [{
+                "type": "command",
+                "command": format!(
+                    "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook {word}"
+                ),
+                "timeout": timeout(event),
+            }]});
+            if event == "PreToolUse" || event == "PostToolUse" {
+                entry["matcher"] = json!(TOOL_MATCHER);
+            }
+            hooks
+                .entry(event.clone())
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("event is an array")
+                .push(entry);
+        }
+        let path = root.join(HOOKS_FILE);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string_pretty(&value)?),
+        )?;
+        Ok(missing)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::registered;
@@ -78,6 +228,10 @@ mod tests {
             "pre-tool"
         ));
         assert!(registered("bash x hook  stop \n", "stop"));
+        assert!(registered(
+            "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook stop",
+            "stop"
+        ));
         assert!(!registered("bash x hook pre-tool", "stop"));
         assert!(!registered("bash x hook stop --json", "stop"));
         assert!(!registered("bash x stop", "stop"));
