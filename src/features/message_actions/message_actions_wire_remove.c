@@ -8,35 +8,8 @@
 #endif
 
 #include "core/protocol_common/pn_response_probe.h"
+#include "core/protocol_common/pn_timetoken.h"
 #include "core/runtime/middleware/middleware_internal.h"
-
-/**
- * @brief Validate that a timetoken is 1-19 decimal digits.
- *
- * Timetokens are copied verbatim into the request path, so a value
- * carrying anything other than decimal digits would inject unexpected
- * characters into the URL. A valid PubNub timetoken is a decimal
- * integer that fits in 64 bits (at most 19 digits).
- *
- * @param tt NUL-terminated candidate timetoken.
- * @return PUBNUB_OK when valid, PUBNUB_ERR_INVALID_ARGUMENT otherwise.
- */
-static pubnub_res_t pn_validate_timetoken(const char* tt)
-{
-    size_t len = 0;
-
-    if (NULL == tt || '\0' == tt[0]) {
-        return PUBNUB_ERR_INVALID_ARGUMENT;
-    }
-
-    for (len = 0; '\0' != tt[len]; ++len) {
-        if (len >= 19 || tt[len] < '0' || tt[len] > '9') {
-            return PUBNUB_ERR_INVALID_ARGUMENT;
-        }
-    }
-
-    return PUBNUB_OK;
-}
 
 pubnub_res_t pn_message_actions_build_remove(
     pubnub_http_request_t*                         request,

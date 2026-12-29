@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "completion_profile": "phase",
+  "source_roots": [
+    "src",
+    "include",
+    "tests",
+    "lib",
+    "spec",
+    "test",
+    "Sources",
+    "Tests"
+  ],
+  "profiles": {
+    "phase": [
+      "configure",
+      "build",
+      "test"
+    ]
+  },
+  "stages": {
+    "configure": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"c\",\"operation\":\"configure\",\"options\":{\"build\":\"build/portable\"}}",
+        "--report",
+        "{run}/configure.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [],
+      "coverage": [],
+      "report": "{run}/configure.json"
+    },
+    "build": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"c\",\"operation\":\"build\",\"options\":{\"build\":\"build/portable\"}}",
+        "--report",
+        "{run}/build.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "configure"
+      ],
+      "coverage": [],
+      "report": "{run}/build.json"
+    },
+    "test": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"c\",\"operation\":\"test\",\"options\":{\"build\":\"build/portable\"}}",
+        "--report",
+        "{run}/test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [
+        "build"
+      ],
+      "coverage": [
+        "unit-tests"
+      ],
+      "report": "{run}/test.json"
+    }
+  },
+  "owned_build_dirs": [
+    "build/portable"
+  ],
+  "client_hooks_required": false,
+  "launcher_required": false,
+  "hooks": {
+    "require_task": true
+  },
+  "fingerprint_env": [
+    "CC",
+    "CXX",
+    "SDKROOT",
+    "RUSTFLAGS",
+    "RUSTUP_TOOLCHAIN",
+    "PYTHONPATH",
+    "RUBYOPT",
+    "BUNDLE_GEMFILE"
+  ],
+  "fingerprint_tools": [
+    "cmake",
+    "ctest",
+    "cc"
+  ],
+  "task_types": {
+    "change": {
+      "required_decisions": [],
+      "fixed_decisions": {},
+      "required_coverage": [
+        "unit-tests"
+      ],
+      "required_reviews": [
+        "general",
+        "compatibility"
+      ]
+    }
+  },
+  "review_roles": {}
+}

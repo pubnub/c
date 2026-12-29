@@ -352,7 +352,23 @@ static void pn_dns_resolver_process_response_(pn_dns_resolver_t* resolver,
                                       &temp_ttl)) {
             resolver->got_aaaa_response = 1;
             size_t space_left = PUBNUB_CFG_MAX_DNS_RESULTS - resolver->result_count;
-            size_t to_add = temp_count < space_left ? temp_count : space_left;
+            size_t v6_have = 0;
+            size_t v6_cap  = PUBNUB_CFG_MAX_DNS_RESULTS / 2U;
+            size_t v6_room;
+            size_t to_add;
+
+            /* AAAA answers may arrive before the A answers: cap IPv6 at half
+             * the list so IPv4 always finds room. */
+            for (size_t i = 0; i < resolver->result_count; ++i) {
+                if (PN_AF_INET6 == resolver->result_addrs[i].family) {
+                    v6_have++;
+                }
+            }
+            v6_room = v6_cap > v6_have ? v6_cap - v6_have : 0;
+            if (space_left > v6_room) {
+                space_left = v6_room;
+            }
+            to_add = temp_count < space_left ? temp_count : space_left;
             memcpy(&resolver->result_addrs[resolver->result_count],
                    temp_addrs,
                    to_add * sizeof(pn_sockaddr_t));
@@ -428,11 +444,10 @@ void pn_dns_resolver_deinit(pn_dns_resolver_t* resolver)
         return;
     }
 
-    /* Cancel in-progress platform DNS if resolver is still active. */
+    /* Release any platform DNS resource in every state; cancel is idempotent. */
 #if !PUBNUB_ENABLE_CUSTOM_DNS
-    if (NULL != resolver->ops->dns_resolve_cancel
-        && PN_DNS_STATE_IDLE != resolver->state && PN_DNS_STATE_DONE != resolver->state
-        && PN_DNS_STATE_FAILED != resolver->state) {
+    if (NULL != resolver->ops->dns_resolve_start
+        && NULL != resolver->ops->dns_resolve_cancel) {
         resolver->ops->dns_resolve_cancel(resolver->ops,
                                           &resolver->platform_dns_state);
     }
@@ -599,6 +614,9 @@ static pn_dns_state_t tick_waiting_platform(pn_dns_resolver_t* resolver)
 
     if (-1 == poll_rc) {
         /* Platform DNS failed — no rotation, go directly to FAILED. */
+        if (NULL != resolver->ops->dns_resolve_cancel) {
+            resolver->ops->dns_resolve_cancel(resolver->ops, dns_ctx);
+        }
         resolver->state = PN_DNS_STATE_FAILED;
         return PN_DNS_STATE_FAILED;
     }
@@ -606,6 +624,9 @@ static pn_dns_state_t tick_waiting_platform(pn_dns_resolver_t* resolver)
     /* Still pending — check timeout. */
     uint64_t now_ms = resolver->platform->monotonic_ms(resolver->platform);
     if (now_ms >= resolver->deadline_ms) {
+        if (NULL != resolver->ops->dns_resolve_cancel) {
+            resolver->ops->dns_resolve_cancel(resolver->ops, dns_ctx);
+        }
         resolver->state = PN_DNS_STATE_FAILED;
         return PN_DNS_STATE_FAILED;
     }
@@ -686,6 +707,9 @@ static pn_dns_state_t tick_waiting(pn_dns_resolver_t* resolver)
 
         if (0 != resolver->got_a_response && 0 != resolver->got_aaaa_response) {
             if (resolver->result_count > 0) {
+                /* AAAA may have arrived first: keep IPv4 ahead of IPv6. */
+                pn_sort_addrs_ipv4_first(resolver->result_addrs,
+                                         resolver->result_count);
                 pn_dns_resolver_cache_insert_(resolver,
                                               resolver->current_hostname,
                                               resolver->result_addrs,
@@ -700,6 +724,8 @@ static pn_dns_state_t tick_waiting(pn_dns_resolver_t* resolver)
     uint64_t now_ms = resolver->platform->monotonic_ms(resolver->platform);
     if (now_ms >= resolver->deadline_ms) {
         if (resolver->result_count > 0) {
+            /* Partial result at the deadline: still keep IPv4 first. */
+            pn_sort_addrs_ipv4_first(resolver->result_addrs, resolver->result_count);
             pn_dns_resolver_cache_insert_(resolver,
                                           resolver->current_hostname,
                                           resolver->result_addrs,

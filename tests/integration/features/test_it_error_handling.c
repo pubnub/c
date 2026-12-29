@@ -142,10 +142,10 @@ static void publish_oversized_message_rejected(void** state)
     msg[EH_OVERSIZED_BYTES + 2U] = '\0';
 
     fut  = pubnub_publish(s->ctx,
-                         &(pubnub_publish_opts_t){
+                          &(pubnub_publish_opts_t){
                               .channel = s->channel,
                               .message = msg,
-                         });
+                          });
     st   = pubnub_await(fut);
     http = pubnub_response_status_code(fut);
 
@@ -189,10 +189,10 @@ static void error_message_accessible_on_failure(void** state)
     msg[EH_OVERSIZED_BYTES + 2U] = '\0';
 
     fut    = pubnub_publish(s->ctx,
-                         &(pubnub_publish_opts_t){
+                            &(pubnub_publish_opts_t){
                                 .channel = s->channel,
                                 .message = msg,
-                         });
+                            });
     st     = pubnub_await(fut);
     http   = pubnub_response_status_code(fut);
     errmsg = pubnub_response_error_message(fut);

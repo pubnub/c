@@ -22,7 +22,7 @@ static int is_valid_base64url(const char* str, size_t len)
     for (size_t i = 0; i < len; ++i) {
         char c  = str[i];
         int  ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-              || (c >= '0' && c <= '9') || c == '-' || c == '_';
+               || (c >= '0' && c <= '9') || c == '-' || c == '_';
         if (!ok) {
             return 0;
         }

@@ -1,0 +1,18 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+000000000000000000000001 = {isa = PBXNativeTarget; buildConfigurationList = 00000000000000000000000B; buildPhases = (000000000000000000000007, 000000000000000000000008); buildRules = (); dependencies = (); name = PortableTests; productName = PortableTests; productReference = 000000000000000000000003; productType = "com.apple.product-type.bundle.unit-test";};
+000000000000000000000002 = {isa = PBXProject; attributes = {LastUpgradeCheck = 1600;}; buildConfigurationList = 00000000000000000000000A; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = 000000000000000000000005; productRefGroup = 000000000000000000000006; projectDirPath = ""; projectRoot = ""; targets = (000000000000000000000001);};
+000000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PortableTests.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
+000000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ArithmeticTests.m; sourceTree = "<group>";};
+000000000000000000000005 = {isa = PBXGroup; children = (000000000000000000000004, 000000000000000000000006); sourceTree = "<group>";};
+000000000000000000000006 = {isa = PBXGroup; children = (000000000000000000000003); name = Products; sourceTree = "<group>";};
+000000000000000000000007 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (000000000000000000000009); runOnlyForDeploymentPostprocessing = 0;};
+000000000000000000000008 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+000000000000000000000009 = {isa = PBXBuildFile; fileRef = 000000000000000000000004;};
+00000000000000000000000A = {isa = XCConfigurationList; buildConfigurations = (00000000000000000000000C, 00000000000000000000000D); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
+00000000000000000000000B = {isa = XCConfigurationList; buildConfigurations = (00000000000000000000000E, 00000000000000000000000F); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
+00000000000000000000000C = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 12.0; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES;};};
+00000000000000000000000D = {isa = XCBuildConfiguration; name = Release; buildSettings = {SDKROOT = macosx; MACOSX_DEPLOYMENT_TARGET = 12.0; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES;};};
+00000000000000000000000E = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = org.harness.PortableTests; GENERATE_INFOPLIST_FILE = YES; CODE_SIGNING_ALLOWED = NO; FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(PLATFORM_DIR)/Developer/Library/Frameworks"); OTHER_LDFLAGS = ("$(inherited)", "-framework", XCTest);};};
+00000000000000000000000F = {isa = XCBuildConfiguration; name = Release; buildSettings = {PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = org.harness.PortableTests; GENERATE_INFOPLIST_FILE = YES; CODE_SIGNING_ALLOWED = NO; FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(PLATFORM_DIR)/Developer/Library/Frameworks"); OTHER_LDFLAGS = ("$(inherited)", "-framework", XCTest);};};
+}; rootObject = 000000000000000000000002; }

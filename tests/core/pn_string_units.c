@@ -156,6 +156,29 @@ static void test_strndup_non_nul_terminated_src(void** state)
     pn_strfree(copy, &s_alloc);
 }
 
+static int s_counting_alloc_calls;
+
+static void* counting_alloc(pubnub_allocator_provider_t* self, size_t size, size_t align)
+{
+    (void)self;
+    (void)align;
+    s_counting_alloc_calls++;
+    return malloc(size);
+}
+
+static void test_strndup_size_max_returns_null_without_allocating(void** state)
+{
+    (void)state;
+    pubnub_allocator_provider_t counting = {
+        .alloc = counting_alloc,
+        .free  = real_free,
+    };
+    s_counting_alloc_calls = 0;
+    char* result           = pn_strndup("hello", SIZE_MAX, &counting);
+    assert_null(result);
+    assert_int_equal(0, s_counting_alloc_calls);
+}
+
 static void test_strndup_partial_copy(void** state)
 {
     (void)state;
@@ -307,6 +330,7 @@ int main(void)
         cmocka_unit_test(test_strndup_oom),
         cmocka_unit_test(test_strndup_non_nul_terminated_src),
         cmocka_unit_test(test_strndup_partial_copy),
+        cmocka_unit_test(test_strndup_size_max_returns_null_without_allocating),
         cmocka_unit_test(test_strndup_allocator_missing_alloc_fn),
         /* pn_strlcpy */
         cmocka_unit_test(test_strlcpy_exact_fit),

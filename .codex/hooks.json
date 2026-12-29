@@ -1,0 +1,105 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook session-start",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook prompt-start",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch|spawn_agent|collaborationspawn_agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook pre-tool",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|apply_patch|spawn_agent|collaborationspawn_agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook post-edit",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostModelRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook model-request",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook stop",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook subagent-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook subagent-stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook session-end",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-deviation:1",
+  "title": "Harness task-deviation result",
+  "description": "Result of task-deviation --json: the deviation reviewer's verdict on the newest block of one deviations.md entry, bound to that block's SHA-256. The stored record is at <runtime>/records/deviations/<task id>.json and only the harness writes it. With --apply or --revoke the result names the entry, its revision and the amendment state; the amendment record is at <runtime>/records/amendments/<task id>.json.",
+  "type": "object",
+  "properties": {
+    "entry": {
+      "type": "string",
+      "description": "Entry id D-n."
+    },
+    "revision": {
+      "type": "integer",
+      "description": "Revision number K of the newest ## D-n rK block."
+    },
+    "revision_sha256": {
+      "type": "string",
+      "description": "Lower-case hex SHA-256 of the normalized block text the verdict covers."
+    },
+    "verdict": {
+      "enum": [
+        "APPROVE",
+        "REVISE",
+        "REJECT"
+      ],
+      "description": "The reviewer's verdict. Only APPROVE lets an applied entry pass complete."
+    },
+    "within_intent": {
+      "type": "boolean",
+      "description": "Whether the reviewer judged the proposal inside the approved intent."
+    },
+    "reviewer_agent_id": {
+      "type": "string",
+      "description": "Agent id of the harness-deviation-reviewer receipt whose stored reply was read."
+    },
+    "recorded": {
+      "type": "boolean",
+      "description": "False when the same entry, hash and verdict were already recorded and nothing was appended."
+    },
+    "amendment": {
+      "enum": [
+        "applied",
+        "already applied",
+        "revoked"
+      ],
+      "description": "For --apply or --revoke: what happened to the amendment of the entry."
+    }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "entry",
+        "revision",
+        "revision_sha256",
+        "verdict",
+        "within_intent",
+        "reviewer_agent_id",
+        "recorded"
+      ],
+      "description": "A recorded verdict."
+    },
+    {
+      "required": [
+        "entry",
+        "revision",
+        "amendment"
+      ],
+      "description": "An applied or revoked amendment."
+    }
+  ],
+  "additionalProperties": false
+}

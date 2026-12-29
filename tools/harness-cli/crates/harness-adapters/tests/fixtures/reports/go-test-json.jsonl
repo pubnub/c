@@ -1,0 +1,18 @@
+{"Time":"2026-11-24T01:27:54.48655+02:00","Action":"start","Package":"fixture"}
+{"Time":"2026-11-24T01:27:55.54241+02:00","Action":"run","Package":"fixture","Test":"TestPasses"}
+{"Time":"2026-11-24T01:27:55.542474+02:00","Action":"output","Package":"fixture","Test":"TestPasses","Output":"=== RUN   TestPasses\n"}
+{"Time":"2026-11-24T01:27:55.542541+02:00","Action":"output","Package":"fixture","Test":"TestPasses","Output":"--- PASS: TestPasses (0.00s)\n"}
+{"Time":"2026-11-24T01:27:55.542551+02:00","Action":"pass","Package":"fixture","Test":"TestPasses","Elapsed":0}
+{"Time":"2026-11-24T01:27:55.542566+02:00","Action":"run","Package":"fixture","Test":"TestFails"}
+{"Time":"2026-11-24T01:27:55.542573+02:00","Action":"output","Package":"fixture","Test":"TestFails","Output":"=== RUN   TestFails\n"}
+{"Time":"2026-11-24T01:27:55.542578+02:00","Action":"output","Package":"fixture","Test":"TestFails","Output":"    fixture_test.go:7: expected failure\n"}
+{"Time":"2026-11-24T01:27:55.54259+02:00","Action":"output","Package":"fixture","Test":"TestFails","Output":"--- FAIL: TestFails (0.00s)\n"}
+{"Time":"2026-11-24T01:27:55.542595+02:00","Action":"fail","Package":"fixture","Test":"TestFails","Elapsed":0}
+{"Time":"2026-11-24T01:27:55.542605+02:00","Action":"run","Package":"fixture","Test":"TestSkips"}
+{"Time":"2026-11-24T01:27:55.542613+02:00","Action":"output","Package":"fixture","Test":"TestSkips","Output":"=== RUN   TestSkips\n"}
+{"Time":"2026-11-24T01:27:55.542618+02:00","Action":"output","Package":"fixture","Test":"TestSkips","Output":"    fixture_test.go:9: not today\n"}
+{"Time":"2026-11-24T01:27:55.542622+02:00","Action":"output","Package":"fixture","Test":"TestSkips","Output":"--- SKIP: TestSkips (0.00s)\n"}
+{"Time":"2026-11-24T01:27:55.542626+02:00","Action":"skip","Package":"fixture","Test":"TestSkips","Elapsed":0}
+{"Time":"2026-11-24T01:27:55.542634+02:00","Action":"output","Package":"fixture","Output":"FAIL\n"}
+{"Time":"2026-11-24T01:27:55.543283+02:00","Action":"output","Package":"fixture","Output":"FAIL\tfixture\t1.056s\n"}
+{"Time":"2026-11-24T01:27:55.543318+02:00","Action":"fail","Package":"fixture","Elapsed":1.057}

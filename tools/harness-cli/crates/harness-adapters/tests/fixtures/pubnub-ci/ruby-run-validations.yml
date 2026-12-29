@@ -1,0 +1,7 @@
+# Recorded from pubnub/ruby master .github/workflows/run-validations.yml (run lines only).
+name: run-validations
+jobs:
+  rubocop:
+    steps:
+      - name: Run rubocop
+        run: bundle exec rubocop

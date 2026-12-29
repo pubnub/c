@@ -831,6 +831,91 @@ static pn_curl_request_t* pn_curl_request_new(pn_curl_transport_t*    transport,
 }
 
 /**
+ * @brief Format up to two DNS server addresses as a CURLOPT_DNS_SERVERS list.
+ *
+ * Output is comma-separated; IPv6 addresses are bracket-enclosed. Entries
+ * that do not fit are skipped.
+ *
+ * @param primary   Primary DNS address (@b borrowed, non-NULL).
+ * @param secondary Secondary DNS address (@b borrowed, may be NULL).
+ * @param dst       Output buffer (@b borrowed).
+ * @param dst_size  Capacity of @p dst in bytes (must be at least 1).
+ * @return Number of characters written (excluding the NUL terminator).
+ */
+static size_t pn_curl_format_dns_servers(const char* primary,
+                                         const char* secondary,
+                                         char*       dst,
+                                         size_t      dst_size)
+{
+    size_t      off = 0;
+    const char* addrs[2];
+    size_t      i;
+    addrs[0] = primary;
+    addrs[1] = secondary;
+    for (i = 0; i < 2; i++) {
+        size_t      alen;
+        int         is_v6;
+        const char* addr = addrs[i];
+        if (NULL == addr) {
+            break;
+        }
+        if (i > 0 && off + 1 < dst_size) {
+            dst[off++] = ',';
+        }
+        alen  = strlen(addr);
+        is_v6 = (NULL != strchr(addr, ':'));
+        if (is_v6 && off + alen + 2 < dst_size) {
+            dst[off++] = '[';
+            memcpy(dst + off, addr, alen);
+            off += alen;
+            dst[off++] = ']';
+        } else if (!is_v6 && off + alen < dst_size) {
+            memcpy(dst + off, addr, alen);
+            off += alen;
+        }
+    }
+    dst[off] = '\0';
+    return off;
+}
+
+/**
+ * @brief Apply the user-configured custom DNS servers to the easy handle.
+ *
+ * No-op when no primary DNS server is configured.
+ */
+static void pn_curl_request_apply_dns(pn_curl_request_t* req)
+{
+    char   dns_buf[160] = {0};
+    size_t off;
+
+    /* Custom DNS servers (requires libcurl built with c-ares).
+     * CURLOPT_DNS_SERVERS expects comma-separated "host" or "host:port"
+     * entries. IPv6 addresses MUST be bracket-enclosed: [::1] not ::1. */
+    if (NULL == req->transport->user_dns_primary) {
+        return;
+    }
+    off = pn_curl_format_dns_servers(req->transport->user_dns_primary,
+                                     req->transport->user_dns_secondary,
+                                     dns_buf,
+                                     sizeof(dns_buf));
+    if (0 == off) {
+        return;
+    }
+    /* c-ares-less libcurl silently ignores custom DNS servers; warn once so
+     * the user knows the system resolver is active. */
+    if (CURLE_NOT_BUILT_IN == curl_easy_setopt(req->easy, CURLOPT_DNS_SERVERS, dns_buf)
+        && !req->transport->dns_cares_warned) {
+        req->transport->dns_cares_warned = 1;
+        PUBNUB_LOG_TEXT(req->transport->logger,
+                        PUBNUB_LOG_LEVEL_WARNING,
+                        "CURLOPT_DNS_SERVERS not supported: libcurl was built "
+                        "without c-ares. Custom DNS servers will not be used; "
+                        "the system resolver is active. Rebuild libcurl with "
+                        "c-ares or switch to the socket transport.");
+    }
+}
+
+/**
  * @brief Apply the universal easy-handle options: URL, write
  *        callback, privacy, user agent, and TLS verify.
  *
@@ -933,56 +1018,7 @@ static void pn_curl_request_apply_core_options(pn_curl_request_t* req)
         curl_easy_setopt(req->easy, CURLOPT_ACCEPT_ENCODING, "");
     }
 
-    /* Custom DNS servers (requires libcurl built with c-ares).
-     * CURLOPT_DNS_SERVERS expects comma-separated "host" or "host:port"
-     * entries. IPv6 addresses MUST be bracket-enclosed: [::1] not ::1. */
-    if (NULL != req->transport->user_dns_primary) {
-        char        dns_buf[160] = {0};
-        size_t      off          = 0;
-        const char* addrs[2];
-        size_t      i;
-        addrs[0] = req->transport->user_dns_primary;
-        addrs[1] = req->transport->user_dns_secondary;
-        for (i = 0; i < 2; i++) {
-            size_t      alen;
-            int         is_v6;
-            const char* addr = addrs[i];
-            if (NULL == addr) {
-                break;
-            }
-            if (i > 0 && off + 1 < sizeof(dns_buf)) {
-                dns_buf[off++] = ',';
-            }
-            alen  = strlen(addr);
-            is_v6 = (NULL != strchr(addr, ':'));
-            if (is_v6 && off + alen + 2 < sizeof(dns_buf)) {
-                dns_buf[off++] = '[';
-                memcpy(dns_buf + off, addr, alen);
-                off += alen;
-                dns_buf[off++] = ']';
-            } else if (!is_v6 && off + alen < sizeof(dns_buf)) {
-                memcpy(dns_buf + off, addr, alen);
-                off += alen;
-            }
-        }
-        dns_buf[off] = '\0';
-        if (off > 0) {
-            CURLcode dns_rc =
-                curl_easy_setopt(req->easy, CURLOPT_DNS_SERVERS, dns_buf);
-            /* c-ares-less libcurl silently ignores custom DNS servers;
-             * warn once so the user knows the system resolver is active. */
-            if (CURLE_NOT_BUILT_IN == dns_rc && !req->transport->dns_cares_warned) {
-                req->transport->dns_cares_warned = 1;
-                PUBNUB_LOG_TEXT(
-                    req->transport->logger,
-                    PUBNUB_LOG_LEVEL_WARNING,
-                    "CURLOPT_DNS_SERVERS not supported: libcurl was built "
-                    "without c-ares. Custom DNS servers will not be used; "
-                    "the system resolver is active. Rebuild libcurl with "
-                    "c-ares or switch to the socket transport.");
-            }
-        }
-    }
+    pn_curl_request_apply_dns(req);
 }
 
 /**

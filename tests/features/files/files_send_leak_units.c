@@ -37,7 +37,8 @@
 #define PN_TEST_SLOT_OF(request) \
     ((pn_request_t*)((char*)(request) - offsetof(pn_request_t, http_request)))
 
-#define MAX_CAPTURES 4
+/* Enough for one first step per pool slot plus the steps of a few sends. */
+#define MAX_CAPTURES 40
 #define MAX_TREES    64
 #define MAX_STEPS    3
 
@@ -52,6 +53,9 @@ static int       s_cancels[MAX_CAPTURES];
 static uint16_t  s_send_stamp[MAX_CAPTURES];
 static char      s_send_host[MAX_CAPTURES][64];
 
+/* When >= 0, the send with this index and every later one is refused. */
+static int s_fail_send_from = -1;
+
 typedef void (*send_hook_fn)(int send_index);
 
 static send_hook_fn s_send_hook;
@@ -62,6 +66,12 @@ static pubnub_transport_handle_t* script_send(pubnub_transport_provider_t* self,
 {
     (void)self;
     if (s_send_count >= MAX_CAPTURES) {
+        return NULL;
+    }
+    if (s_fail_send_from >= 0 && s_send_count >= s_fail_send_from) {
+        /* Transport contract: a refused send reports the error itself. */
+        response->completion      = PUBNUB_HTTP_ERROR;
+        response->transport_error = PUBNUB_ERR_TRANSPORT;
         return NULL;
     }
     s_captures[s_send_count].response = response;
@@ -88,6 +98,10 @@ static int script_poll(pubnub_transport_provider_t* self, unsigned int timeout_m
     return 0;
 }
 
+/* One-shot, cleared before it runs: the cancel of a finished step happens in
+ * the step's completion callback, while the slot is COMPLETING. */
+static void (*s_cancel_hook)(void);
+
 static void script_cancel(pubnub_transport_provider_t* self,
                           pubnub_transport_handle_t*   handle)
 {
@@ -96,6 +110,12 @@ static void script_cancel(pubnub_transport_provider_t* self,
     (void)self;
     assert_true(h >= &s_handles[0] && h < &s_handles[MAX_CAPTURES]);
     s_cancels[h - &s_handles[0]]++;
+    if (NULL != s_cancel_hook) {
+        void (*hook)(void) = s_cancel_hook;
+
+        s_cancel_hook = NULL;
+        hook();
+    }
 }
 
 static pubnub_transport_provider_t s_transport = {
@@ -517,9 +537,20 @@ static pubnub_context_t* s_origin_ctx;
 static before_step_fn    s_before_step;
 static before_release_fn s_before_release;
 
+/* Cooperative platform: pubnub_async finds no thread to start, so the test
+ * pump (pubnub_process) stays the only thread that completes requests. */
+static pubnub_platform_provider_t  s_coop_platform;
+static pubnub_platform_provider_t* s_platform_override;
+
 static pubnub_context_t* make_ctx_ex(int retry)
 {
     pubnub_config_t cfg = pubnub_config_defaults();
+
+    if (NULL != s_platform_override) {
+        cfg.platform = s_platform_override;
+    }
+    s_cancel_hook    = NULL;
+    s_fail_send_from = -1;
 
     cfg.subscribe_key = "sub-test";
     cfg.publish_key   = "pub-test";
@@ -1099,6 +1130,432 @@ static void publish_step_is_stamped_with_current_origin_generation(void** state)
     pubnub_destroy(ctx);
 }
 
+static int          s_async_fired;
+static pubnub_res_t s_async_status;
+static int          s_async_ready_in_cb;
+
+static void record_async(pubnub_future_t future, pubnub_res_t status, void* user_data)
+{
+    (void)user_data;
+    s_async_fired++;
+    s_async_status      = status;
+    s_async_ready_in_cb = pubnub_future_is_ready(future);
+}
+
+/* Test clock: only the test moves it, so a deadline expires on demand. */
+static pubnub_milliseconds_t s_now_ms;
+
+static pubnub_milliseconds_t test_monotonic(pubnub_platform_provider_t* self)
+{
+    (void)self;
+    return s_now_ms;
+}
+
+static pubnub_context_t* make_coop_ctx(void)
+{
+    s_now_ms                      = 1000;
+    s_coop_platform               = *pn_platform_default();
+    s_coop_platform.thread_create = NULL;
+    s_coop_platform.thread_join   = NULL;
+    s_coop_platform.monotonic_ms  = test_monotonic;
+    s_platform_override           = &s_coop_platform;
+    s_async_fired                 = 0;
+    s_async_status                = PUBNUB_IN_PROGRESS;
+    s_async_ready_in_cb           = 0;
+    return make_ctx();
+}
+
+static void drop_coop_platform(void)
+{
+    s_platform_override = NULL;
+}
+
+/* pubnub_async used to replace the step continuation, so the first reply
+ * ended the operation (callback fired with the generate-url status) and the
+ * upload and publish never ran. */
+static void async_on_send_file_keeps_every_step_running(void** state)
+{
+    pubnub_context_t* ctx;
+    pubnub_future_t   fut;
+    const step_t      generate = {200, k_generate_ok};
+    const step_t      upload   = {204, NULL};
+    const step_t      publish  = {200, k_publish_ok};
+
+    (void)state;
+    ctx = make_coop_ctx();
+    assert_non_null(ctx);
+
+    fut = start_send_file(ctx);
+    assert_int_equal(PUBNUB_OK, pubnub_async(fut, record_async, NULL));
+
+    complete_step(ctx, 0, &generate);
+    assert_int_equal(2, s_send_count);
+    assert_int_equal(0, s_async_fired);
+    assert_false(pubnub_future_is_ready(fut));
+
+    complete_step(ctx, 1, &upload);
+    assert_int_equal(3, s_send_count);
+    assert_int_equal(0, s_async_fired);
+    assert_false(pubnub_future_is_ready(fut));
+
+    complete_step(ctx, 2, &publish);
+    assert_int_equal(1, s_async_fired);
+    assert_int_equal(PUBNUB_OK, s_async_status);
+    assert_true(s_async_ready_in_cb);
+    assert_true(pubnub_future_is_ready(fut));
+    assert_int_equal(PUBNUB_OK, pubnub_future_status(fut));
+    assert_int_equal(17, (int)pubnub_send_file_result(fut).timetoken.len);
+
+    pubnub_future_release(fut);
+    pubnub_destroy(ctx);
+    drop_coop_platform();
+    assert_int_equal(1, s_async_fired);
+}
+
+static void async_on_send_file_reports_a_failed_step_once(void** state)
+{
+    pubnub_context_t* ctx;
+    pubnub_future_t   fut;
+    const step_t      denied = {403, k_generate_403};
+
+    (void)state;
+    ctx = make_coop_ctx();
+    assert_non_null(ctx);
+
+    fut = start_send_file(ctx);
+    assert_int_equal(PUBNUB_OK, pubnub_async(fut, record_async, NULL));
+    complete_step(ctx, 0, &denied);
+    (void)pubnub_process(ctx);
+
+    assert_int_equal(1, s_async_fired);
+    assert_int_not_equal(PUBNUB_OK, s_async_status);
+    assert_true(pubnub_future_is_ready(fut));
+
+    pubnub_future_release(fut);
+    pubnub_destroy(ctx);
+    drop_coop_platform();
+    assert_int_equal(1, s_async_fired);
+}
+
+/* A release made inside the callback of the last step must not recycle the
+ * slot under the code that is still returning through it. */
+static pubnub_future_t s_release_fut;
+
+static void release_in_async(pubnub_future_t future, pubnub_res_t status, void* ud)
+{
+    (void)ud;
+    s_async_fired++;
+    s_async_status = status;
+    pubnub_future_release(future);
+    s_release_fut = future;
+}
+
+static void async_on_send_file_may_release_inside_the_callback(void** state)
+{
+    pubnub_context_t* ctx;
+    pubnub_future_t   fut;
+    const step_t      generate = {200, k_generate_ok};
+    const step_t      upload   = {204, NULL};
+    const step_t      publish  = {200, k_publish_ok};
+
+    (void)state;
+    ctx = make_coop_ctx();
+    assert_non_null(ctx);
+    fut = start_send_file(ctx);
+    assert_int_equal(PUBNUB_OK, pubnub_async(fut, release_in_async, NULL));
+    complete_step(ctx, 0, &generate);
+    complete_step(ctx, 1, &upload);
+    complete_step(ctx, 2, &publish);
+    (void)pubnub_process(ctx);
+    assert_int_equal(1, s_async_fired);
+    assert_int_equal(PUBNUB_OK, s_async_status);
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                     pubnub_future_status(s_release_fut));
+
+    pubnub_destroy(ctx);
+    drop_coop_platform();
+}
+
+/* The reply of the first step arrives in the very tick that services the
+ * cancel; the completion won, the next step was armed by its callback, and the
+ * cancel used to be forgotten. */
+static void cancel_that_meets_a_step_boundary_stops_the_next_step(void** state)
+{
+    pubnub_context_t* ctx;
+    pubnub_future_t   fut;
+    const step_t      generate = {200, k_generate_ok};
+
+    (void)state;
+    ctx = make_ctx();
+    assert_non_null(ctx);
+
+    fut = start_send_file(ctx);
+    assert_int_equal(PUBNUB_OK, pubnub_future_cancel(fut));
+    complete_step(ctx, 0, &generate);
+    assert_int_equal(2, s_send_count);
+    assert_false(pubnub_future_is_ready(fut));
+
+    (void)pubnub_process(ctx);
+    assert_true(pubnub_future_is_ready(fut));
+    assert_int_equal(PUBNUB_ERR_CANCELLED, pubnub_future_status(fut));
+    assert_int_equal(2, s_send_count);
+    assert_int_equal(1, s_cancels[1]);
+
+    pubnub_future_release(fut);
+    pubnub_destroy(ctx);
+}
+
+static pubnub_future_t s_hook_fut;
+static pubnub_res_t    s_hook_cancel_rc;
+static int             s_hook_ready;
+
+static void cancel_inside_callback(void)
+{
+    s_hook_ready     = pubnub_future_is_ready(s_hook_fut);
+    s_hook_cancel_rc = pubnub_future_cancel(s_hook_fut);
+}
+
+/* A cancel issued while the first step's callback runs (the slot is
+ * completing, between two steps) is recorded and stops the next step. The
+ * future must also not report ready from the first step's reply. */
+static void cancel_inside_a_step_callback_is_not_lost(void** state)
+{
+    pubnub_context_t* ctx;
+    const step_t      generate = {200, k_generate_ok};
+
+    (void)state;
+    ctx = make_ctx();
+    assert_non_null(ctx);
+
+    s_hook_fut       = start_send_file(ctx);
+    s_hook_cancel_rc = PUBNUB_ERR_INTERNAL;
+    s_hook_ready     = 1;
+    s_cancel_hook    = cancel_inside_callback;
+    complete_step(ctx, 0, &generate);
+    assert_int_equal(PUBNUB_OK, s_hook_cancel_rc);
+    assert_false(s_hook_ready);
+    assert_false(pubnub_future_is_ready(s_hook_fut));
+
+    (void)pubnub_process(ctx);
+    assert_true(pubnub_future_is_ready(s_hook_fut));
+    assert_int_equal(PUBNUB_ERR_CANCELLED, pubnub_future_status(s_hook_fut));
+
+    pubnub_future_release(s_hook_fut);
+    pubnub_destroy(ctx);
+}
+
+/* The operation ends with a teardown of the context while the upload is in
+ * flight: the async callback still fires exactly once, with the future ready. */
+static void async_on_send_file_fires_once_when_the_context_is_destroyed(void** state)
+{
+    pubnub_context_t* ctx;
+    pubnub_future_t   fut;
+    const step_t      generate = {200, k_generate_ok};
+
+    (void)state;
+    ctx = make_coop_ctx();
+    assert_non_null(ctx);
+    fut = start_send_file(ctx);
+    assert_int_equal(PUBNUB_OK, pubnub_async(fut, record_async, NULL));
+    complete_step(ctx, 0, &generate);
+    assert_int_equal(2, s_send_count);
+    assert_int_equal(0, s_async_fired);
+
+    pubnub_destroy(ctx);
+    drop_coop_platform();
+    assert_int_equal(1, s_async_fired);
+    assert_int_equal(PUBNUB_ERR_CANCELLED, s_async_status);
+    assert_true(s_async_ready_in_cb);
+    assert_int_equal(0, s_alloc_live);
+}
+
+/* The deadline of the upload step expires: the callback fires once with the
+ * timeout and the future is ready. */
+static void async_on_send_file_fires_once_when_a_step_times_out(void** state)
+{
+    pubnub_context_t* ctx;
+    pubnub_future_t   fut;
+    const step_t      generate = {200, k_generate_ok};
+
+    (void)state;
+    ctx = make_coop_ctx();
+    assert_non_null(ctx);
+    fut = start_send_file(ctx);
+    assert_int_equal(PUBNUB_OK, pubnub_async(fut, record_async, NULL));
+    complete_step(ctx, 0, &generate);
+    assert_int_equal(2, s_send_count);
+    assert_int_equal(0, s_async_fired);
+
+    s_now_ms += 3600UL * 1000UL;
+    (void)pubnub_process(ctx);
+    (void)pubnub_process(ctx);
+    assert_int_equal(1, s_async_fired);
+    assert_int_equal(PUBNUB_ERR_TIMEOUT, s_async_status);
+    assert_true(s_async_ready_in_cb);
+    assert_true(pubnub_future_is_ready(fut));
+
+    pubnub_future_release(fut);
+    pubnub_destroy(ctx);
+    drop_coop_platform();
+    assert_int_equal(1, s_async_fired);
+    assert_int_equal(0, s_alloc_live);
+}
+
+/* Counters per future: [0] calls, [1] last status, [2] ready inside the call. */
+static void count_into(pubnub_future_t future, pubnub_res_t status, void* user_data)
+{
+    int* counters = (int*)user_data;
+
+    counters[0]++;
+    counters[1] = (int)status;
+    counters[2] = pubnub_future_is_ready(future);
+}
+
+static pubnub_future_t issue_send_file(pubnub_context_t* ctx)
+{
+    static const uint8_t    data[] = "hello world";
+    pubnub_send_file_opts_t opts   = PUBNUB_SEND_FILE_OPTS_INIT;
+
+    opts.channel   = "my-channel";
+    opts.file_name = "a.txt";
+    opts.data      = data;
+    opts.data_len  = sizeof(data) - 1;
+    return pubnub_send_file(ctx, &opts);
+}
+
+static void peek_ready_inside_callback(void)
+{
+    s_hook_ready = pubnub_future_is_ready(s_hook_fut);
+}
+
+/* Queued send_file futures: a cancelled one reports once and never runs; the
+ * one promoted into a freed slot keeps being a multi-step operation (gate and
+ * callback only after the last step). */
+static void queued_send_file_with_async_cancels_once_and_promotes_whole(void** state)
+{
+    pubnub_context_t* ctx;
+    pubnub_future_t   running[PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS];
+    pubnub_future_t   cancelled;
+    pubnub_future_t   promoted;
+    int               cancelled_seen[3] = {0, 0, 0};
+    int               promoted_seen[3]  = {0, 0, 0};
+    const int         capacity          = PUBNUB_CFG_MAX_IN_FLIGHT_REQUESTS;
+    const step_t      generate          = {200, k_generate_ok};
+    const step_t      upload            = {204, NULL};
+    const step_t      publish           = {200, k_publish_ok};
+    int               i;
+
+    (void)state;
+    assert_true(capacity + 4 <= MAX_CAPTURES);
+    ctx = make_coop_ctx();
+    assert_non_null(ctx);
+
+    s_send_count = 0;
+    memset(s_captures, 0, sizeof(s_captures));
+    memset(s_cancels, 0, sizeof(s_cancels));
+    for (i = 0; i < capacity; ++i) {
+        running[i] = issue_send_file(ctx);
+        assert_true(running[i].slot_id < capacity);
+    }
+    cancelled = issue_send_file(ctx);
+    promoted  = issue_send_file(ctx);
+    assert_true(cancelled.slot_id >= capacity);
+    assert_true(promoted.slot_id >= capacity);
+    assert_int_equal(capacity, s_send_count);
+
+    assert_int_equal(PUBNUB_OK, pubnub_async(cancelled, count_into, cancelled_seen));
+    assert_int_equal(PUBNUB_OK, pubnub_async(promoted, count_into, promoted_seen));
+
+    assert_int_equal(PUBNUB_OK, pubnub_future_cancel(cancelled));
+    assert_int_equal(1, cancelled_seen[0]);
+    assert_int_equal(PUBNUB_ERR_CANCELLED, cancelled_seen[1]);
+
+    /* Free a slot: the promoted request starts its first step there. */
+    assert_int_equal(PUBNUB_OK, pubnub_future_cancel(running[0]));
+    (void)pubnub_process(ctx);
+    pubnub_future_release(running[0]);
+    (void)pubnub_process(ctx);
+    (void)pubnub_process(ctx);
+    assert_int_equal(capacity + 1, s_send_count);
+    assert_int_equal(0, promoted_seen[0]);
+
+    /* Seen from inside the first step's callback, where the gate would be up
+     * if the promoted slot were an ordinary single-step request. */
+    s_hook_fut    = promoted;
+    s_hook_ready  = 1;
+    s_cancel_hook = peek_ready_inside_callback;
+    complete_step(ctx, capacity, &generate);
+    assert_false(s_hook_ready);
+    assert_int_equal(capacity + 2, s_send_count);
+    assert_int_equal(0, promoted_seen[0]);
+    assert_false(pubnub_future_is_ready(promoted));
+
+    complete_step(ctx, capacity + 1, &upload);
+    assert_int_equal(0, promoted_seen[0]);
+    assert_false(pubnub_future_is_ready(promoted));
+
+    complete_step(ctx, capacity + 2, &publish);
+    assert_int_equal(1, promoted_seen[0]);
+    assert_int_equal(PUBNUB_OK, promoted_seen[1]);
+    assert_true(promoted_seen[2] != 0);
+    assert_int_equal(1, cancelled_seen[0]);
+
+    pubnub_destroy(ctx);
+    drop_coop_platform();
+    assert_int_equal(1, cancelled_seen[0]);
+    assert_int_equal(1, promoted_seen[0]);
+    assert_int_equal(0, s_alloc_live);
+}
+
+static int s_peek_state;
+
+static void release_and_peek_state(pubnub_future_t future,
+                                   pubnub_res_t    status,
+                                   void*           ud)
+{
+    pn_request_t* slot;
+
+    (void)ud;
+    s_async_fired++;
+    s_async_status = status;
+    pubnub_future_release(future);
+    slot = pn_request_pool_get(pn_context_request_pool(future.ctx), future.slot_id);
+    s_peek_state  = (int)slot->state;
+    s_release_fut = future;
+}
+
+/* The transport refuses the upload request: the operation ends with that error,
+ * the callback fires once, and a release made inside it leaves the slot held
+ * (completing) until the delivery code is done with it. */
+static void async_on_send_file_survives_a_refused_dispatch_and_a_release(void** state)
+{
+    pubnub_context_t* ctx;
+    pubnub_future_t   fut;
+    const step_t      generate = {200, k_generate_ok};
+
+    (void)state;
+    ctx = make_coop_ctx();
+    assert_non_null(ctx);
+    s_peek_state = -1;
+
+    fut = start_send_file(ctx);
+    assert_int_equal(PUBNUB_OK, pubnub_async(fut, release_and_peek_state, NULL));
+    s_fail_send_from = 1;
+    complete_step(ctx, 0, &generate);
+    (void)pubnub_process(ctx);
+
+    assert_int_equal(1, s_async_fired);
+    assert_int_equal(PUBNUB_ERR_TRANSPORT, s_async_status);
+    assert_int_equal((int)PN_REQUEST_COMPLETING, s_peek_state);
+    assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
+                     pubnub_future_status(s_release_fut));
+
+    pubnub_destroy(ctx);
+    drop_coop_platform();
+    assert_int_equal(1, s_async_fired);
+    assert_int_equal(0, s_alloc_live);
+}
+
 #if PUBNUB_ENABLE_RETRY
 /* A publish request built from the new host must keep its retry when the
  * next tick sweeps retries left over from the old origin. */
@@ -1151,6 +1608,15 @@ int main(void)
         cmocka_unit_test(send_file_cancels_each_finished_step_handle),
         cmocka_unit_test(send_file_failure_path_cancels_every_handle_once),
         cmocka_unit_test(publish_step_is_stamped_with_current_origin_generation),
+        cmocka_unit_test(async_on_send_file_keeps_every_step_running),
+        cmocka_unit_test(async_on_send_file_reports_a_failed_step_once),
+        cmocka_unit_test(async_on_send_file_may_release_inside_the_callback),
+        cmocka_unit_test(cancel_that_meets_a_step_boundary_stops_the_next_step),
+        cmocka_unit_test(cancel_inside_a_step_callback_is_not_lost),
+        cmocka_unit_test(async_on_send_file_fires_once_when_the_context_is_destroyed),
+        cmocka_unit_test(async_on_send_file_fires_once_when_a_step_times_out),
+        cmocka_unit_test(queued_send_file_with_async_cancels_once_and_promotes_whole),
+        cmocka_unit_test(async_on_send_file_survives_a_refused_dispatch_and_a_release),
 #if PUBNUB_ENABLE_RETRY
         cmocka_unit_test(publish_retry_built_for_new_origin_survives_origin_sweep),
 #endif

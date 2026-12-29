@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "completion_profile": "phase",
+  "source_roots": [
+    "src",
+    "include",
+    "tests",
+    "lib",
+    "spec",
+    "test",
+    "Sources",
+    "Tests"
+  ],
+  "profiles": {
+    "phase": [
+      "format",
+      "lint",
+      "test"
+    ]
+  },
+  "stages": {
+    "format": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"rust\",\"operation\":\"format\",\"options\":{}}",
+        "--report",
+        "{run}/format.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [],
+      "coverage": [],
+      "report": "{run}/format.json"
+    },
+    "lint": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"rust\",\"operation\":\"lint\",\"options\":{}}",
+        "--report",
+        "{run}/lint.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [],
+      "coverage": [],
+      "report": "{run}/lint.json"
+    },
+    "test": {
+      "argv": [
+        "{harness}",
+        "adapter",
+        "run",
+        "--request-json",
+        "{\"adapter\":\"rust\",\"operation\":\"test\",\"options\":{}}",
+        "--report",
+        "{run}/test.json",
+        "--jobs",
+        "{jobs}"
+      ],
+      "needs": [],
+      "coverage": [
+        "unit-tests"
+      ],
+      "report": "{run}/test.json"
+    }
+  },
+  "owned_build_dirs": [],
+  "client_hooks_required": false,
+  "launcher_required": false,
+  "hooks": {
+    "require_task": true
+  },
+  "fingerprint_env": [
+    "CC",
+    "CXX",
+    "SDKROOT",
+    "RUSTFLAGS",
+    "RUSTUP_TOOLCHAIN",
+    "PYTHONPATH",
+    "RUBYOPT",
+    "BUNDLE_GEMFILE"
+  ],
+  "fingerprint_tools": [
+    "cargo",
+    "rustc"
+  ],
+  "task_types": {
+    "change": {
+      "required_decisions": [],
+      "fixed_decisions": {},
+      "required_coverage": [
+        "unit-tests"
+      ],
+      "required_reviews": [
+        "general",
+        "compatibility"
+      ]
+    }
+  },
+  "review_roles": {}
+}

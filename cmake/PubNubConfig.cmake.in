@@ -1,0 +1,38 @@
+# Copyright (c) PubNub Inc.
+# See LICENSE in the root directory of this source tree.
+#
+# Package configuration of the installed PubNub SDK (find_package(PubNub CONFIG)).
+#
+# Targets: pubnub::pubnub (C library), pubnub::cpp (C++ wrapper, when it was built) and
+# pubnub::cpp_nlohmann (optional nlohmann::json adapter).
+# Components: cpp, cpp_nlohmann. Requesting cpp_nlohmann also looks for nlohmann_json 3, which
+# the adapter needs from the consumer's own environment (it is never bundled in the install).
+
+@PACKAGE_INIT@
+
+# IN_LIST below needs CMP0057; do not depend on the consumer's policy version.
+cmake_policy(PUSH)
+cmake_policy(VERSION 3.16)
+
+include(CMakeFindDependencyMacro)
+
+@PUBNUB_PACKAGE_DEPENDENCIES@
+
+include("${CMAKE_CURRENT_LIST_DIR}/PubNubTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/PubNubLibrary.cmake")
+
+foreach(_pn_component cpp cpp_nlohmann)
+    if(TARGET pubnub::${_pn_component})
+        set(PubNub_${_pn_component}_FOUND TRUE)
+    else()
+        set(PubNub_${_pn_component}_FOUND FALSE)
+    endif()
+endforeach()
+
+if(PubNub_cpp_nlohmann_FOUND AND "cpp_nlohmann" IN_LIST PubNub_FIND_COMPONENTS)
+    find_dependency(nlohmann_json 3)
+endif()
+
+check_required_components(PubNub)
+
+cmake_policy(POP)

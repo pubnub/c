@@ -361,10 +361,10 @@ pubnub_future_t pubnub_here_now(pubnub_context_t*             ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* pres_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, opts->channels, channels)
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, opts->channel_groups, channel_groups)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "here_now params", pres_head_);
+        pubnub_log_value_t* pres_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, opts->channels, channels)
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, opts->channel_groups, channel_groups)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "here_now params", pres_head);
     }
 #endif
 
@@ -422,9 +422,9 @@ pubnub_future_t pubnub_where_now(pubnub_context_t*              ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* pres_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, uuid, user_id)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "where_now params", pres_head_);
+        pubnub_log_value_t* pres_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, uuid, user_id)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "where_now params", pres_head);
     }
 #endif
 
@@ -499,11 +499,11 @@ pubnub_future_t pubnub_set_state(pubnub_context_t*              ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* pres_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, opts->channels, channels)
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, opts->channel_groups, channel_groups)
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, user_id, user_id)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "set_state params", pres_head_);
+        pubnub_log_value_t* pres_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, opts->channels, channels)
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, opts->channel_groups, channel_groups)
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, user_id, user_id)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "set_state params", pres_head);
     }
 #endif
 
@@ -631,11 +631,11 @@ pubnub_future_t pubnub_get_state(pubnub_context_t*              ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* pres_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, opts->channels, channels)
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, opts->channel_groups, channel_groups)
-        PUBNUB_LOG_MAP_SET_STRING(pres_head_, uuid, user_id)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "get_state params", pres_head_);
+        pubnub_log_value_t* pres_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, opts->channels, channels)
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, opts->channel_groups, channel_groups)
+        PUBNUB_LOG_MAP_SET_STRING(pres_head, uuid, user_id)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "get_state params", pres_head);
     }
 #endif
 

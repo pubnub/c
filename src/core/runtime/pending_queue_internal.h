@@ -82,6 +82,10 @@ typedef struct pn_pending_entry {
 
     /** 1 if this entry is occupied, 0 if free. */
     uint8_t occupied;
+
+    /** 1 if @ref on_complete drives a multi-step operation; copied to
+     *  @c pn_request::multi_step on populate/promote. */
+    uint8_t multi_step;
 } pn_pending_entry_t;
 
 /* Stack-budget guard for embedded profiles: on 32-bit targets the budget

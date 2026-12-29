@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:error:1",
+  "title": "Harness error",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "description": "Version of this envelope."
+    },
+    "kind": {
+      "const": "error",
+      "description": "Marks a failed invocation; the command's own result keys are absent."
+    },
+    "success": {
+      "const": false,
+      "description": "Always false in an error envelope."
+    },
+    "error": {
+      "type": "object",
+      "description": "What blocked the command.",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Always blocked."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Present when the cause is specific: job_running, missing_job_id, unknown_job_action, plan_stale or missing_run_id."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable reason; it names any job or run ID the reader needs."
+        },
+        "job_id": {
+          "type": "string",
+          "description": "Present when a running task job blocked the command."
+        },
+        "next_argv": {
+          "type": "array",
+          "description": "Present when a next command is known: the argv, without launcher prefix, that continues the work.",
+          "items": {
+            "type": "string",
+            "description": "One argument of the next command."
+          }
+        }
+      },
+      "required": ["code", "message"],
+      "additionalProperties": true
+    },
+    "exit_code": {
+      "type": "integer",
+      "description": "Process exit code; always 2 for an error envelope."
+    }
+  },
+  "required": ["kind", "success", "error", "exit_code"],
+  "additionalProperties": true,
+  "description": "Result of a command that failed under --json; read error.message and follow error.next_argv."
+}

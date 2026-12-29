@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:discovery:1",
+  "title": "Harness machine discovery",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "kind"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of this JSON interface; currently 1."
+    },
+    "kind": {
+      "enum": [
+        "command_catalog",
+        "command",
+        "error"
+      ],
+      "description": "Selects command catalog, single-command metadata or an error response."
+    },
+    "commands": {
+      "type": "array",
+      "description": "Command metadata available for discovery; presence is not proof of execution."
+    },
+    "id": {
+      "type": "string",
+      "description": "Canonical command identifier used to request focused help."
+    },
+    "options": {
+      "type": "array",
+      "description": "Advertised option metadata for the selected command."
+    },
+    "output": {
+      "type": "object",
+      "description": "Output format and success semantics for the discovered command."
+    },
+    "repository_tool": {
+      "type": "object",
+      "description": "Availability or metadata of the configured repository executable."
+    }
+  },
+  "additionalProperties": true,
+  "description": "Machine-readable command discovery envelope; metadata is not verification evidence."
+}

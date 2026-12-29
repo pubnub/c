@@ -3,6 +3,7 @@
 
 #include "pn_string.h"
 
+#include <stdint.h>
 #include <string.h>
 
 char* pn_strdup(const char* src, pubnub_allocator_provider_t* alloc)
@@ -15,11 +16,12 @@ char* pn_strdup(const char* src, pubnub_allocator_provider_t* alloc)
         return NULL;
     }
 
-    size_t len = strlen(src) + 1;
-    if (len == 0) {
+    size_t srclen = strlen(src);
+    if (SIZE_MAX == srclen) {
         return NULL;
-    } /* size_t addition overflow */
-    char* dst = (char*)PN_ALLOC(alloc, len, 1);
+    } /* +1 below would overflow */
+    size_t len = srclen + 1;
+    char*  dst = (char*)PN_ALLOC(alloc, len, 1);
     if (dst) {
         memcpy(dst, src, len);
     }
@@ -34,6 +36,10 @@ char* pn_strndup(const char* src, size_t len, pubnub_allocator_provider_t* alloc
     if (!alloc || !alloc->alloc) {
         return NULL;
     }
+
+    if (SIZE_MAX == len) {
+        return NULL;
+    } /* len + 1 would wrap to 0 */
 
     char* dst = (char*)PN_ALLOC(alloc, len + 1, 1);
     if (dst) {

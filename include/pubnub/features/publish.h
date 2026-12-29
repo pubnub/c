@@ -165,10 +165,11 @@ typedef struct pubnub_publish_opts {
      *       succeeds — the request is never rejected for this reason.
      * @note Compression trades CPU and memory for a smaller request body.
      *       It pays off for large JSON payloads and costs more than it
-     *       saves for small ones. On memory-constrained targets, prefer
-     *       @c PUBNUB_PUBLISH_COMPRESS_NO (or build with the toggle off)
-     *       unless payloads are large enough to earn back the compressor's
-     *       working buffers.
+     *       saves for small ones. Opting out with
+     *       @c PUBNUB_PUBLISH_COMPRESS_NO saves CPU and latency only: the
+     *       compression buffers are reserved at build time, so memory use
+     *       does not change. To reduce memory, build with
+     *       @c PUBNUB_ENABLE_REQUEST_COMPRESSION disabled.
      * @note Compression is best-effort. When every compression slot is
      *       already in use by concurrent requests, the body is sent
      *       uncompressed rather than failing or blocking.

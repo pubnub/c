@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:doctor:1",
+  "title": "Harness doctor",
+  "type": "object",
+  "properties": {
+    "profile": {
+      "type": "string",
+      "description": "Profile whose prerequisites were inspected."
+    },
+    "ready": {
+      "type": "boolean",
+      "description": "True when every listed prerequisite is present; exit 0 needs this. It says nothing about test results."
+    },
+    "checks": {
+      "type": "object",
+      "description": "Each prerequisite mapped to whether it is satisfied.",
+      "additionalProperties": {
+        "type": "boolean",
+        "description": "True when the prerequisite is satisfied."
+      }
+    },
+    "resolved": {
+      "type": "object",
+      "description": "Details about resolved tools and selected operations, keyed by prerequisite.",
+      "additionalProperties": true
+    },
+    "scope": {
+      "type": "string",
+      "description": "What the check covers and does not cover."
+    }
+  },
+  "required": ["profile", "ready", "checks"],
+  "additionalProperties": true,
+  "description": "Profile prerequisites; doctor --tools and --fix print repository recipe output instead."
+}

@@ -307,7 +307,7 @@ static uint8_t* pn_file_build_publish_json(pubnub_serialization_provider_t* seri
         const size_t msg_len = strlen(in->message);
         msg_val              = serial->value_create_raw
                                  ? serial->value_create_raw(
-                          serial, (const uint8_t*)in->message, msg_len)
+                                       serial, (const uint8_t*)in->message, msg_len)
                                  : NULL;
         if (NULL == msg_val) {
             msg_val = serial->value_create_string(serial, in->message, msg_len);

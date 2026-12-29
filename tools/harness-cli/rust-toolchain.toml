@@ -1,0 +1,6 @@
+# The Rust version that builds, lints and tests this workspace, also in an exported copy.
+# See docs/maintenance.md, section "Rust version".
+[toolchain]
+channel = "1.101.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -24,7 +24,11 @@
 
 #include <string.h>
 
-/** @brief Consecutive malformed batches tolerated before RECEIVE_FAILURE. */
+/**
+ * @brief Consecutive malformed batches tolerated before RECEIVE_FAILURE.
+ *
+ * A malformed batch is dropped whole, but the cursor still advances so it is not replayed.
+ */
 #define PN_SUBSCRIBE_MALFORMED_CEILING ((uint8_t)3)
 
 #if PUBNUB_CFG_MAX_LOG_MESSAGE_SIZE > 0

@@ -1,0 +1,481 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-stats:1",
+  "title": "Harness task-stats result",
+  "description": "Result of task-stats: wall time per stage of one task, computed from the time of each task command, with the token usage and the agent-working time that client hooks recorded inside the task's time window. Idle time is included in wall time. It is measurement and is never read to allow or refuse anything.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "task_id",
+    "archived",
+    "started_at_ms",
+    "ended_at_ms",
+    "wall_seconds",
+    "stages",
+    "events",
+    "turns",
+    "usage",
+    "overlapping_tasks",
+    "note"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of this result."
+    },
+    "task_id": {
+      "type": "string",
+      "description": "The task id given with --id."
+    },
+    "archived": {
+      "type": "boolean",
+      "description": "True when the timeline was read from the newest archive entry of the id; false for the timeline record of a draft."
+    },
+    "started_at_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Time of the first row in Unix milliseconds."
+    },
+    "ended_at_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Time of the last row, or the archive time of an archived task, in Unix milliseconds."
+    },
+    "wall_seconds": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Seconds from started_at_ms to ended_at_ms."
+    },
+    "stages": {
+      "type": "array",
+      "description": "Stages with at least one interval, in the order intent, spec, plan, red, deviation, repair, implementation, verification, handoff.",
+      "items": {
+        "type": "object",
+        "description": "One stage. The time between two neighbouring rows counts for the stage of the later row.",
+        "required": [
+          "stage",
+          "wall_seconds",
+          "intervals",
+          "events",
+          "failed"
+        ],
+        "properties": {
+          "stage": {
+            "enum": [
+              "intent",
+              "spec",
+              "plan",
+              "red",
+              "deviation",
+              "repair",
+              "implementation",
+              "verification",
+              "handoff"
+            ],
+            "description": "Stage name."
+          },
+          "wall_seconds": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Sum of the stage's intervals in seconds."
+          },
+          "intervals": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Number of intervals counted for the stage."
+          },
+          "events": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Rows that closed the stage's intervals. The interval that the archive time closes has no row."
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Of those rows, the ones whose command exited nonzero."
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "The timeline rows, oldest first.",
+      "items": {
+        "$ref": "#/$defs/row",
+        "description": "One timeline row."
+      }
+    },
+    "sessions": {
+      "type": "array",
+      "description": "Client session ids seen in the rows, in order of first use.",
+      "items": {
+        "type": "string",
+        "description": "One session id."
+      }
+    },
+    "clients": {
+      "type": "array",
+      "description": "Client names seen in the rows, in order of first use.",
+      "items": {
+        "type": "string",
+        "description": "One client name, such as claude-code or codex."
+      }
+    },
+    "turns": {
+      "$ref": "#/$defs/turns",
+      "description": "Agent-working time and waiting time from the turn events of client hooks inside the task's time window."
+    },
+    "usage": {
+      "$ref": "#/$defs/usage",
+      "description": "Token usage from the usage rows of client hooks inside the task's time window."
+    },
+    "overlapping_tasks": {
+      "type": "array",
+      "description": "Ids of the other tasks of this checkout, live or archived with a timeline, whose time window intersects this one; empty when none. A ledger row inside the window of two tasks counts for both.",
+      "items": {
+        "type": "string",
+        "description": "One task id."
+      }
+    },
+    "note": {
+      "type": "string",
+      "description": "States that the numbers are wall time and not evidence, and that rows inside the window of two tasks count for both."
+    }
+  },
+  "$defs": {
+    "row": {
+      "type": "object",
+      "description": "One task command. It holds no command text, no path and no document text.",
+      "required": [
+        "time_unix_ms",
+        "event",
+        "result"
+      ],
+      "properties": {
+        "time_unix_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "When the command returned, in Unix milliseconds."
+        },
+        "event": {
+          "type": "string",
+          "description": "The command, such as task-approve."
+        },
+        "result": {
+          "enum": [
+            "ok",
+            "failed"
+          ],
+          "description": "ok for exit code 0, else failed; a refusal is failed."
+        },
+        "detail": {
+          "type": "object",
+          "description": "Only the keys that apply: stage (task-approve), entry (task-deviation), loop, item and attempt_result (task-attempt), scope and status (task-review). Absent when empty.",
+          "additionalProperties": {
+            "type": "string",
+            "description": "The option value as given."
+          }
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Session id of the client that ran the command, from its environment; null when unknown."
+        },
+        "client": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Client named by the environment variable that carried the session id; null when unknown."
+        }
+      }
+    },
+    "availability": {
+      "type": "object",
+      "description": "Whether a kind of data is recorded inside the task's time window: from the first timeline row to the last, to the archive time of an archived task, and to now for a task that is not archived. Data that is not recorded is reported as not available, never estimated.",
+      "required": [
+        "available"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean",
+          "description": "False when no row of this kind lies inside the task's time window."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the data is not available; absent when it is."
+        }
+      }
+    },
+    "usage": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/availability",
+          "description": "Availability of usage."
+        }
+      ],
+      "type": "object",
+      "description": "Token usage. Rows of one message id are counted once with the largest value of each counter. The counters are what the client wrote into its transcripts; they are not a bill.",
+      "properties": {
+        "totals": {
+          "type": "object",
+          "description": "Sum over every usage row inside the window.",
+          "required": [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens"
+          ],
+          "properties": {
+            "input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Input tokens that were not read from or written to the cache."
+            },
+            "output_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Output tokens."
+            },
+            "cache_read_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Input tokens read from the cache."
+            },
+            "cache_creation_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Input tokens written to the cache."
+            }
+          }
+        },
+        "by_stage": {
+          "type": "array",
+          "description": "Sums per stage, in stage order; only stages with a usage row. A row counts for the stage of the timeline interval that contains its time.",
+          "items": {
+            "type": "object",
+            "description": "Sum of one stage.",
+            "required": [
+              "stage",
+              "input_tokens",
+              "output_tokens",
+              "cache_read_input_tokens",
+              "cache_creation_input_tokens"
+            ],
+            "properties": {
+              "stage": {
+                "enum": [
+                  "intent",
+                  "spec",
+                  "plan",
+                  "red",
+                  "deviation",
+                  "repair",
+                  "implementation",
+                  "verification",
+                  "handoff",
+                  "in-progress"
+                ],
+                "description": "Stage name. in-progress is the time after the last task command of a task that is not archived."
+              },
+              "input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens that were not read from or written to the cache."
+              },
+              "output_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Output tokens."
+              },
+              "cache_read_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens read from the cache."
+              },
+              "cache_creation_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens written to the cache."
+              }
+            }
+          }
+        },
+        "by_agent": {
+          "type": "array",
+          "description": "Sums per agent: main first, then subagent types by name.",
+          "items": {
+            "type": "object",
+            "description": "Sum of one agent.",
+            "required": [
+              "agent",
+              "input_tokens",
+              "output_tokens",
+              "cache_read_input_tokens",
+              "cache_creation_input_tokens"
+            ],
+            "properties": {
+              "agent": {
+                "type": "string",
+                "description": "main for the session's own transcript, else the subagent's type, or subagent when no hook reported the type."
+              },
+              "input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens that were not read from or written to the cache."
+              },
+              "output_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Output tokens."
+              },
+              "cache_read_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens read from the cache."
+              },
+              "cache_creation_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens written to the cache."
+              }
+            }
+          }
+        },
+        "by_model": {
+          "type": "array",
+          "description": "Sums per model name, by name.",
+          "items": {
+            "type": "object",
+            "description": "Sum of one model.",
+            "required": [
+              "model",
+              "input_tokens",
+              "output_tokens",
+              "cache_read_input_tokens",
+              "cache_creation_input_tokens"
+            ],
+            "properties": {
+              "model": {
+                "type": "string",
+                "description": "Model name of the responses, or unknown."
+              },
+              "input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens that were not read from or written to the cache."
+              },
+              "output_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Output tokens."
+              },
+              "cache_read_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens read from the cache."
+              },
+              "cache_creation_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens written to the cache."
+              }
+            }
+          }
+        },
+        "coverage": {
+          "type": "object",
+          "description": "Where the rows come from. Requests of a client without a reader, and of sessions whose hooks did not run in this checkout, are not in the numbers.",
+          "required": [
+            "clients",
+            "sessions",
+            "subagents"
+          ],
+          "properties": {
+            "clients": {
+              "type": "array",
+              "description": "Client names of the rows.",
+              "items": {
+                "type": "string",
+                "description": "One client name, such as claude-code."
+              }
+            },
+            "sessions": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Number of client sessions the rows come from."
+            },
+            "subagents": {
+              "type": "boolean",
+              "description": "True when rows of a subagent transcript are among them."
+            }
+          }
+        }
+      }
+    },
+    "turns": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/availability",
+          "description": "Availability of turn times."
+        }
+      ],
+      "type": "object",
+      "description": "Agent-working time. A turn runs from a prompt to the last end of turn before the next prompt of that session; a turn without an end runs to the last usage row of its session. Turns of several sessions at the same time are counted once.",
+      "properties": {
+        "agent_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Seconds of turns inside the task's time window."
+        },
+        "waiting_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "The rest of the window: time in which no turn ran."
+        },
+        "by_stage": {
+          "type": "array",
+          "description": "Both numbers for every stage with an interval, in stage order.",
+          "items": {
+            "type": "object",
+            "description": "One stage.",
+            "required": [
+              "stage",
+              "agent_seconds",
+              "waiting_seconds"
+            ],
+            "properties": {
+              "stage": {
+                "enum": [
+                  "intent",
+                  "spec",
+                  "plan",
+                  "red",
+                  "deviation",
+                  "repair",
+                  "implementation",
+                  "verification",
+                  "handoff",
+                  "in-progress"
+                ],
+                "description": "Stage name. in-progress is the time after the last task command of a task that is not archived."
+              },
+              "agent_seconds": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Seconds of turns inside the stage's intervals."
+              },
+              "waiting_seconds": {
+                "type": "number",
+                "minimum": 0,
+                "description": "The rest of the stage's intervals."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

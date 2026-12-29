@@ -25,7 +25,7 @@
 /* URL-encoded form of PUBNUB_SDK_IDENTIFIER for test assertions.
  * Only '/' is reserved in the identifier; hyphens/dots/letters pass through. */
 #define PN_TEST_PNSDK_ENCODED \
-    PUBNUB_SDK_PLATFORM "-PubNub-C-core%2F" PUBNUB_SDK_VERSION
+    PUBNUB_SDK_PLATFORM "-PubNub-C%2F" PUBNUB_SDK_VERSION
 
 /* ======================================================================== */
 /* Mock transport: records the request it receives                          */

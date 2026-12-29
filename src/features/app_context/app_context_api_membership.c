@@ -183,12 +183,12 @@ pubnub_future_t pubnub_set_memberships(pubnub_context_t* ctx,
 
     builder_owns = 1;
     rc           = pn_memberships_build_body(serial,
-                                   prep.allocator,
-                                   opts->set,
-                                   opts->set_count,
-                                   opts->remove,
-                                   opts->remove_count,
-                                   &state->owned_body_buf);
+                                             prep.allocator,
+                                             opts->set,
+                                             opts->set_count,
+                                             opts->remove,
+                                             opts->remove_count,
+                                             &state->owned_body_buf);
     if (PUBNUB_OK != rc) {
         goto cleanup;
     }

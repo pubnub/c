@@ -192,7 +192,6 @@ void pn_request_pool_release(pn_request_pool_t* pool, uint16_t slot_id)
      * destructor stays paired with the constructor across mismatched
      * default/custom serialization providers. */
     pn_request_release_parsed_body(slot);
-    slot->svc_error_kind       = 0;
     slot->svc_error_classified = 0;
 
     /* pn_request_reset() zeroes every field except slot_id (which it

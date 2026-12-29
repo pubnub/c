@@ -111,6 +111,9 @@ typedef struct pubnub_http_request {
      * means no compression. Features set this to
      * PUBNUB_ENABLE_REQUEST_COMPRESSION to tie the decision to the
      * compile-time toggle.
+     *
+     * Compression is best-effort: when no compression buffer is free, the
+     * body is sent uncompressed without notice.
      */
     uint8_t compress_body;
 
@@ -156,7 +159,11 @@ typedef struct pubnub_http_request {
     /** Number of populated headers. */
     unsigned int header_count;
 
-    /** Scratch buffer for URL encoding / path assembly. */
+    /**
+     * Scratch workspace owned by the SDK for URL encoding and path assembly.
+     * The transport provider must treat it as read-only and must not keep
+     * pointers into it beyond the request lifetime.
+     */
     char scratch[PUBNUB_CFG_HTTP_SCRATCH_SIZE];
     /** Bytes currently used in the scratch buffer. */
     unsigned int scratch_used;

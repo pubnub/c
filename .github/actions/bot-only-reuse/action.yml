@@ -1,0 +1,75 @@
+name: Bot-only change reuse
+description: >
+  Decide whether a synchronize event only changed release-bot metadata. If so, and the previous head
+  already has successful Tests, Validations and Extended tests check runs, report reuse=true so the
+  caller skips the code lanes. Anything else reports reuse=false (run everything). Needs checkout
+  with fetch-depth 0, and env GH_TOKEN, REPO, EVENT_ACTION, BEFORE, HEAD.
+
+outputs:
+  reuse:
+    description: "true only when every rule below holds"
+    value: ${{ steps.decide.outputs.reuse }}
+
+runs:
+  using: composite
+  steps:
+    - name: Decide
+      id: decide
+      shell: bash
+      run: |
+        set -euo pipefail
+        reuse=false
+        reason=""
+        ZERO=0000000000000000000000000000000000000000
+        if [ "${EVENT_ACTION:-}" != "synchronize" ]; then
+          reason="not a synchronize event"
+        elif [ -z "${BEFORE:-}" ] || [ "$BEFORE" = "$ZERO" ]; then
+          reason="no previous head"
+        elif ! git merge-base --is-ancestor "$BEFORE" "$HEAD"; then
+          reason="previous head is not an ancestor (force push): run everything"
+        else
+          FILES=$(git diff --name-only "$BEFORE" "$HEAD")
+          allowed=true
+          if [ -z "$FILES" ]; then
+            allowed=false
+            reason="no changed files"
+          fi
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              CHANGELOG.md|.pubnub.yml|README.md) ;;
+              CMakeLists.txt)
+                # Only the project( version line may change.
+                NON_PROJECT=$(git diff -U0 "$BEFORE" "$HEAD" -- CMakeLists.txt \
+                  | grep -E '^[+-][^+-]' | grep -vF 'project(' || true)
+                if [ -n "$NON_PROJECT" ]; then
+                  allowed=false
+                  reason="CMakeLists.txt changed outside the project( line"
+                fi ;;
+              *)
+                allowed=false
+                reason="file outside allowlist: $f" ;;
+            esac
+            [ "$allowed" = false ] && break
+          done <<< "$FILES"
+
+          if [ "$allowed" = true ]; then
+            ok=true
+            for name in "Tests" "Validations" "Extended tests"; do
+              conclusion=$(gh api "repos/$REPO/commits/$BEFORE/check-runs" --paginate \
+                --jq ".check_runs[] | select(.name == \"$name\") | [.started_at, .conclusion] | @tsv" \
+                | sort | tail -n1 | cut -f2 || true)
+              if [ "$conclusion" != "success" ]; then
+                ok=false
+                reason="previous head: '$name' is '${conclusion:-missing}'"
+                break
+              fi
+            done
+            if [ "$ok" = true ]; then
+              reuse=true
+              reason="bot-only change; previous head verified green"
+            fi
+          fi
+        fi
+        echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
+        echo "bot-only reuse: $reuse ($reason)"

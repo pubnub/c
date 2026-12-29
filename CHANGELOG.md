@@ -1,3 +1,29 @@
+## 1.3.0
+December 29 2026
+
+#### Added
+- Wraps the C API in a header-only C++11 interface, off by default (`PUBNUB_ENABLE_CPP_WRAPPER=ON`, which needs `PUBNUB_CFG_THREAD_SAFETY=ON`). Client operations return Future results; subscriptions, listeners, provider interfaces and an optional nlohmann::json adapter come with it.
+- Zephyr builds embed PubNub/AWS root certs. `CONFIG_MBEDTLS_BUILTIN_ROOT_CERTIFICATES` is no longer needed. `PUBNUB_TLS_CA_CERT_FILE` replaces the bundle; relative paths resolve from the top-level source directory. A file without PEM certificates fails at configure time.
+
+#### Fixed
+- Pubnub_await from the background thread or a cooperative tick used to deadlock. It now returns `PUBNUB_ERR_INVALID_ARGUMENT`, and a background thread requested during a cooperative pump starts after the outermost tick.
+- `pn_strndup` wrote past an undersized buffer when the length was `SIZE_MAX`. Now returns `NULL` without allocating. Fixed the following issues reported by [@youssifhossam724-web](https://github.com/youssifhossam724-web): [#9](https://github.com/pubnub/c/issues/9).
+- Lock callbacks must be all set or all NULL. A provider that sets only `lock_acquire` or only `lock_release` now fails at client init instead of leaving the lock held or releasing it unacquired. Fixed the following issues reported by [@youssifhossam724-web](https://github.com/youssifhossam724-web): [#10](https://github.com/pubnub/c/issues/10).
+- A custom serialization provider without `value_as_string` no longer crashes when a publish fails with an array response. The error is still flagged; its message stays empty. Error classification is race-free for concurrent readers. Fixed the following issues reported by [@youssifhossam724-web](https://github.com/youssifhossam724-web): [#11](https://github.com/pubnub/c/issues/11).
+- Refuse redirects to loopback or link-local hosts (for example cloud metadata) unless the current host is equally or more sensitive. Private targets are allowed. Numeric and malformed hosts are screened first. DNS names resolving to internal addresses are not screened.
+- Listener and presence queue state were read without the context lock, racing with pubnub_remove_listener and API calls. Both reads now take the lock.
+- Custom crypto providers no longer need to define pn_cryptor_aes_gcm_create, so their build  links again. AES-256-GCM payloads then return `PUBNUB_ERR_CRYPTO` with a custom provider.  Built-in providers are unchanged.
+
+#### Modified
+- The `pnsdk` query parameter changes from `<OS>-PubNub-C-core/<version>` to `<OS>-PubNub-C/<version>`.
+- History and message actions use one timetoken check.
+- Replaces checks that cppcheck proves unreachable. No behavior change and no public API or ABI change.
+- Reformat C and C++ sources with clang-format 22.
+- The install exports `pubnub::pubnub`, `pubnub::cpp` and `pubnub::cpp_nlohmann`, with an install guide in the README. An installed consumer, template instantiation and lifetime tests check the package.
+- Hostname checks use the verification calls that replace the deprecated `SSL_set1_host`, so builds with OpenSSL 4.x compile. An IP-literal host now matches IP SANs only, so a certificate that lists the IP only as a DNS SAN or in the CN fails verification.
+- Configuring with `PUBNUB_PROVIDER_CRYPTO=none` and `PUBNUB_ENABLE_CRYPTO=ON` now stops with a clear error instead of failing at link time.
+- Opting out saves CPU and latency only. Disable `PUBNUB_ENABLE_REQUEST_COMPRESSION` at build time to save memory.
+
 ## 1.2.0
 November 26 2026
 

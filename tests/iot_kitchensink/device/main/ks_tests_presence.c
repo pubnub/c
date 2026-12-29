@@ -61,55 +61,24 @@ static void cleanup_sub(pubnub_subscription_t*   sub,
     }
 }
 
-static pubnub_context_t* s_hn_ctx;
-static volatile uint8_t  s_hn_own_join;
-
-static void on_presence_hn_join(const pubnub_subscribe_event_t* event, void* user_data)
-{
-    pubnub_subscribe_presence_event_t pres = {0};
-    (void)user_data;
-    if (NULL == event || NULL == s_hn_ctx) {
-        return;
-    }
-    if (PUBNUB_OK != pubnub_subscribe_event_presence(s_hn_ctx, event, &pres)) {
-        return;
-    }
-    if (PUBNUB_PRESENCE_JOIN != pres.action) {
-        return;
-    }
-    if (0 == pres.uuid.len || NULL == pres.uuid.ptr) {
-        return;
-    }
-    {
-        size_t uid_len = strlen(CONFIG_PUBNUB_KS_USER_ID);
-        if (pres.uuid.len >= uid_len
-            && 0 == memcmp(pres.uuid.ptr, CONFIG_PUBNUB_KS_USER_ID, uid_len)) {
-            s_hn_own_join = 1;
-        }
-    }
-}
-
 /**
  * presence/here_now_self: subscribe to a channel with presence,
- * wait for own JOIN event, call here_now, verify own UUID is among
- * occupants.
+ * poll here_now until the own occupancy appears, verify total occupancy
+ * above zero.
  */
 static ks_result_t test_presence_here_now_self(ks_runner_t* runner)
 {
-    char                        ch[48]   = {0};
-    pubnub_entity_t             entity   = NULL;
-    pubnub_subscription_t       sub      = NULL;
-    pubnub_subscription_opts_t  sub_opts = PUBNUB_SUBSCRIPTION_OPTS_INIT;
-    pubnub_subscribe_listener_t listener = {0};
-    pubnub_listener_handle_t    handle   = PUBNUB_LISTENER_HANDLE_INVALID;
-    pubnub_here_now_opts_t      opts     = PUBNUB_HERE_NOW_OPTS_INIT;
-    pubnub_here_now_result_t    result;
-    pubnub_future_t             fut;
-    pubnub_res_t                rc;
-    int64_t                     deadline;
+    char                       ch[48]   = {0};
+    pubnub_entity_t            entity   = NULL;
+    pubnub_subscription_t      sub      = NULL;
+    pubnub_subscription_opts_t sub_opts = PUBNUB_SUBSCRIPTION_OPTS_INIT;
+    pubnub_listener_handle_t   handle   = PUBNUB_LISTENER_HANDLE_INVALID;
+    pubnub_here_now_opts_t     opts     = PUBNUB_HERE_NOW_OPTS_INIT;
+    pubnub_here_now_result_t   result   = {0};
+    pubnub_future_t            fut;
+    pubnub_res_t               rc;
+    int64_t                    deadline;
 
-    s_hn_own_join = 0;
-    s_hn_ctx      = runner->ctx;
     pres_channel(runner, "hn", ch, sizeof(ch));
 
     entity = pubnub_channel(runner->ctx, ch);
@@ -124,9 +93,6 @@ static ks_result_t test_presence_here_now_self(ks_runner_t* runner)
         KS_RETURN_FAIL("pubnub_subscription_create failed");
     }
 
-    listener.on_presence = on_presence_hn_join;
-    handle               = pubnub_subscription_add_listener(sub, &listener);
-
     rc = pubnub_subscription_subscribe(sub);
     if (PUBNUB_OK != rc) {
         cleanup_sub(&sub, &entity, handle);
@@ -139,31 +105,29 @@ static ks_result_t test_presence_here_now_self(ks_runner_t* runner)
         KS_RETURN_FAIL("subscribe did not connect");
     }
 
-    /* Wait for own JOIN presence event — confirms presence is registered
-     * on the server side before querying here_now. Falls back to 10s
-     * timeout if the event is not delivered. */
-    deadline = esp_timer_get_time() + (int64_t)10000 * 1000;
-    while (!s_hn_own_join && esp_timer_get_time() < deadline) {
-        pubnub_process(runner->ctx);
-        vTaskDelay(1);
-    }
-
-    /* Extra settle after join event for presence propagation. */
-    vTaskDelay(pdMS_TO_TICKS(3000));
-
+    /* Poll here_now until the own occupancy is registered on the server side
+     * or the test timeout elapses. */
     opts.channels = ch;
+    deadline =
+        esp_timer_get_time() + (int64_t)CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS * 1000;
+    while (esp_timer_get_time() < deadline) {
+        fut = pubnub_here_now(runner->ctx, &opts);
+        rc = ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS);
 
-    fut = pubnub_here_now(runner->ctx, &opts);
-    rc = ks_pump_until_ready(runner->ctx, fut, CONFIG_PUBNUB_KS_TEST_TIMEOUT_MS);
+        if (PUBNUB_OK != rc) {
+            pubnub_future_release(fut);
+            cleanup_sub(&sub, &entity, handle);
+            KS_RETURN_FAIL("here_now failed: %s", pubnub_res_str(rc));
+        }
 
-    if (PUBNUB_OK != rc) {
+        result = pubnub_here_now_result(fut);
         pubnub_future_release(fut);
-        cleanup_sub(&sub, &entity, handle);
-        KS_RETURN_FAIL("here_now failed: %s", pubnub_res_str(rc));
+        if (0 < result.total_occupancy) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 
-    result = pubnub_here_now_result(fut);
-    pubnub_future_release(fut);
     cleanup_sub(&sub, &entity, handle);
 
     if (0 == result.total_occupancy) {

@@ -241,11 +241,11 @@ pubnub_future_t pubnub_add_message_action(pubnub_context_t* ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* ma_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(ma_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_STRING(ma_head_, opts->message_timetoken, message_timetoken)
+        pubnub_log_value_t* ma_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(ma_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_STRING(ma_head, opts->message_timetoken, message_timetoken)
         PN_LOG_OBJECT(
-            ctx, PUBNUB_LOG_LEVEL_DEBUG, "add_message_action params", ma_head_);
+            ctx, PUBNUB_LOG_LEVEL_DEBUG, "add_message_action params", ma_head);
     }
 #endif
 
@@ -319,10 +319,10 @@ pubnub_future_t pubnub_get_message_actions(pubnub_context_t* ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* ma_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(ma_head_, opts->channel, channel)
+        pubnub_log_value_t* ma_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(ma_head, opts->channel, channel)
         PN_LOG_OBJECT(
-            ctx, PUBNUB_LOG_LEVEL_DEBUG, "get_message_actions params", ma_head_);
+            ctx, PUBNUB_LOG_LEVEL_DEBUG, "get_message_actions params", ma_head);
     }
 #endif
 
@@ -384,12 +384,12 @@ pubnub_remove_message_action(pubnub_context_t*                          ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* ma_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(ma_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_STRING(ma_head_, opts->message_timetoken, message_timetoken)
-        PUBNUB_LOG_MAP_SET_STRING(ma_head_, opts->action_timetoken, action_timetoken)
+        pubnub_log_value_t* ma_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(ma_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_STRING(ma_head, opts->message_timetoken, message_timetoken)
+        PUBNUB_LOG_MAP_SET_STRING(ma_head, opts->action_timetoken, action_timetoken)
         PN_LOG_OBJECT(
-            ctx, PUBNUB_LOG_LEVEL_DEBUG, "remove_message_action params", ma_head_);
+            ctx, PUBNUB_LOG_LEVEL_DEBUG, "remove_message_action params", ma_head);
     }
 #endif
 

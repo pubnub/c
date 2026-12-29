@@ -82,10 +82,10 @@ static void include_param_multiple_flags_comma_separated(void** state)
     (void)state;
     pubnub_http_request_t req = make_request();
 
-    uint32_t mask = PUBNUB_APP_CONTEXT_INCLUDE_CUSTOM
-                  | PUBNUB_APP_CONTEXT_INCLUDE_TYPE
-                  | PUBNUB_APP_CONTEXT_INCLUDE_STATUS;
-    pubnub_res_t rc = pn_app_context_add_include_param(&req, mask);
+    uint32_t     mask = PUBNUB_APP_CONTEXT_INCLUDE_CUSTOM
+                      | PUBNUB_APP_CONTEXT_INCLUDE_TYPE
+                      | PUBNUB_APP_CONTEXT_INCLUDE_STATUS;
+    pubnub_res_t rc   = pn_app_context_add_include_param(&req, mask);
 
     assert_int_equal(rc, PUBNUB_OK);
     assert_int_equal(req.query_param_count, 1);
@@ -116,9 +116,9 @@ static void include_param_total_count_with_other_flags(void** state)
     (void)state;
     pubnub_http_request_t req = make_request();
 
-    uint32_t mask = PUBNUB_APP_CONTEXT_INCLUDE_CUSTOM
-                  | PUBNUB_APP_CONTEXT_INCLUDE_TOTAL_COUNT;
-    pubnub_res_t rc = pn_app_context_add_include_param(&req, mask);
+    uint32_t     mask = PUBNUB_APP_CONTEXT_INCLUDE_CUSTOM
+                      | PUBNUB_APP_CONTEXT_INCLUDE_TOTAL_COUNT;
+    pubnub_res_t rc   = pn_app_context_add_include_param(&req, mask);
 
     assert_int_equal(rc, PUBNUB_OK);
     assert_int_equal(req.query_param_count, 1);

@@ -15,6 +15,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifndef PN_USE_BUILTIN_CRYPTO
+#error "PN_USE_BUILTIN_CRYPTO must be defined by the crypto feature target"
+#endif
+
 /** @brief Resolve allocator: fall back to compiled-in default. */
 pubnub_allocator_provider_t* pn_allocator_default(void);
 
@@ -92,6 +96,7 @@ pubnub_crypto_module_t* pubnub_crypto_module_aes_cbc(const char* cipher_key,
         return NULL;
     }
 
+#if PN_USE_BUILTIN_CRYPTO
     /* ACGM fallback for decrypting AES-256-GCM payloads. */
     pubnub_crypto_provider_t* gcm = pn_cryptor_aes_gcm_create(cipher_key, alloc);
     if (NULL == gcm) {
@@ -99,11 +104,14 @@ pubnub_crypto_module_t* pubnub_crypto_module_aes_cbc(const char* cipher_key,
         pubnub_cryptor_destroy(acrh);
         return NULL;
     }
+#endif
 
     pubnub_crypto_module_t* module =
         (pubnub_crypto_module_t*)PN_ALLOC(alloc, sizeof(pubnub_crypto_module_t), 0);
     if (NULL == module) {
+#if PN_USE_BUILTIN_CRYPTO
         pubnub_cryptor_destroy(gcm);
+#endif
         pubnub_cryptor_destroy(legacy);
         pubnub_cryptor_destroy(acrh);
         return NULL;
@@ -112,10 +120,14 @@ pubnub_crypto_module_t* pubnub_crypto_module_aes_cbc(const char* cipher_key,
     memset(module, 0, sizeof(*module));
     module->default_cryptor = acrh;
     module->others[0]       = legacy;
-    module->others[1]       = gcm;
-    module->others_count    = 2;
-    module->owns_cryptors   = 1;
-    module->alloc           = alloc;
+#if PN_USE_BUILTIN_CRYPTO
+    module->others[1]    = gcm;
+    module->others_count = 2;
+#else
+    module->others_count = 1;
+#endif
+    module->owns_cryptors = 1;
+    module->alloc         = alloc;
     return module;
 }
 
@@ -148,6 +160,7 @@ pubnub_crypto_module_t* pubnub_crypto_module_legacy(const char* cipher_key,
         return NULL;
     }
 
+#if PN_USE_BUILTIN_CRYPTO
     /* ACGM fallback for decrypting AES-256-GCM payloads. */
     pubnub_crypto_provider_t* gcm = pn_cryptor_aes_gcm_create(cipher_key, alloc);
     if (NULL == gcm) {
@@ -155,11 +168,14 @@ pubnub_crypto_module_t* pubnub_crypto_module_legacy(const char* cipher_key,
         pubnub_cryptor_destroy(legacy);
         return NULL;
     }
+#endif
 
     pubnub_crypto_module_t* module =
         (pubnub_crypto_module_t*)PN_ALLOC(alloc, sizeof(pubnub_crypto_module_t), 0);
     if (NULL == module) {
+#if PN_USE_BUILTIN_CRYPTO
         pubnub_cryptor_destroy(gcm);
+#endif
         pubnub_cryptor_destroy(acrh);
         pubnub_cryptor_destroy(legacy);
         return NULL;
@@ -168,10 +184,14 @@ pubnub_crypto_module_t* pubnub_crypto_module_legacy(const char* cipher_key,
     memset(module, 0, sizeof(*module));
     module->default_cryptor = legacy;
     module->others[0]       = acrh;
-    module->others[1]       = gcm;
-    module->others_count    = 2;
-    module->owns_cryptors   = 1;
-    module->alloc           = alloc;
+#if PN_USE_BUILTIN_CRYPTO
+    module->others[1]    = gcm;
+    module->others_count = 2;
+#else
+    module->others_count = 1;
+#endif
+    module->owns_cryptors = 1;
+    module->alloc         = alloc;
 
     return module;
 }

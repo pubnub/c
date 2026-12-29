@@ -43,7 +43,8 @@ typedef struct pn_tls_config {
      *   - Windows: Windows Certificate Store (CertOpenSystemStoreA "ROOT")
      *   - ESP32 (ESP-IDF): esp_crt_bundle_attach() via
      *     CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
-     *   - Zephyr: not yet implemented - provide ca_pem in transport config
+     *   - Zephyr: bundled root CAs for PubNub/AWS endpoints only (not the
+     *     device trust store); provide ca_pem or ca_file for other CAs.
      *
      * On unsupported targets the flag is ignored. Context creation will
      * succeed only if ca_file, ca_pem, or skip_verify is also set.

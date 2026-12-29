@@ -178,6 +178,20 @@ cleanup:
     return pn_failed_future(rc);
 }
 
+#if PUBNUB_LOG_ENABLED(DEBUG)
+/** @brief Emit the DEBUG-level parameter log for pubnub_signal(). */
+static void signal_log_params(pubnub_context_t* ctx, const pubnub_signal_opts_t* opts)
+{
+    if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
+        pubnub_log_value_t* sig_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(sig_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_STRING(
+            sig_head, opts->custom_message_type, custom_message_type)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "signal params", sig_head);
+    }
+}
+#endif
+
 pubnub_future_t pubnub_signal(pubnub_context_t* ctx, const pubnub_signal_opts_t* opts)
 {
     if (NULL == opts || NULL == opts->channel || '\0' == opts->channel[0]) {
@@ -207,13 +221,7 @@ pubnub_future_t pubnub_signal(pubnub_context_t* ctx, const pubnub_signal_opts_t*
     }
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
-    if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* sig_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(sig_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_STRING(
-            sig_head_, opts->custom_message_type, custom_message_type)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "signal params", sig_head_);
-    }
+    signal_log_params(ctx, opts);
 #endif
 
     pubnub_serialization_provider_t* serial = NULL;

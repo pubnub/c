@@ -812,6 +812,14 @@ PUBNUB_API pubnub_res_t pubnub_set_tls_skip_verify(pubnub_context_t* ctx,
  * Dispatches pending requests, drives transport I/O, and observes
  * completions. Returns without blocking.
  *
+ * Single-pump rule: at most one thread pumps a context at a time, and a
+ * pump is not re-entered from the callbacks it delivers (completion
+ * callbacks, listeners). Do not call @c pubnub_process or wait with
+ * @c pubnub_await on a pending future from such a callback; start the
+ * follow-up request and register it with @c pubnub_async instead. With a
+ * background thread running (started by @c pubnub_async) this call does
+ * nothing and returns @c PUBNUB_OK.
+ *
  * @param ctx Initialized context (@b borrowed).
  * @retval PUBNUB_OK when quiescent.
  * @retval PUBNUB_IN_PROGRESS when work remains.

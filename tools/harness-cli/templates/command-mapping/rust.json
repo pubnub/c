@@ -1,0 +1,5 @@
+{"command_mapping":[
+ {"id":"rust-test","adapter":"rust","operation":"test","options":{},"source":".github/workflows/REPLACE-CI-FILE.yml","expect":"REPLACE-CI-COMMAND","allowed_extra":[],"allowed_missing":[],"note":"Placeholder: set source, expect and options from the CI run step, or delete this entry."},
+ {"id":"rust-lint","adapter":"rust","operation":"lint","options":{},"source":".github/workflows/REPLACE-CI-FILE.yml","expect":"REPLACE-CI-COMMAND","allowed_extra":[],"allowed_missing":[],"note":"Placeholder: set source, expect and options from the CI run step, or delete this entry."},
+ {"id":"rust-format","adapter":"rust","operation":"format","options":{},"source":".github/workflows/REPLACE-CI-FILE.yml","expect":"REPLACE-CI-COMMAND","allowed_extra":[],"allowed_missing":[],"note":"Placeholder: set source, expect and options from the CI run step, or delete this entry."}
+]}

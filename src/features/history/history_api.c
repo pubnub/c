@@ -342,11 +342,10 @@ pubnub_future_t pubnub_fetch_messages(pubnub_context_t*                   ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* hist_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(hist_head_, opts->channels, channels)
-        PUBNUB_LOG_MAP_SET_NUMBER(hist_head_, (int64_t)opts->count, max_per_channel)
-        PN_LOG_OBJECT(
-            ctx, PUBNUB_LOG_LEVEL_DEBUG, "fetch_messages params", hist_head_);
+        pubnub_log_value_t* hist_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(hist_head, opts->channels, channels)
+        PUBNUB_LOG_MAP_SET_NUMBER(hist_head, (int64_t)opts->count, max_per_channel)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "fetch_messages params", hist_head);
     }
 #endif
 
@@ -365,7 +364,7 @@ pubnub_future_t pubnub_fetch_messages(pubnub_context_t*                   ctx,
     /* Build path. */
     channels_view.ptr = encoded;
     channels_view.len = strlen(encoded);
-    rc                = pn_history_build_fetch_path(&prep.entry->http_request,
+    rc = pn_history_build_fetch_path(&prep.entry->http_request,
                                      prep.cfg->subscribe_key,
                                      channels_view,
                                      0 != opts->include_message_actions);
@@ -416,12 +415,12 @@ pubnub_future_t pubnub_delete_messages(pubnub_context_t* ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* hist_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(hist_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_STRING(hist_head_, opts->start, start)
-        PUBNUB_LOG_MAP_SET_STRING(hist_head_, opts->end, end)
+        pubnub_log_value_t* hist_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(hist_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_STRING(hist_head, opts->start, start)
+        PUBNUB_LOG_MAP_SET_STRING(hist_head, opts->end, end)
         PN_LOG_OBJECT(
-            ctx, PUBNUB_LOG_LEVEL_DEBUG, "delete_messages params", hist_head_);
+            ctx, PUBNUB_LOG_LEVEL_DEBUG, "delete_messages params", hist_head);
     }
 #endif
 
@@ -493,11 +492,10 @@ pubnub_future_t pubnub_message_counts(pubnub_context_t*                   ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* hist_head_ = NULL;
-        PUBNUB_LOG_MAP_SET_STRING(hist_head_, opts->channels, channels)
-        PUBNUB_LOG_MAP_SET_STRING(hist_head_, opts->timetoken, timetoken)
-        PN_LOG_OBJECT(
-            ctx, PUBNUB_LOG_LEVEL_DEBUG, "message_counts params", hist_head_);
+        pubnub_log_value_t* hist_head = NULL;
+        PUBNUB_LOG_MAP_SET_STRING(hist_head, opts->channels, channels)
+        PUBNUB_LOG_MAP_SET_STRING(hist_head, opts->timetoken, timetoken)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "message_counts params", hist_head);
     }
 #endif
 

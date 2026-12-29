@@ -29,13 +29,13 @@ pubnub_future_t pubnub_time(pubnub_context_t* ctx)
 {
     pn_feature_prep_t prep;
     pubnub_res_t      rc = pn_feature_prepare(ctx,
-                                         (uint8_t)PUBNUB_FEATURE_TIME,
-                                         sizeof(pn_time_state_t),
-                                         pn_time_feature_state_cleanup,
-                                         pn_time_response_validator,
-                                         PUBNUB_HTTP_GET,
-                                         0,
-                                         &prep);
+                                              (uint8_t)PUBNUB_FEATURE_TIME,
+                                              sizeof(pn_time_state_t),
+                                              pn_time_feature_state_cleanup,
+                                              pn_time_response_validator,
+                                              PUBNUB_HTTP_GET,
+                                              0,
+                                              &prep);
     if (PUBNUB_OK != rc) {
         return pn_failed_future(rc);
     }

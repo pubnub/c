@@ -145,6 +145,40 @@ jloup@gzip.org          madler@alumni.caltech.edu
 
 ---
 
+## nlohmann/json
+
+- **Version:** v3.12.0 (commit `55f93686c01528224f448c19128836e7df245f72`)
+- **Role:** Optional C++ wrapper adapter (`PUBNUB_CPP_NLOHMANN_JSON=ON`); an installed
+  package is preferred, otherwise this commit is fetched at configure time. Not linked
+  into the C library.
+- **License:** MIT License
+- **SPDX-License-Identifier:** `MIT`
+- **Repository:** https://github.com/nlohmann/json
+
+```
+Copyright (c) 2013-2025 Niels Lohmann
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
 ## cmocka
 
 - **Version:** cmocka-2.0.2 (commit `fefa2b8a023121f7235e18ed17249e4012dd144f`)

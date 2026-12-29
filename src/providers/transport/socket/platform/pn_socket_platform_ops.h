@@ -473,13 +473,15 @@ typedef struct pn_socket_platform_ops {
     /**
      * @brief Cancel an in-progress platform DNS resolution (optional).
      *
-     * Called from pn_dns_resolver_deinit when the resolver is torn down
-     * with an active query. Releases any async resources (e.g.,
-     * DNSServiceRef on macOS, DnsCancelQuery on Windows, dns_cancel on
-     * Zephyr).
+     * Called by the resolver when a query times out or fails, and from
+     * pn_dns_resolver_deinit. Releases any async resources (e.g.,
+     * DNSServiceRef on macOS, dns_cancel_addr_info on Zephyr).
      *
-     * May be NULL for synchronous resolvers (getaddrinfo, lwip) that
-     * complete within dns_resolve_start.
+     * Callable in any state, including before any start and repeatedly
+     * (idempotent): with nothing pending it does nothing.
+     *
+     * May be NULL. POSIX getaddrinfo, Windows and FreeRTOS resolve
+     * synchronously within dns_resolve_start and leave it NULL.
      *
      * @param self    Platform ops instance.
      * @param dns_ctx Per-instance DNS state buffer.

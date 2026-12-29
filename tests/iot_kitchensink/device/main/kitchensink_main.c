@@ -116,7 +116,7 @@ static void wifi_init_sta(void)
     esp_event_handler_instance_t inst_any;
     esp_event_handler_instance_t inst_ip;
     wifi_config_t                wifi_config = {
-                       .sta =
+        .sta =
             {
                   .ssid     = WIFI_SSID,
                   .password = WIFI_PASS,

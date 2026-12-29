@@ -366,13 +366,13 @@ static void feature_prep_release_frees_state_and_slot(void** state)
 
     pn_feature_prep_t prep = {0};
     pubnub_res_t      rc   = pn_feature_prepare(ctx,
-                                         1,  /* feature_id */
-                                         64, /* state_size */
-                                         mock_cleanup,
-                                         mock_validator,
-                                         PUBNUB_HTTP_GET,
-                                         0, /* timeout_ms */
-                                         &prep);
+                                                1,  /* feature_id */
+                                                64, /* state_size */
+                                                mock_cleanup,
+                                                mock_validator,
+                                                PUBNUB_HTTP_GET,
+                                                0, /* timeout_ms */
+                                                &prep);
     assert_int_equal(rc, PUBNUB_OK);
     assert_non_null(prep.entry);
     assert_non_null(prep.state);

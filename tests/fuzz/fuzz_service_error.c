@@ -198,7 +198,6 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     slot->http_response.body_len    = size;
     slot->parsed_body_tree          = NULL;
     slot->parsed_body_attempted     = 0;
-    slot->svc_error_kind            = 0;
     slot->svc_error_classified      = 0;
     /* Publish the readiness gate: result accessors resolve through
      * pn_ready_slot_for_future, which gates on this atomic latch. */

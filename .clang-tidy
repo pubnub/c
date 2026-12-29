@@ -53,7 +53,7 @@ WarningsAsErrors: >
 
 # Only analyse project headers — skip system / platform-specific headers
 # that may not exist on the current build host.
-HeaderFilterRegex: '.*/include/pubnub/.*\.h$|.*/src/.*\.(h|c)$'
+HeaderFilterRegex: '.*/include/pubnub/.*\.(h|hpp)$|.*/src/.*\.(h|c)$'
 
 CheckOptions:
   # cert-dcl16-c: accepted literal suffixes.

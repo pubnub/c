@@ -1,0 +1,6 @@
+# The Rust version that builds, lints and tests this workspace. The other toolchain file and the CI
+# workflows must name the same one: tools/harness/docs/maintenance.md, section "Rust version".
+[toolchain]
+channel = "1.101.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

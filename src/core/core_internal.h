@@ -794,6 +794,52 @@ pubnub_res_t pn_context_start_bg_thread(pubnub_context_t* ctx);
 int pn_context_has_bg_thread(const pubnub_context_t* ctx);
 
 /**
+ * @brief Query whether the calling thread is the context's background thread.
+ *
+ * Lets pubnub_await refuse a wait that the background thread itself would
+ * have to complete (a callback running on that thread). Returns 0 when the
+ * platform provider has no @c thread_is_current, so callers must treat 0 as
+ * "unknown", not as proof of a different thread.
+ *
+ * Always returns 0 when PUBNUB_CFG_THREAD_SAFETY is disabled.
+ *
+ * @param ctx Context (borrowed, may be NULL).
+ * @return Non-zero if the caller is the background thread, 0 otherwise.
+ */
+int pn_context_on_bg_thread(const pubnub_context_t* ctx);
+
+/**
+ * @brief Publish the final result of a multi-step operation.
+ *
+ * Called by the last step of a continuation chain (pn_request::multi_step)
+ * once state and result are final. Under the context lock it releases the
+ * readiness gate and takes the callback registered by pubnub_async, so a
+ * concurrent registration either sees the future ready or is the callback
+ * fired here, never neither. The callback then runs outside the lock with
+ * the final result. The slot stays in COMPLETING while it runs, so a release
+ * from inside it is deferred as for any other completion callback.
+ *
+ * @param ctx  Owning context (non-NULL).
+ * @param slot Slot of the operation (non-NULL); not touched after the lock
+ *             is dropped except through the callback's future handle.
+ */
+void pn_request_finish_multi_step(pubnub_context_t* ctx, pn_request_t* slot);
+
+/**
+ * @brief Query whether a process tick is running on a cooperative pump.
+ *
+ * Non-zero while pn_process_tick is on the stack, which includes every user
+ * callback the tick delivers. In a cooperative build (PUBNUB_CFG_THREAD_SAFETY
+ * is 0) the tick has a single owner, so the value is exact for the calling
+ * thread. In a threaded build it is maintained under the context lock and
+ * means "some thread is ticking"; pubnub_await does not use it there.
+ *
+ * @param ctx Context (borrowed, may be NULL).
+ * @return Non-zero while a tick is in progress, 0 otherwise.
+ */
+int pn_context_in_tick(const pubnub_context_t* ctx);
+
+/**
  * @brief Signal the background thread to wake up.
  *
  * Calls transport->wake() when a bg thread is active. No-op when

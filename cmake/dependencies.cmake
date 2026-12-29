@@ -3,12 +3,22 @@
 #
 # Third-party dependency resolution via FetchContent.
 #
-# Both cJSON and jsmn are fetched from their upstream GitHub repos at
-# specific pinned tags.
+# cJSON, jsmn, miniz and the optional nlohmann/json adapter dependency are
+# fetched from their upstream GitHub repos at specific pinned tags.
+#
+# PUBNUB_FETCHCONTENT_CACHE (environment variable, opt-in): when set and
+# non-empty, it becomes FETCHCONTENT_BASE_DIR so several build trees share one
+# set of fetched sources (cJSON, jsmn, miniz, nlohmann/json, mbedTLS and the
+# test-only cmocka). An explicit FETCHCONTENT_BASE_DIR from the user wins.
+# When the variable is unset, nothing changes.
 
 # Keep vendored deps static even when SDK builds shared.
 set(_pn_saved_bsl ${BUILD_SHARED_LIBS})
 set(BUILD_SHARED_LIBS OFF)
+
+if(NOT "$ENV{PUBNUB_FETCHCONTENT_CACHE}" STREQUAL "" AND NOT DEFINED FETCHCONTENT_BASE_DIR)
+    set(FETCHCONTENT_BASE_DIR "$ENV{PUBNUB_FETCHCONTENT_CACHE}")
+endif()
 
 include(FetchContent)
 
@@ -28,6 +38,45 @@ FindOpenSSL and takes precedence over OPENSSL_CRYPTO_LIBRARY / OPENSSL_SSL_LIBRA
 if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD)
 endif()
+
+# ---------------------------------------------------------------------------
+# pubnub_fetch_locked(<POPULATE|MAKE_AVAILABLE> <name>)
+#
+# Runs FetchContent_Populate() or FetchContent_MakeAvailable() for a declared
+# dependency under one exclusive lock file inside FETCHCONTENT_BASE_DIR.
+# Parallel configure runs that share the base dir (PUBNUB_FETCHCONTENT_CACHE)
+# otherwise write and delete the same subbuild temp files and fail. The lock is
+# a GUARD FUNCTION lock, so it is held until this function returns. Normal
+# variables set by the populate call stay local to this function; callers
+# re-read them with FetchContent_GetProperties(<name>).
+# ---------------------------------------------------------------------------
+function(pubnub_fetch_locked mode name)
+    if(DEFINED FETCHCONTENT_BASE_DIR AND NOT "${FETCHCONTENT_BASE_DIR}" STREQUAL "")
+        set(_pn_fetch_base "${FETCHCONTENT_BASE_DIR}")
+    else()
+        set(_pn_fetch_base "${CMAKE_BINARY_DIR}/_deps")
+    endif()
+    file(MAKE_DIRECTORY "${_pn_fetch_base}")
+    file(
+        LOCK "${_pn_fetch_base}/pubnub-fetch.lock"
+        GUARD FUNCTION
+        TIMEOUT 600
+        RESULT_VARIABLE _pn_lock_rc
+    )
+    if(NOT _pn_lock_rc EQUAL 0)
+        message(
+            FATAL_ERROR
+            "[PubNub] cannot lock ${_pn_fetch_base}/pubnub-fetch.lock: ${_pn_lock_rc}"
+        )
+    endif()
+    if(mode STREQUAL "POPULATE")
+        FetchContent_Populate(${name})
+    elseif(mode STREQUAL "MAKE_AVAILABLE")
+        FetchContent_MakeAvailable(${name})
+    else()
+        message(FATAL_ERROR "[PubNub] pubnub_fetch_locked: unknown mode '${mode}'")
+    endif()
+endfunction()
 
 # ---------------------------------------------------------------------------
 # cJSON v1.7.18
@@ -66,6 +115,50 @@ FetchContent_Declare(
 )
 
 # ---------------------------------------------------------------------------
+# nlohmann/json v3.12.0 (optional C++ adapter only: PUBNUB_CPP_NLOHMANN_JSON)
+# ---------------------------------------------------------------------------
+FetchContent_Declare(
+    nlohmann_json_upstream
+    # Official v3.12.0 release asset (json.tar.xz, top-level json/ is stripped so the
+    # headers land in <SOURCE_DIR>/include/nlohmann). Hash-pinned; avoids a git fetch.
+    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+)
+
+# ---------------------------------------------------------------------------
+# pubnub_resolve_nlohmann_json()
+#
+# Provides the nlohmann_json::nlohmann_json target. An installed package
+# (find_package CONFIG, version 3) wins; otherwise the pinned upstream source
+# is populated and only its header directory is exposed through an INTERFACE
+# target, so the upstream build, tests and install rules never run. A target
+# that already exists (a parent project's own) is reused.
+# ---------------------------------------------------------------------------
+function(pubnub_resolve_nlohmann_json)
+    if(TARGET nlohmann_json::nlohmann_json)
+        return()
+    endif()
+    find_package(nlohmann_json 3 QUIET CONFIG)
+    if(TARGET nlohmann_json::nlohmann_json)
+        message(STATUS "[PubNub] nlohmann/json: installed package ${nlohmann_json_DIR}")
+        return()
+    endif()
+    FetchContent_GetProperties(nlohmann_json_upstream)
+    if(NOT nlohmann_json_upstream_POPULATED)
+        pubnub_fetch_locked(POPULATE nlohmann_json_upstream)
+        FetchContent_GetProperties(nlohmann_json_upstream)
+    endif()
+    add_library(nlohmann_json::nlohmann_json INTERFACE IMPORTED GLOBAL)
+    set_target_properties(
+        nlohmann_json::nlohmann_json
+        PROPERTIES
+            INTERFACE_INCLUDE_DIRECTORIES "${nlohmann_json_upstream_SOURCE_DIR}/include"
+            INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${nlohmann_json_upstream_SOURCE_DIR}/include"
+    )
+    message(STATUS "[PubNub] nlohmann/json v3.12.0: ${nlohmann_json_upstream_SOURCE_DIR}")
+endfunction()
+
+# ---------------------------------------------------------------------------
 # pubnub_resolve_miniz()
 #
 # Populates miniz_upstream and sets PN_MINIZ_SOURCE_DIR in caller scope and as
@@ -74,7 +167,8 @@ FetchContent_Declare(
 function(pubnub_resolve_miniz)
     FetchContent_GetProperties(miniz_upstream)
     if(NOT miniz_upstream_POPULATED)
-        FetchContent_Populate(miniz_upstream)
+        pubnub_fetch_locked(POPULATE miniz_upstream)
+        FetchContent_GetProperties(miniz_upstream)
     endif()
     set(PN_MINIZ_SOURCE_DIR "${miniz_upstream_SOURCE_DIR}" PARENT_SCOPE)
     set(PN_MINIZ_SOURCE_DIR "${miniz_upstream_SOURCE_DIR}" CACHE INTERNAL "miniz source directory")
@@ -90,7 +184,8 @@ endfunction()
 function(pubnub_resolve_cjson)
     FetchContent_GetProperties(cjson_upstream)
     if(NOT cjson_upstream_POPULATED)
-        FetchContent_Populate(cjson_upstream)
+        pubnub_fetch_locked(POPULATE cjson_upstream)
+        FetchContent_GetProperties(cjson_upstream)
     endif()
     set(PN_CJSON_SOURCE_DIR "${cjson_upstream_SOURCE_DIR}" PARENT_SCOPE)
     set(PN_CJSON_SOURCE_DIR "${cjson_upstream_SOURCE_DIR}" CACHE INTERNAL "cJSON source directory")
@@ -106,7 +201,8 @@ endfunction()
 function(pubnub_resolve_jsmn)
     FetchContent_GetProperties(jsmn_upstream)
     if(NOT jsmn_upstream_POPULATED)
-        FetchContent_Populate(jsmn_upstream)
+        pubnub_fetch_locked(POPULATE jsmn_upstream)
+        FetchContent_GetProperties(jsmn_upstream)
     endif()
     set(PN_JSMN_SOURCE_DIR "${jsmn_upstream_SOURCE_DIR}" PARENT_SCOPE)
     set(PN_JSMN_SOURCE_DIR "${jsmn_upstream_SOURCE_DIR}" CACHE INTERNAL "jsmn source directory")
@@ -447,7 +543,7 @@ function(pubnub_resolve_mbedtls)
     # Keep vendored mbedTLS static even when parent sets BUILD_SHARED_LIBS.
     set(_pn_bsl_save ${BUILD_SHARED_LIBS})
     set(BUILD_SHARED_LIBS OFF)
-    FetchContent_MakeAvailable(mbedtls_upstream)
+    pubnub_fetch_locked(MAKE_AVAILABLE mbedtls_upstream)
     set(BUILD_SHARED_LIBS ${_pn_bsl_save})
 
     foreach(_tgt IN ITEMS mbedtls mbedcrypto mbedx509)

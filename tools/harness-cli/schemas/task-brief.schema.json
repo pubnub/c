@@ -1,0 +1,279 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-brief:1",
+  "title": "Harness task brief",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "description": "Version of this result shape."
+    },
+    "task_hash": {
+      "type": "string",
+      "description": "Hash of the task contract the brief describes."
+    },
+    "plan_hash": {
+      "type": "string",
+      "description": "Hash of the current plan bound to the task."
+    },
+    "baseline": {
+      "type": "string",
+      "description": "Baseline commit the task changes are measured from."
+    },
+    "ready": {
+      "type": "boolean",
+      "description": "Whether the task assessment has no gaps."
+    },
+    "gaps": {
+      "type": "array",
+      "description": "Unresolved items a reviewer must weigh: approved files changed since approval, task assessment gaps, and changed paths outside the plan's Edit paths. Resolve each before review; an empty list means none known.",
+      "items": {
+        "type": "string",
+        "description": "One unresolved item."
+      }
+    },
+    "approved_artifacts": {
+      "type": "array",
+      "description": "Paths and digests of the approved intent, spec and plan files, plus plan.md and deviations.md when present. Read the files at these paths; contents are not inlined. matches=false means the file changed after approval: stop and get it approved again.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "stage": {"type": "string", "description": "intent, spec or plan for an approval record; plan_file or deviations for an unapproved companion file."},
+          "path": {"type": "string", "description": "Checkout-relative file path."},
+          "recorded_digest": {"type": ["string", "null"], "description": "Digest recorded at approval; null for companion files."},
+          "current_digest": {"type": ["string", "null"], "description": "Digest of the file now; null when the file cannot be read."},
+          "matches": {"type": ["boolean", "null"], "description": "Whether the current digest equals the recorded one; null for companion files."}
+        },
+        "required": ["stage", "path", "current_digest"],
+        "additionalProperties": true,
+        "description": "One document that frames the review."
+      }
+    },
+    "amendments": {
+      "type": "array",
+      "description": "Active amendments applied with task-deviation --apply, in file order.",
+      "items": {
+        "type": "object",
+        "description": "One active amendment.",
+        "properties": {
+          "entry": {"type": "string", "description": "Entry id D-n."},
+          "revision": {"type": "integer", "description": "Revision of the applied block."},
+          "added_paths": {"type": "array", "items": {"type": "string", "description": "One path; a trailing / is a folder."}, "description": "Edit paths the amendment adds."},
+          "test_changes": {
+            "type": "array",
+            "description": "P5 renames.",
+            "items": {
+              "type": "object",
+              "description": "One rename.",
+              "properties": {
+                "test_id": {"type": "string", "description": "T id of the P5 row."},
+                "from": {"type": "string", "description": "Name before the rename."},
+                "to": {"type": "string", "description": "Name after the rename."}
+              },
+              "required": ["test_id", "from", "to"],
+              "additionalProperties": false
+            }
+          },
+          "verdict": {"type": "string", "description": "Verdict recorded for the applied revision; none when no record holds it."},
+          "requirements": {"type": "array", "items": {"type": "string", "description": "One plan requirement id."}, "description": "Present when red_paths is: the plan requirements whose Red the red_paths wait for."},
+          "red_paths": {"type": "array", "items": {"type": "string", "description": "One path; a trailing / is a folder."}, "description": "Added production paths held by the Red gate (rules version 4 or later); absent when none."}
+        },
+        "required": ["entry", "revision", "added_paths", "test_changes", "verdict"],
+        "additionalProperties": false
+      }
+    },
+    "deviations": {
+      "type": "array",
+      "description": "One row per entry of the task's deviations.md: the newest block's class, status, revision and hash, and the newest verdict. A file without ## D-n rK blocks is one row with status unclassified. Rejected and abandoned entries are history and never a gap.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "entry": {"type": ["string", "null"], "description": "Entry id D-n; null for an unclassified or invalid file."},
+          "class": {"type": "string", "description": "4 (inside approved boundaries) or 3d (extends edit paths or tests)."},
+          "status": {"type": "string", "description": "proposed, approved, applied, rejected, abandoned; unclassified or invalid for the file as a whole."},
+          "revision": {"type": "integer", "description": "Revision number of the newest block."},
+          "revision_sha256": {"type": "string", "description": "SHA-256 of the newest block's normalized text."},
+          "verdict": {"type": ["string", "null"], "description": "Recorded verdict for the current text, else the newest one for the entry; null when none is recorded."},
+          "verdict_covers_current_text": {"type": "boolean", "description": "Whether a recorded verdict names the current block hash."},
+          "history": {"type": "boolean", "description": "True for rejected and abandoned entries."},
+          "error": {"type": "string", "description": "Why the file could not be read; only for status invalid."}
+        },
+        "required": ["entry", "status"],
+        "additionalProperties": true,
+        "description": "One deviation entry."
+      }
+    },
+    "edit_paths": {
+      "type": ["array", "null"],
+      "description": "Paths and DIR/ prefixes the plan allows changing; null when no plan.md applies. A changed path outside them appears in gaps.",
+      "items": {"type": "string", "description": "One edit path or directory prefix."}
+    },
+    "requirements": {
+      "type": "array",
+      "description": "Task requirements with their evidence labels. verification, tests and exception_reason are derived from plan.md (P4/P5 test mappings and P4/P6 review steps), not read from task.json.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "One requirement from the task contract plus its derived verification, tests and exception_reason."
+      }
+    },
+    "decisions": {
+      "type": "object",
+      "description": "Recorded task decisions.",
+      "additionalProperties": true
+    },
+    "unfiltered_runs_before_freeze": {
+      "type": "object",
+      "description": "Per profile: recorded runs on the task baseline without a tests filter that finished before the task was opened (the freeze); a run still going at the freeze does not count. Failed runs count. Unfiltered profiles belong at component milestones and the freeze, not in the per-requirement loop. Information only; never a gap.",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Number of such runs of the profile."
+      }
+    },
+    "tests_changed_since_red": {
+      "type": "array",
+      "description": "Test files named in the task's Red record (task-red) whose Git blob now differs from the one recorded with Red. Empty without a record. A reviewer checks that the Red still says what the changed test proves.",
+      "items": {
+        "type": "string",
+        "description": "Checkout-relative path of one test file."
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "description": "Per requirement that a fresh coverage report of the task's profiles names: whether the tests of plan.md P5 executed its changed lines. The first entry wins when two profiles report the same id. Empty when no coverage run exists. Advisory unless the requirement uses coverage_mode gate, which complete judges.",
+      "items": {
+        "type": "object",
+        "description": "Coverage of one requirement.",
+        "properties": {
+          "id": {"type": "string", "description": "Requirement id."},
+          "result": {"type": "string", "enum": ["covered by test", "reason not covered", "unavailable"], "description": "The report entry's result."},
+          "uncovered": {"type": "array", "items": {"type": "string", "description": "file:line of a changed line the tests did not execute."}, "description": "Changed lines whose result is reason not covered."},
+          "reason": {"type": "string", "description": "The entry's reason when result is unavailable; empty otherwise."}
+        },
+        "required": ["id", "result", "uncovered", "reason"],
+        "additionalProperties": false
+      }
+    },
+    "abi_comparison": {
+      "type": ["object", "null"],
+      "description": "The comparison of the task's ABI record that check abi-layout --from-task writes: status COMPARED, or NOT-COMPARED with the reason (no release tag of the previous version), so that a skipped comparison is visible. Null without a record or for a record written before the field existed.",
+      "properties": {
+        "status": {"type": "string", "enum": ["COMPARED", "NOT-COMPARED"], "description": "COMPARED: the layout was compared with the previous release tag; NOT-COMPARED: it was not."},
+        "reason": {"type": "string", "description": "Why the comparison did not run; empty when it ran."}
+      },
+      "required": ["status", "reason"],
+      "additionalProperties": false
+    },
+    "breaking_changes": {
+      "type": "array",
+      "description": "One entry per breaking change the task declares, with its status from the ABI record that check abi-layout --from-task writes. Empty when none is declared.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "subject": {"type": "string", "description": "Declared subject."},
+          "kind": {"type": "string", "description": "Declared kind."},
+          "status": {"type": "string", "enum": ["declared", "confirmed", "declared-not-observed"], "description": "declared: not checked yet or not checkable; confirmed: the check observed the break; declared-not-observed: the check saw no layout change."},
+          "finding": {"type": ["string", "null"], "description": "The check's finding line for a confirmed break; null otherwise."}
+        },
+        "required": ["subject", "kind", "status", "finding"],
+        "additionalProperties": true,
+        "description": "One declared breaking change and its status."
+      }
+    },
+    "runs": {
+      "type": "array",
+      "description": "One entry per task profile: fresh run details, or a missing explanation.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string",
+            "description": "Task profile."
+          },
+          "run_id": {
+            "type": ["string", "null"],
+            "description": "Fresh verification run, or null when none is fresh."
+          },
+          "status": {
+            "type": "string",
+            "description": "Verdict of the fresh run."
+          },
+          "source_fingerprint": {
+            "type": "string",
+            "description": "Source identity of the fresh run."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Path of the run's verify.json."
+          },
+          "missing": {
+            "type": "string",
+            "description": "Present when no fresh verification exists; what to run."
+          }
+        },
+        "required": ["profile", "run_id"],
+        "additionalProperties": true,
+        "description": "Verification state of one task profile."
+      }
+    },
+    "changed": {
+      "type": "array",
+      "description": "Paths changed since the baseline, as recorded by fresh runs.",
+      "items": {
+        "type": "string",
+        "description": "One changed path."
+      }
+    },
+    "preexisting_unchanged": {
+      "type": "array",
+      "description": "Informational. Paths exempt from the Edit paths check because task-init --preexisting carry recorded them and their bytes still match.",
+      "items": {"type": "string", "description": "One exempt changed path."}
+    },
+    "large_deletions": {
+      "type": "array",
+      "description": "Large deletions each reviewer must confirm as intended.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "One large deletion."
+      }
+    },
+    "review_scopes": {
+      "type": "array",
+      "description": "Required review scopes with the command that records each verdict.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "description": "Review scope."
+          },
+          "role": {
+            "type": ["string", "null"],
+            "description": "Reviewer role the policy maps to the scope."
+          },
+          "record_with": {
+            "type": "string",
+            "description": "task-review command line template for this scope."
+          }
+        },
+        "required": ["scope", "record_with"],
+        "additionalProperties": true,
+        "description": "One required review."
+      }
+    },
+    "instruction": {
+      "type": "string",
+      "description": "How to give the brief to reviewers."
+    },
+    "patch": {
+      "type": "object",
+      "description": "Present only with --patch: the written patch files, sha256, bytes and bound fingerprint.",
+      "additionalProperties": true
+    }
+  },
+  "required": ["schema_version", "task_hash", "plan_hash", "baseline", "ready", "runs", "review_scopes"],
+  "additionalProperties": true,
+  "description": "Reviewer handoff for the active task; read-only unless --patch was given."
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-attempt:1",
+  "title": "Harness task-attempt result",
+  "description": "Result of task-attempt --json. A record, diagnosis or extension prints the problem's task, loop, item, state and number of attempts; --list prints the task and every stored problem. The record is at <runtime>/records/attempts/<task id>.json and only the harness writes it. A refusal (exit 1) prints its message on standard error and nothing on standard output.",
+  "type": "object",
+  "properties": {
+    "task": {
+      "type": "string",
+      "description": "Task id: the name of the folder that holds task.json."
+    },
+    "loop": {
+      "enum": ["requirement", "verification", "review"],
+      "description": "Loop of the problem."
+    },
+    "item": {
+      "type": "string",
+      "description": "Requirement id, profile/stage of a verification problem, or the finding id of a review problem."
+    },
+    "state": {
+      "enum": ["open", "diagnosis_due", "final_attempt", "blocked", "passed"],
+      "description": "State of the problem after the call."
+    },
+    "attempts": {
+      "type": "integer",
+      "description": "Number of entries in the problem's attempts array."
+    },
+    "changed": {
+      "type": "boolean",
+      "description": "True: the record was written."
+    },
+    "problems": {
+      "type": "array",
+      "description": "With --list: every problem as stored in the record file; empty when there is no record.",
+      "items": {
+        "type": "object",
+        "description": "One problem: loop, item, state, attempts (n, result, hypothesis, change, run, stage, evidence_run, recorded_at in Unix milliseconds; evidence_run, on a passed attempt, is the id of the passed verification run the harness found for it), diagnosis (the parsed reply of repair-diagnostician, or null) and extensions (decision, authority engineer, provenance caller-attested, recorded_at, policy: the repair_extensions value that granted it, ask or a number, and ordinal: which extension of the problem it is, from 1; records written before these two were stored lack them)."
+      }
+    }
+  },
+  "required": ["task"],
+  "additionalProperties": true
+}

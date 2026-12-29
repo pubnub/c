@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:job:1",
+  "title": "Harness task job",
+  "type": "object",
+  "properties": {
+    "job_id": {
+      "type": "string",
+      "description": "Identifier of the detached task-verification job."
+    },
+    "status": {
+      "type": "string",
+      "description": "running, passed, failed, blocked or orphaned; exit 0 of job status or wait needs passed."
+    },
+    "owner_pid": {
+      "type": "integer",
+      "description": "Process that owns the job."
+    },
+    "owner_context": {
+      "type": ["string", "null"],
+      "description": "PID namespace of the owner when the host exposes one."
+    },
+    "owner_observable": {
+      "type": "boolean",
+      "description": "Whether the owner process can be probed from this PID namespace."
+    },
+    "profiles": {
+      "type": "array",
+      "description": "Per-profile results recorded so far.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string",
+            "description": "Profile of the task that was run or reused."
+          },
+          "exit_code": {
+            "type": "integer",
+            "description": "Exit code of the profile run; 0 for a reused record."
+          },
+          "run_id": {
+            "type": ["string", "null"],
+            "description": "Run that executed the profile, failed ones included; explain it with explain RUN."
+          },
+          "fresh_run_id": {
+            "type": ["string", "null"],
+            "description": "The run when it is a passing record for the current sources, otherwise null."
+          },
+          "reused": {
+            "type": "boolean",
+            "description": "True when a fresh record was reused instead of running the profile."
+          },
+          "next_argv": {
+            "type": "array",
+            "description": "Present on a failed row: the command that reads the failure.",
+            "items": {
+              "type": "string",
+              "description": "One argument of the next command."
+            }
+          }
+        },
+        "additionalProperties": true,
+        "description": "Result of one profile of the active task."
+      }
+    },
+    "wait_timed_out": {
+      "type": "boolean",
+      "description": "Present after job wait: true when the wait ended by timeout; the worker keeps running."
+    },
+    "wait_cancelled": {
+      "type": "boolean",
+      "description": "Present after job wait: true when the waiter itself was interrupted."
+    },
+    "note": {
+      "type": "string",
+      "description": "Explanation attached to a running or waited job."
+    }
+  },
+  "required": ["job_id", "status"],
+  "additionalProperties": true,
+  "description": "State of one named task job; a wait timeout does not cancel its worker."
+}

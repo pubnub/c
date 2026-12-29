@@ -1,0 +1,744 @@
+//! Measurement ledger of a checkout: token usage and turn times that client hooks observed.
+//!
+//! Measurement only. Nothing reads these files to allow or refuse anything, and no function here
+//! returns an error: a row that cannot be stored is dropped, a line that cannot be parsed is
+//! skipped, and the caller keeps its result, output and exit code.
+//!
+//! Numbers only. A row holds a time, counters and these strings: session id, agent id, agent type,
+//! model name, message id and client name. The offsets file also holds the path of each transcript
+//! that was read. No text of a message, tool input, prompt or repository path is stored.
+//!
+//! Files, both under `<runtime>/measure/` and written under the lock file `lock` of that folder:
+//! - `ledger.jsonl`: append-only, one JSON object per line. Kind `usage` is one observation of a
+//!   model response; `turn-start`, `turn-end`, `agent-start` and `agent-end` are moments.
+//! - `offsets.json`: resolved transcript path to the byte offset already read.
+//!
+//! The client-specific part, which lines of which file hold usage, lives in the client's crate.
+
+use fs2::FileExt;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// The four counters of a usage row, in the order every list of counters here uses.
+pub const COUNTERS: [&str; 4] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+];
+
+/// Agent label of the session's own transcript.
+pub const MAIN: &str = "main";
+
+/// One ledger row as read back. Fields that a kind does not carry are empty.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    pub kind: String,
+    pub time_unix_ms: u64,
+    #[serde(default)]
+    pub client: String,
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_input_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_input_tokens: u64,
+}
+
+impl Entry {
+    fn counters(&self) -> [u64; 4] {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_input_tokens,
+            self.cache_creation_input_tokens,
+        ]
+    }
+}
+
+/// A part of a task's time window and the stage it counts for.
+#[derive(Clone, Debug)]
+pub struct Interval {
+    pub start: u64,
+    pub end: u64,
+    pub stage: String,
+}
+
+/// Now in Unix milliseconds; 0 when the clock is before the epoch.
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|time| u64::try_from(time.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Unix milliseconds of an ISO 8601 time such as `2026-12-03T20:04:39.476Z`; an offset `+hh:mm`
+/// is accepted in place of `Z`. None for any other text.
+pub fn iso_ms(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || !text.is_ascii() {
+        return None;
+    }
+    let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let separators = [(4, b'-'), (7, b'-'), (13, b':'), (16, b':')];
+    if separators.iter().any(|(at, byte)| bytes[*at] != *byte) || !matches!(bytes[10], b'T' | b' ')
+    {
+        return None;
+    }
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    let mut at = 19;
+    let mut millis = 0i64;
+    if bytes[at] == b'.' {
+        at += 1;
+        let digits = bytes[at..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        let fraction = format!("{:0<3}", text.get(at..at + digits.min(3))?);
+        millis = fraction.parse().ok()?;
+        at += digits;
+    }
+    let zone_minutes = match *bytes.get(at)? {
+        b'Z' if at + 1 == bytes.len() => 0,
+        sign @ (b'+' | b'-') if at + 6 == bytes.len() && bytes[at + 3] == b':' => {
+            let minutes = number(at + 1, at + 3)? * 60 + number(at + 4, at + 6)?;
+            if sign == b'+' {
+                minutes
+            } else {
+                -minutes
+            }
+        }
+        _ => return None,
+    };
+    // Days since 1970-01-01 of a date in the proleptic Gregorian calendar.
+    let shifted_year = if month <= 2 { year - 1 } else { year };
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second - zone_minutes * 60;
+    u64::try_from(seconds * 1_000 + millis).ok()
+}
+
+/// A `usage` row. `counters` are in the order of [`COUNTERS`].
+#[allow(clippy::too_many_arguments)]
+pub fn usage_row(
+    time_unix_ms: u64,
+    client: &str,
+    session: &str,
+    agent: &str,
+    agent_id: Option<&str>,
+    model: Option<&str>,
+    message_id: &str,
+    counters: [u64; 4],
+) -> Value {
+    let mut row = json!({
+        "kind": "usage",
+        "time_unix_ms": time_unix_ms,
+        "client": client,
+        "session": session,
+        "agent": agent,
+        "agent_id": agent_id,
+        "model": model,
+        "message_id": message_id,
+    });
+    for (name, count) in COUNTERS.iter().zip(counters) {
+        row[*name] = json!(count);
+    }
+    row
+}
+
+/// A moment row of `kind` (`turn-start`, `turn-end`, `agent-start`, `agent-end`). `agent` is the
+/// `(agent id, agent type)` of the two agent kinds.
+pub fn event_row(
+    kind: &str,
+    time_unix_ms: u64,
+    client: &str,
+    session: &str,
+    agent: Option<(&str, &str)>,
+) -> Value {
+    let mut row = json!({
+        "kind": kind,
+        "time_unix_ms": time_unix_ms,
+        "client": client,
+        "session": session,
+    });
+    if let Some((id, name)) = agent {
+        row["agent_id"] = json!(id);
+        row["agent"] = json!(name);
+    }
+    row
+}
+
+fn folder(root: &Path) -> PathBuf {
+    crate::state::directory(root).join("measure")
+}
+
+/// Run `work` with the measurement folder while holding its lock file. None when the folder
+/// cannot be had or the lock stays taken for about two seconds.
+fn locked<T>(root: &Path, work: impl FnOnce(&Path) -> Option<T>) -> Option<T> {
+    let folder = folder(root);
+    fs::create_dir_all(&folder).ok()?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join("lock"))
+        .ok()?;
+    // A hook must not wait on another hook without bound: give up after about two seconds.
+    let mut tries = 0;
+    while lock.try_lock_exclusive().is_err() {
+        tries += 1;
+        if tries > 200 {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let result = work(&folder);
+    let _ = FileExt::unlock(&lock);
+    result
+}
+
+fn append_in(folder: &Path, rows: &[Value]) -> Option<()> {
+    if rows.is_empty() {
+        return Some(());
+    }
+    let mut text = String::new();
+    for row in rows {
+        text.push_str(&row.to_string());
+        text.push('\n');
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("ledger.jsonl"))
+        .ok()?;
+    file.write_all(text.as_bytes()).ok()
+}
+
+/// Append `rows` to the ledger. A failure stores nothing and is not reported.
+pub fn append(root: &Path, rows: &[Value]) {
+    let _ = locked(root, |folder| append_in(folder, rows));
+}
+
+/// Complete lines of `path` after `offset`, and the offset after them. An offset beyond the
+/// length of the file starts again from 0.
+fn new_lines(path: &Path, offset: u64) -> Option<(Vec<u8>, u64)> {
+    let mut file = File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let offset = if offset > length { 0 } else { offset };
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let complete = bytes.iter().rposition(|byte| *byte == b'\n')? + 1;
+    bytes.truncate(complete);
+    Some((bytes, offset + u64::try_from(complete).ok()?))
+}
+
+/// Read the complete lines of the JSON Lines file `path` that were not read before, and append
+/// the row that `parse` makes of each line that is JSON. `parse` returns None for a line without
+/// usage. The offset moves only when the rows were stored. A failure is not reported.
+pub fn ingest(root: &Path, path: &Path, parse: &mut dyn FnMut(&Value) -> Option<Value>) {
+    let _ = locked(root, |folder| {
+        let file = folder.join("offsets.json");
+        let mut offsets: Map<String, Value> = fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        // One file has one offset, however the caller spells its path (a host names a file with
+        // other separators or path parts than a folder listing gives).
+        let key = fs::canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
+        let offset = offsets.get(&key).and_then(Value::as_u64).unwrap_or(0);
+        let (bytes, next) = new_lines(path, offset)?;
+        let rows: Vec<Value> = bytes
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .filter_map(|line| parse(&line))
+            .collect();
+        append_in(folder, &rows)?;
+        offsets.insert(key, json!(next));
+        let temporary = folder.join("offsets.json.tmp");
+        fs::write(&temporary, Value::Object(offsets).to_string()).ok()?;
+        fs::rename(&temporary, &file).ok()
+    });
+}
+
+/// Rows of ledger text. Usage rows of one `(session, message id)` become one row with the largest
+/// value of each counter and the earliest time; a line that is not a row is skipped. Sorted by
+/// time.
+pub fn parse(text: &str) -> Vec<Entry> {
+    let mut rows: Vec<Entry> = Vec::new();
+    let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for line in text.lines() {
+        let Ok(row) = serde_json::from_str::<Entry>(line) else {
+            continue;
+        };
+        let id = row.message_id.clone().filter(|_| row.kind == "usage");
+        let Some(id) = id else {
+            rows.push(row);
+            continue;
+        };
+        match seen.get(&(row.session.clone(), id.clone())) {
+            Some(at) => {
+                let first = &mut rows[*at];
+                first.time_unix_ms = first.time_unix_ms.min(row.time_unix_ms);
+                first.input_tokens = first.input_tokens.max(row.input_tokens);
+                first.output_tokens = first.output_tokens.max(row.output_tokens);
+                first.cache_read_input_tokens = first
+                    .cache_read_input_tokens
+                    .max(row.cache_read_input_tokens);
+                first.cache_creation_input_tokens = first
+                    .cache_creation_input_tokens
+                    .max(row.cache_creation_input_tokens);
+                if first.model.is_none() {
+                    first.model = row.model;
+                }
+            }
+            None => {
+                seen.insert((row.session.clone(), id), rows.len());
+                rows.push(row);
+            }
+        }
+    }
+    rows.sort_by_key(|row| row.time_unix_ms);
+    rows
+}
+
+/// The merged rows of the checkout's ledger; none when it cannot be read.
+pub fn entries(root: &Path) -> Vec<Entry> {
+    fs::read(folder(root).join("ledger.jsonl"))
+        .map(|bytes| parse(&String::from_utf8_lossy(&bytes)))
+        .unwrap_or_default()
+}
+
+/// Agent type by agent id, from the `agent-start` rows of `session`.
+pub fn agent_types(rows: &[Entry], session: &str) -> BTreeMap<String, String> {
+    rows.iter()
+        .filter(|row| row.kind == "agent-start" && row.session == session)
+        .filter_map(|row| Some((row.agent_id.clone()?, row.agent.clone()?)))
+        .collect()
+}
+
+/// Stage of the interval that holds `time`. A time on the border of two intervals counts for the
+/// earlier one, as the command that closed it.
+fn stage_at(intervals: &[Interval], time: u64) -> Option<&str> {
+    intervals
+        .iter()
+        .find(|interval| interval.start <= time && time <= interval.end)
+        .map(|interval| interval.stage.as_str())
+}
+
+fn counters_value(label: Option<(&str, &str)>, counters: [u64; 4]) -> Value {
+    let mut value = Map::new();
+    if let Some((key, name)) = label {
+        value.insert(key.to_owned(), json!(name));
+    }
+    for (name, count) in COUNTERS.iter().zip(counters) {
+        value.insert((*name).to_owned(), json!(count));
+    }
+    Value::Object(value)
+}
+
+fn add(total: &mut [u64; 4], counters: [u64; 4]) {
+    for (sum, count) in total.iter_mut().zip(counters) {
+        *sum = sum.saturating_add(count);
+    }
+}
+
+/// Token usage of the rows inside `intervals`: totals, per stage in the order of `order`, per
+/// agent (`main` first) and per model, with what the numbers cover. Not available without a usage
+/// row inside the intervals.
+pub fn usage(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
+    let mut totals = [0u64; 4];
+    let mut stages: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
+    let mut agents: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
+    let mut models: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
+    let mut clients = BTreeSet::new();
+    let mut sessions = BTreeSet::new();
+    let mut subagents = false;
+    for row in rows.iter().filter(|row| row.kind == "usage") {
+        let Some(stage) = stage_at(intervals, row.time_unix_ms) else {
+            continue;
+        };
+        let agent = row.agent.as_deref().unwrap_or(MAIN);
+        let counters = row.counters();
+        add(&mut totals, counters);
+        add(stages.entry(stage).or_default(), counters);
+        add(agents.entry(agent).or_default(), counters);
+        add(
+            models
+                .entry(row.model.as_deref().unwrap_or("unknown"))
+                .or_default(),
+            counters,
+        );
+        clients.insert(row.client.as_str());
+        sessions.insert(row.session.as_str());
+        subagents |= agent != MAIN;
+    }
+    if sessions.is_empty() {
+        return json!({"available": false, "reason": "no usage rows inside the task's time window"});
+    }
+    let by_stage: Vec<Value> = order
+        .iter()
+        .filter_map(|stage| Some(counters_value(Some(("stage", stage)), *stages.get(stage)?)))
+        .collect();
+    let mut by_agent: Vec<Value> = Vec::new();
+    if let Some(counters) = agents.remove(MAIN) {
+        by_agent.push(counters_value(Some(("agent", MAIN)), counters));
+    }
+    by_agent.extend(
+        agents
+            .iter()
+            .map(|(agent, counters)| counters_value(Some(("agent", agent)), *counters)),
+    );
+    let by_model: Vec<Value> = models
+        .iter()
+        .map(|(model, counters)| counters_value(Some(("model", model)), *counters))
+        .collect();
+    json!({
+        "available": true,
+        "totals": counters_value(None, totals),
+        "by_stage": by_stage,
+        "by_agent": by_agent,
+        "by_model": by_model,
+        "coverage": {"clients": clients, "sessions": sessions.len(), "subagents": subagents},
+    })
+}
+
+/// The turns of every session as `(start, end)`, overlapping ones joined, sorted by start.
+///
+/// For one session a turn runs from a `turn-start` to the last `turn-end` before the next
+/// `turn-start` of that session. Without such a `turn-end` it runs to the last usage row of the
+/// session before the next `turn-start`; without that either it has no length and is left out.
+fn turn_spans(rows: &[Entry]) -> Vec<(u64, u64)> {
+    let mut sessions: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+    for row in rows {
+        if matches!(row.kind.as_str(), "turn-start" | "turn-end" | "usage") {
+            sessions.entry(row.session.as_str()).or_default().push(row);
+        }
+    }
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    for rows in sessions.values_mut() {
+        rows.sort_by_key(|row| row.time_unix_ms);
+        let starts: Vec<u64> = rows
+            .iter()
+            .filter(|row| row.kind == "turn-start")
+            .map(|row| row.time_unix_ms)
+            .collect();
+        for (index, start) in starts.iter().enumerate() {
+            let next = starts.get(index + 1).copied().unwrap_or(u64::MAX);
+            let last = |kind: &str| {
+                rows.iter()
+                    .filter(|row| row.kind == kind)
+                    .map(|row| row.time_unix_ms)
+                    .filter(|time| start <= time && (*time < next || next == *start))
+                    .max()
+            };
+            if let Some(end) = last("turn-end").or_else(|| last("usage")) {
+                spans.push((*start, end));
+            }
+        }
+    }
+    spans.sort_unstable();
+    let mut joined: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in spans {
+        match joined.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => joined.push((start, end)),
+        }
+    }
+    joined
+}
+
+/// Agent-working time and waiting time of `intervals`, in total and per stage in the order of
+/// `order`. Agent time is the part of the turns inside a stage's intervals; waiting time is the
+/// rest of those intervals. Not available without a turn row inside the intervals.
+pub fn turns(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
+    let inside = rows.iter().any(|row| {
+        matches!(row.kind.as_str(), "turn-start" | "turn-end")
+            && stage_at(intervals, row.time_unix_ms).is_some()
+    });
+    if !inside {
+        return json!({"available": false, "reason": "no turn events inside the task's time window"});
+    }
+    let spans = turn_spans(rows);
+    // (wall, agent) milliseconds per stage.
+    let mut stages: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    for interval in intervals {
+        let total = stages.entry(interval.stage.as_str()).or_default();
+        total.0 += interval.end.saturating_sub(interval.start);
+        total.1 += spans
+            .iter()
+            .map(|(start, end)| {
+                (*end)
+                    .min(interval.end)
+                    .saturating_sub((*start).max(interval.start))
+            })
+            .sum::<u64>();
+    }
+    let seconds = |ms: u64| ms as f64 / 1000.0;
+    let (mut agent_total, mut waiting_total) = (0u64, 0u64);
+    let by_stage: Vec<Value> = order
+        .iter()
+        .filter_map(|stage| {
+            let (wall, agent) = *stages.get(stage)?;
+            let agent = agent.min(wall);
+            agent_total += agent;
+            waiting_total += wall - agent;
+            Some(json!({"stage": stage, "agent_seconds": seconds(agent), "waiting_seconds": seconds(wall - agent)}))
+        })
+        .collect();
+    json!({
+        "available": true,
+        "agent_seconds": seconds(agent_total),
+        "waiting_seconds": seconds(waiting_total),
+        "by_stage": by_stage,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usage_text(
+        session: &str,
+        id: &str,
+        time: u64,
+        agent: &str,
+        model: &str,
+        out: u64,
+    ) -> String {
+        usage_row(
+            time,
+            "claude-code",
+            session,
+            agent,
+            (agent != MAIN).then_some("a1"),
+            Some(model),
+            id,
+            [1, out, 10, 2],
+        )
+        .to_string()
+    }
+
+    fn moment(kind: &str, session: &str, time: u64) -> String {
+        event_row(kind, time, "claude-code", session, None).to_string()
+    }
+
+    fn intervals() -> Vec<Interval> {
+        [
+            (1_000, 5_000, "intent"),
+            (5_000, 9_000, "plan"),
+            (9_000, 20_000, "in-progress"),
+        ]
+        .into_iter()
+        .map(|(start, end, stage)| Interval {
+            start,
+            end,
+            stage: stage.to_owned(),
+        })
+        .collect()
+    }
+
+    const ORDER: [&str; 3] = ["intent", "plan", "in-progress"];
+
+    #[test]
+    fn merge_takes_the_largest_counters_and_skips_what_is_not_a_row() {
+        let text = [
+            usage_text("s", "m1", 2_000, MAIN, "a", 5),
+            "not json".to_owned(),
+            "{\"kind\":\"usage\"}".to_owned(),
+            usage_text("s", "m1", 1_500, MAIN, "a", 40),
+            usage_text("s", "m1", 3_000, MAIN, "a", 7),
+            usage_text("other", "m1", 2_500, MAIN, "a", 3),
+            moment("turn-start", "s", 100),
+            String::new(),
+        ]
+        .join("\n");
+        let rows = parse(&text);
+        let kinds: Vec<&str> = rows.iter().map(|row| row.kind.as_str()).collect();
+        assert_eq!(kinds, ["turn-start", "usage", "usage"]);
+        assert_eq!(rows[1].time_unix_ms, 1_500);
+        assert_eq!(rows[1].counters(), [1, 40, 10, 2]);
+        assert_eq!(rows[2].session, "other");
+        assert_eq!(rows[2].output_tokens, 3);
+    }
+
+    #[test]
+    fn iso_times_become_unix_milliseconds() {
+        assert_eq!(iso_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(iso_ms("2026-12-03T20:04:39.476Z"), Some(1_796_328_279_476));
+        assert_eq!(
+            iso_ms("2026-12-03T22:04:39.4+02:00"),
+            Some(1_796_328_279_400)
+        );
+        assert_eq!(
+            iso_ms("2024-02-29T12:00:00.123456Z"),
+            Some(1_709_208_000_123)
+        );
+        for bad in [
+            "",
+            "yesterday",
+            "2026-12-03",
+            "2026-13-03T20:04:39Z",
+            "2026-12-03T20:04:39",
+        ] {
+            assert_eq!(iso_ms(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn usage_sums_rows_inside_the_window_by_stage_agent_and_model() {
+        let text = [
+            usage_text("s", "before", 500, MAIN, "a", 100),
+            usage_text("s", "m1", 2_000, MAIN, "a", 5),
+            usage_text("s", "m2", 5_000, "explorer", "b", 7),
+            usage_text("s", "m3", 6_000, MAIN, "a", 11),
+            usage_text("t", "m4", 15_000, "reviewer", "b", 13),
+            usage_text("s", "after", 20_001, MAIN, "a", 100),
+        ]
+        .join("\n");
+        let value = usage(&intervals(), &ORDER, &parse(&text));
+        assert_eq!(value["available"], true);
+        assert_eq!(
+            value["totals"],
+            json!({"input_tokens":4,"output_tokens":36,"cache_read_input_tokens":40,"cache_creation_input_tokens":8})
+        );
+        let pairs = |list: &str, key: &str| -> Vec<(String, u64)> {
+            value[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row[key].as_str().unwrap().to_owned(),
+                        row["output_tokens"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let named = |rows: &[(&str, u64)]| -> Vec<(String, u64)> {
+            rows.iter()
+                .map(|(name, n)| ((*name).to_owned(), *n))
+                .collect()
+        };
+        // A row on the border of two stages counts for the earlier one.
+        assert_eq!(
+            pairs("by_stage", "stage"),
+            named(&[("intent", 12), ("plan", 11), ("in-progress", 13)])
+        );
+        assert_eq!(
+            pairs("by_agent", "agent"),
+            named(&[("main", 16), ("explorer", 7), ("reviewer", 13)])
+        );
+        assert_eq!(pairs("by_model", "model"), named(&[("a", 16), ("b", 20)]));
+        assert_eq!(
+            value["coverage"],
+            json!({"clients":["claude-code"],"sessions":2,"subagents":true})
+        );
+        assert_eq!(
+            usage(
+                &intervals()[..1],
+                &ORDER,
+                &parse(&usage_text("s", "x", 9_000, MAIN, "a", 1))
+            ),
+            json!({"available":false,"reason":"no usage rows inside the task's time window"})
+        );
+    }
+
+    #[test]
+    fn a_turn_ends_at_its_last_turn_end_and_an_open_turn_at_its_last_usage_row() {
+        let text = [
+            // A blocked stop and then a second stop: one turn, to the last turn-end.
+            moment("turn-start", "s", 2_000),
+            moment("turn-end", "s", 3_000),
+            moment("turn-end", "s", 4_000),
+            // An open turn: it ends at the last usage row of its session.
+            moment("turn-start", "s", 6_000),
+            usage_text("s", "m1", 7_000, MAIN, "a", 1),
+            usage_text("s", "m2", 8_000, "explorer", "a", 1),
+            usage_text("other", "m3", 19_000, MAIN, "a", 1),
+            // A turn with nothing after it has no length.
+            moment("turn-start", "s", 12_000),
+        ]
+        .join("\n");
+        let rows = parse(&text);
+        assert_eq!(turn_spans(&rows), [(2_000, 4_000), (6_000, 8_000)]);
+        let value = turns(&intervals(), &ORDER, &rows);
+        assert_eq!(
+            value,
+            json!({
+                "available": true,
+                "agent_seconds": 4.0,
+                "waiting_seconds": 15.0,
+                "by_stage": [
+                    {"stage":"intent","agent_seconds":2.0,"waiting_seconds":2.0},
+                    {"stage":"plan","agent_seconds":2.0,"waiting_seconds":2.0},
+                    {"stage":"in-progress","agent_seconds":0.0,"waiting_seconds":11.0},
+                ],
+            })
+        );
+        // Turns of two sessions at the same time are counted once.
+        let both = parse(
+            &[
+                moment("turn-start", "s", 1_000),
+                moment("turn-end", "s", 4_000),
+                moment("turn-start", "t", 2_000),
+                moment("turn-end", "t", 5_000),
+            ]
+            .join("\n"),
+        );
+        assert_eq!(turns(&intervals(), &ORDER, &both)["agent_seconds"], 4.0);
+        assert_eq!(
+            turns(
+                &intervals(),
+                &ORDER,
+                &parse(&moment("turn-start", "s", 30_000))
+            ),
+            json!({"available":false,"reason":"no turn events inside the task's time window"})
+        );
+    }
+
+    #[test]
+    fn new_lines_are_read_once_and_only_when_complete() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("t.jsonl");
+        fs::write(&file, "one\ntwo\nthr").unwrap();
+        let (bytes, next) = new_lines(&file, 0).unwrap();
+        assert_eq!((bytes.as_slice(), next), (&b"one\ntwo\n"[..], 8));
+        assert!(new_lines(&file, 8).is_none());
+        fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        assert_eq!(new_lines(&file, 8).unwrap(), (b"three\n".to_vec(), 14));
+        // An offset beyond the file starts again from 0.
+        assert_eq!(new_lines(&file, 99).unwrap().1, 14);
+        assert!(new_lines(&folder.path().join("absent"), 0).is_none());
+    }
+}

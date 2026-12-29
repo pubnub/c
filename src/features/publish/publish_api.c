@@ -275,13 +275,13 @@ static pubnub_future_t publish_build_and_dispatch(pubnub_context_t* ctx,
     method = (PUBNUB_PUBLISH_METHOD_POST == opts->method) ? PUBNUB_HTTP_POST
                                                           : PUBNUB_HTTP_GET;
     rc     = pn_feature_prepare(ctx,
-                            (uint8_t)PUBNUB_FEATURE_PUBLISH,
-                            sizeof(pn_publish_state_t),
-                            pn_publish_feature_state_cleanup,
-                            pn_publish_response_validator,
-                            method,
-                            opts->timeout_ms,
-                            &prep);
+                                (uint8_t)PUBNUB_FEATURE_PUBLISH,
+                                sizeof(pn_publish_state_t),
+                                pn_publish_feature_state_cleanup,
+                                pn_publish_response_validator,
+                                method,
+                                opts->timeout_ms,
+                                &prep);
     if (PUBNUB_OK != rc) {
         if (0 != resolved.body_buf.cap) {
             allocator->buf_release(allocator, &resolved.body_buf);
@@ -353,16 +353,16 @@ pubnub_future_t pubnub_publish(pubnub_context_t*            ctx,
 
 #if PUBNUB_LOG_ENABLED(DEBUG)
     if (pn_log_would_emit(ctx, PUBNUB_LOG_LEVEL_DEBUG)) {
-        pubnub_log_value_t* pub_head_ = NULL;
+        pubnub_log_value_t* pub_head = NULL;
         /* Security: omit message body at DEBUG. */
-        PUBNUB_LOG_MAP_SET_STRING(pub_head_, opts->channel, channel)
-        PUBNUB_LOG_MAP_SET_NUMBER(pub_head_, (int64_t)opts->store, store)
+        PUBNUB_LOG_MAP_SET_STRING(pub_head, opts->channel, channel)
+        PUBNUB_LOG_MAP_SET_NUMBER(pub_head, (int64_t)opts->store, store)
         if (0 != opts->ttl) {
-            PUBNUB_LOG_MAP_SET_NUMBER(pub_head_, (int64_t)opts->ttl, ttl)
+            PUBNUB_LOG_MAP_SET_NUMBER(pub_head, (int64_t)opts->ttl, ttl)
         }
         PUBNUB_LOG_MAP_SET_STRING(
-            pub_head_, opts->custom_message_type, custom_message_type)
-        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "publish params", pub_head_);
+            pub_head, opts->custom_message_type, custom_message_type)
+        PN_LOG_OBJECT(ctx, PUBNUB_LOG_LEVEL_DEBUG, "publish params", pub_head);
     }
 #endif
 

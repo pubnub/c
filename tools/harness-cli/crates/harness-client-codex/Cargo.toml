@@ -1,0 +1,10 @@
+[package]
+name="harness-client-codex"
+version="0.6.0"
+edition="2021"
+rust-version="1.85"
+license="MIT"
+[dependencies]
+harness-core={path="../harness-core"}
+harness-client-claude={path="../harness-client-claude"}
+serde_json="1"

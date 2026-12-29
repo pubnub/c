@@ -447,17 +447,17 @@ static void build_publish_request_with_meta_and_cmt(void** state)
     int found_meta = 0;
     int found_cmt  = 0;
     for (unsigned int i = 0; i < request.query_param_count; ++i) {
-        if (0 == memcmp(request.query_params[i].key.ptr, "ttl", 3)
-            && 3 == request.query_params[i].key.len) {
+        if (3 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "ttl", 3)) {
             found_ttl = 1;
             assert_memory_equal(request.query_params[i].value.ptr, "30", 2);
         }
-        if (0 == memcmp(request.query_params[i].key.ptr, "meta", 4)
-            && 4 == request.query_params[i].key.len) {
+        if (4 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "meta", 4)) {
             found_meta = 1;
         }
-        if (0 == memcmp(request.query_params[i].key.ptr, "custom_message_type", 19)
-            && 19 == request.query_params[i].key.len) {
+        if (19 == request.query_params[i].key.len
+            && 0 == memcmp(request.query_params[i].key.ptr, "custom_message_type", 19)) {
             found_cmt = 1;
         }
     }
@@ -740,9 +740,9 @@ static void generate_url_body_freed_by_state_cleanup_on_error_path(void** state)
     /* Build the generate-upload-url request. */
     pubnub_http_request_t               request = make_request();
     const pn_file_generate_url_inputs_t inputs  = {
-         .subscribe_key = "sub-c-key",
-         .channel       = "my-channel",
-         .file_name     = "report.pdf",
+        .subscribe_key = "sub-c-key",
+        .channel       = "my-channel",
+        .file_name     = "report.pdf",
     };
 
     pubnub_res_t rc =

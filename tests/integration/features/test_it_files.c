@@ -452,8 +452,8 @@ static void download_without_crypto_returns_ciphertext(void** state)
 
     pubnub_download_file_result_t dr      = pubnub_download_file_result(dfut);
     size_t                        exp_len = sizeof(expected) - 1U;
-    int                           differs = ((int)dr.data_len != (int)exp_len)
-               || (0 != memcmp(dr.data, expected, exp_len));
+    int differs                           = ((int)dr.data_len != (int)exp_len)
+                                         || (0 != memcmp(dr.data, expected, exp_len));
     pubnub_future_release(dfut);
     assert_int_equal(1, differs);
 #else
