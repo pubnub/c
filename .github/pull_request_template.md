@@ -36,8 +36,7 @@ not use it.
 
 fix(scope): subject
 
-Body: what changed for users and why. Validation: profiles and commands run, with results. Skipped:
-checks not run, and why.
+Body: what changed for users and why.
 
 Closes #N
 

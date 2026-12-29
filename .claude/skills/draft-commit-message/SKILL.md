@@ -45,10 +45,7 @@ without a current record. Never write the record file by hand.
   observe gets no footer; say so in the body.
 - Each line 100 characters max. Entries separated by a blank line, in the template's type order:
   feat, fix, perf, refactor, style, build, test, docs, ci.
-- Body content: what changed for users and why, within the two-sentence limit. Validation and
-  skipped checks are one sentence each, in `Validation:` and `Skipped:` (profiles and commands run,
-  with results; checks not run, and why). Use them only in the entry that carries the commit's
-  validation.
+- Body content: what changed for users and why, within the two-sentence limit.
 - Subject and body become release notes. State the visible effect: API, fixed behavior, performance,
   platform support. Internal-only changes (comments, harness, agent docs, internal refactors) get a
   short, accurate subject and no marketing body.
@@ -82,6 +79,4 @@ them:
 - raw harness command lines, `progress`/`explain`/`status` output, and JSON field names from reports
 - agent or session names, and references to memory files
 
-Describe validation with what was run and its result, without the identifiers. Example: write
-`harness cpp profile passed` and `task-verify passed on the final plan`, not the run or job ID. Drop
-any entry whose only content is internal state.
+Drop any entry whose only content is internal state.
