@@ -7077,17 +7077,36 @@ fn bash_denial(r: &Repo, command: &str) -> Option<(String, String)> {
     Some((reason, rule))
 }
 
+/// Removes `HARNESS_CONFIG` for its lifetime and restores it on drop. A detached verify gives every
+/// test process an absolute `HARNESS_CONFIG`, which would make `policy_path(root)` ignore the
+/// temporary root of a test. Nextest runs each test in its own process.
+struct PolicySelectionCleared(Option<std::ffi::OsString>);
+
+impl PolicySelectionCleared {
+    fn new() -> Self {
+        let saved = std::env::var_os("HARNESS_CONFIG");
+        std::env::remove_var("HARNESS_CONFIG");
+        Self(saved)
+    }
+}
+
+impl Drop for PolicySelectionCleared {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            std::env::set_var("HARNESS_CONFIG", value);
+        }
+    }
+}
+
 /// The pre-tool decision for one hook input, judged in the test process by the function the
 /// `pre-tool` hook arm calls, with the policy loaded from `root`. Writes no activity row.
 fn in_process_verdict(
     root: &std::path::Path,
     input: &Value,
 ) -> harness_client_claude::PreToolVerdict {
-    // The binary that the end-to-end route starts never inherits a policy override.
-    assert!(
-        std::env::var_os("HARNESS_CONFIG").is_none(),
-        "HARNESS_CONFIG would select another policy in process"
-    );
+    // Both routes run under no policy override: the end-to-end route removes it from the spawned
+    // process, this route removes it here.
+    let _selection = PolicySelectionCleared::new();
     let root = harness_core::paths::canonicalize(root).unwrap();
     let c = harness_core::config::load(&root).unwrap();
     // The binary activates the repository tool of its checkout at start; a tool rule's `unless`

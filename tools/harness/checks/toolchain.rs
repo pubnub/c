@@ -788,6 +788,26 @@ mod tests {
             assert!(!allowed(&bad, f, Some(pin)), "{bad:?}");
         }
     }
+
+    /// Removes `HARNESS_CONFIG` for its lifetime and restores it on drop. A detached verify gives
+    /// every test process an absolute `HARNESS_CONFIG`, which makes `policy_path(root)` ignore a
+    /// temporary root. Both suites run under Nextest, one process per test.
+    struct PolicySelectionCleared(Option<std::ffi::OsString>);
+    impl PolicySelectionCleared {
+        fn new() -> Self {
+            let saved = std::env::var_os("HARNESS_CONFIG");
+            std::env::remove_var("HARNESS_CONFIG");
+            Self(saved)
+        }
+    }
+    impl Drop for PolicySelectionCleared {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("HARNESS_CONFIG", value);
+            }
+        }
+    }
+
     fn gersemi_missing() -> ToolStatus {
         ToolStatus {
             name: "gersemi".into(),
@@ -829,6 +849,7 @@ mod tests {
     #[test]
     /// Without a pin, gersemi is not installed and the notes say why.
     fn no_gersemi_pin_omits_the_install_and_adds_a_note() {
+        let _selection = PolicySelectionCleared::new();
         let status = gersemi_missing();
         for os in [Os::Macos, Os::Linux] {
             let plan = install_plan(os, &[&status], Some(19), None);
