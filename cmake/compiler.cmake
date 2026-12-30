@@ -8,7 +8,7 @@
 # PATH. Launchers the user already set are kept; nothing changes otherwise.
 # ---------------------------------------------------------------------------
 if("$ENV{PUBNUB_CCACHE}" STREQUAL "1")
-    find_program(PUBNUB_CCACHE_PROGRAM ccache)
+    find_program(PUBNUB_CCACHE_PROGRAM ccache HINTS "$ENV{PUBNUB_CCACHE_DIR}")
     if(PUBNUB_CCACHE_PROGRAM)
         foreach(_pn_lang C CXX)
             if(NOT DEFINED CMAKE_${_pn_lang}_COMPILER_LAUNCHER)

@@ -25,6 +25,7 @@ names them for its own lanes and reviewers; a host writes its own.
 - cargo-nextest for the test stages: `verify.sh` runs the suite through it, and the stages collect
   `target/nextest/ci/junit.xml`. Each suite has its own Nextest configuration file; in the SDK they
   are `tools/harness-cli/.config/nextest.toml` and `tools/harness/nextest.toml`.
+  `bash tools/harness.sh doctor --fix` installs cargo-nextest at the pinned version.
 - `jq` for the launcher: the SDK's launcher reads the hook input with it and blocks a tool call with
   "jq is missing or the hook input is invalid" when it cannot.
 - The tools each stage runs. Nothing is installed implicitly. A repository check that needs a fixed
@@ -296,7 +297,10 @@ shells expand and `cmd` does not.
 A hooks file that holds the earlier form (an `env` prefix or an inline `HARNESS_CLIENT=` assignment
 before `bash`) keeps working on macOS and Linux and is not rewritten by any harness command.
 `bash tools/harness.sh doctor --tools` lists the hook events that a project hooks file lacks, and
-`bash tools/harness.sh doctor --fix` adds them without changing another entry.
+`bash tools/harness.sh doctor --fix` adds them without changing another entry. `doctor --fix` also
+installs the pinned Markdown formatter and, after a second question or with `--with-optional`, the
+compiler cache. `--with-optional` installs the compiler cache also on a host where every required
+tool is present: "every tool present" counts the required tools, not the optional compiler cache.
 
 Cursor asks for approval of a changed hook command again, and Codex needs the hooks trusted again
 with `/hooks` after the file changed.

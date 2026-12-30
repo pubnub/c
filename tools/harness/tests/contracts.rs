@@ -8152,7 +8152,7 @@ fn doctor_tools_prints_optional_tool_notes_without_changing_the_verdict() {
     let out = fix_call(&r, "macos", &path, &["doctor", "--tools"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("ccache: not found (optional). Compiler cache; not used. Install to speed up rebuilds: brew install ccache"),
+        text.contains("ccache: not found (optional). Compiler cache; can shorten compile time. Install with: bash tools/harness.sh doctor --fix --with-optional (or brew install ccache)"),
         "{text}"
     );
     // cmocka may be installed on the host (header probe): either form is valid.
@@ -8462,6 +8462,734 @@ fn doctor_fix_linux_uses_apt_install_script() {
     );
     let logged = fs::read_to_string(&log).unwrap();
     assert!(logged.contains("apt --llvm 22 clang-tidy-22"), "{logged}");
+}
+
+use pubnub_checks::toolchain::{
+    allowed, elevation_from_whoami, install_plan, pins, sha256_matches, CcachePin, Elevation, Os,
+    Pins, Step, ToolStatus,
+};
+
+const CCACHE_SHA_X86_64: &str = "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e";
+const CCACHE_SHA_AARCH64: &str = "e69a95ddc9772eb14dda60fd1e0cbb7b4b16f8a92f130654139f7f3edebc2b15";
+const CCACHE_BASE_URL: &str = "https://github.com/ccache/ccache/releases/download/v4.14.4/";
+
+fn stdout_of(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A repo whose isolated PATH holds one logging stub per name, plus git and bash. Every stub
+/// appends `NAME ARGS` to the returned log. The apt installer script is committed as in `fix_env`.
+#[cfg(unix)]
+fn stub_tools(r: &Repo, names: &[&str]) -> (String, PathBuf) {
+    let stubs = r.root().join("stubs");
+    let log = r.root().join("pm.log");
+    for name in names {
+        write_exec(
+            &stubs.join(name),
+            &format!("#!/bin/sh\necho \"{name} $@\" >> '{}'\n", log.display()),
+        );
+    }
+    write_exec(
+        &r.root().join("tools/ci/apt-install.sh"),
+        &format!("#!/bin/sh\necho \"apt $@\" >> '{}'\n", log.display()),
+    );
+    r.git(&["add", "tools/ci/apt-install.sh"]);
+    r.git(&[
+        "-c",
+        "user.name=Harness Test",
+        "-c",
+        "user.email=harness@example.invalid",
+        "commit",
+        "-qm",
+        "installer",
+    ]);
+    let isolated = r.root().join("isolated-bin");
+    fs::create_dir_all(&isolated).unwrap();
+    for tool in ["git", "bash"] {
+        let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|d| d.join(tool))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("{tool} on PATH"));
+        std::os::unix::fs::symlink(found, isolated.join(tool)).unwrap();
+    }
+    (format!("{}:{}", stubs.display(), isolated.display()), log)
+}
+
+/// Like `fix_call`, but it also drops the host's formatter and elevation overrides and applies
+/// `envs` on top.
+#[cfg(unix)]
+fn fix_run(r: &Repo, os: &str, path: &str, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
+        .env_remove("HARNESS_CONFIG")
+        .env_remove("HARNESS_PRETTIER")
+        .env_remove("HARNESS_FIX_ASSUME_ROOT")
+        .env_remove("HARNESS_FIX_ASSUME_ELEVATED")
+        .arg("--root")
+        .arg(r.root())
+        .args(args)
+        .env("PATH", path)
+        .env("HARNESS_FIX_OS", os)
+        .env("HARNESS_CLANG_TIDY", "/nonexistent/clang-tidy")
+        .stdin(Stdio::null());
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
+/// The text a stub log holds; empty when no stub ran.
+#[cfg(unix)]
+fn stub_log(log: &Path) -> String {
+    fs::read_to_string(log).unwrap_or_default()
+}
+
+/// Set one string key of `repository_tool.options` and save the policy.
+#[cfg(unix)]
+fn set_option(r: &mut Repo, key: &str, value: &str) {
+    r.config["repository_tool"]["options"][key] = json!(value);
+    r.save();
+}
+
+/// The Windows keys of the policy, as the real harness.json carries them.
+#[cfg(unix)]
+fn pin_windows_tools(r: &mut Repo) {
+    set_option(r, "llvm_windows_version", "22.1.8");
+    set_option(r, "ccache_version", "4.14.4");
+    set_option(r, "ccache_sha256_x86_64", CCACHE_SHA_X86_64);
+    set_option(r, "ccache_sha256_aarch64", CCACHE_SHA_AARCH64);
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_plans_pinned_nextest_on_every_host() {
+    let r = Repo::new();
+    let (path, _log) = stub_tools(&r, &["cargo", "brew", "pipx", "winget"]);
+    for os in ["macos", "linux", "windows"] {
+        let out = fix_run(&r, os, &path, &["doctor", "--fix"], &[]);
+        let text = stdout_of(&out);
+        assert!(
+            text.contains("cargo install --locked cargo-nextest --version 0.9.152"),
+            "{os}: {text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_uses_the_nextest_version_override() {
+    let mut r = Repo::new();
+    set_option(&mut r, "nextest_version", "0.9.140");
+    let (path, _log) = stub_tools(&r, &["cargo", "brew", "pipx"]);
+    let out = fix_run(&r, "macos", &path, &["doctor", "--fix"], &[]);
+    let text = stdout_of(&out);
+    assert!(text.contains("--version 0.9.140"), "{text}");
+    assert!(!text.contains("--version 0.9.152"), "{text}");
+}
+
+#[test]
+fn doctor_fix_installs_nextest_when_it_is_the_only_missing_tool() {
+    let r = Repo::new();
+    let p = pins(r.root());
+    let status = ToolStatus {
+        name: "cargo-nextest".into(),
+        ok: false,
+        detail: "not found".into(),
+        key: "cargo-nextest",
+    };
+    let plan = install_plan(Os::Macos, &[&status], None, &p, &|name| name == "cargo");
+    let argv: Vec<String> = [
+        "cargo",
+        "install",
+        "--locked",
+        "cargo-nextest",
+        "--version",
+        "0.9.152",
+    ]
+    .map(String::from)
+    .to_vec();
+    assert_eq!(plan.steps, vec![Step::Command(argv)], "{plan:?}");
+    assert!(plan.notes.is_empty(), "{plan:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_runs_the_shared_tool_install_through_the_cli() {
+    let r = Repo::new();
+    let (path, log) = stub_tools(&r, &["cargo", "brew", "pipx"]);
+    let out = fix_run(
+        &r,
+        "macos",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[],
+    );
+    let text = stdout_of(&out);
+    assert!(
+        stub_log(&log).contains("cargo install --locked cargo-nextest --version 0.9.152"),
+        "{text}\n{}",
+        stub_log(&log)
+    );
+    assert!(!text.contains("tools: all present"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_plans_a_local_pinned_prettier() {
+    let r = Repo::new();
+    let (path, log) = stub_tools(&r, &["npm", "brew", "pipx"]);
+    let out = fix_run(
+        &r,
+        "macos",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[],
+    );
+    let want = format!(
+        "npm install --prefix {} --no-save prettier@{}",
+        r.runtime().join("tools").display(),
+        harness_core::checks::pinned_prettier(r.root())
+    );
+    let logged = stub_log(&log);
+    assert!(logged.contains(&want), "{}\n{logged}", stdout_of(&out));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_leaves_a_wrong_version_prettier_alone() {
+    let r = Repo::new();
+    let (path, log) = stub_tools(&r, &["npm", "brew", "pipx"]);
+    let old = r.root().join("old-prettier");
+    write_exec(&old, "#!/bin/sh\necho 3.0.0\n");
+    let out = fix_run(
+        &r,
+        "macos",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[("HARNESS_PRETTIER", old.to_str().unwrap())],
+    );
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("prettier: HARNESS_PRETTIER points at version 3.0.0; not replaced"),
+        "{text}"
+    );
+    assert!(!stub_log(&log).contains("npm "), "{}", stub_log(&log));
+}
+
+#[test]
+fn nextest_default_matches_the_workflow_pin() {
+    let text = fs::read_to_string(sdk_root().join(".github/workflows/harness.yml")).unwrap();
+    let marker = "cargo install cargo-nextest --version ";
+    let versions: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split_once(marker))
+        .filter_map(|(_, rest)| rest.split_whitespace().next())
+        .collect();
+    assert!(!versions.is_empty(), "the workflow pins no cargo-nextest");
+    for version in versions {
+        assert_eq!(harness_core::tool_checks::NEXTEST_VERSION, version);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_windows_picks_winget_then_choco_then_scoop() {
+    let sets: [(&[&str], &str); 3] = [
+        (&["winget", "choco", "scoop"], "package manager: winget"),
+        (&["choco", "scoop"], "package manager: choco"),
+        (&["scoop"], "package manager: scoop"),
+    ];
+    for (stubs, expected) in sets {
+        let mut r = Repo::new();
+        pin_windows_tools(&mut r);
+        let (path, _log) = stub_tools(&r, stubs);
+        let out = fix_run(&r, "windows", &path, &["doctor", "--fix"], &[]);
+        let text = stdout_of(&out);
+        assert!(text.contains(expected), "{stubs:?}: {text}");
+        assert!(
+            !text.contains("No install recipe for this OS"),
+            "{stubs:?}: {text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_windows_uses_the_documented_package_ids() {
+    let run = |manager: &str| -> (String, String) {
+        let mut r = Repo::new();
+        pin_windows_tools(&mut r);
+        let (path, log) = stub_tools(&r, &[manager]);
+        let out = fix_run(
+            &r,
+            "windows",
+            &path,
+            &["doctor", "--fix", "--yes", "--allow-root"],
+            &[("HARNESS_FIX_ASSUME_ELEVATED", "1")],
+        );
+        (stdout_of(&out), stub_log(&log))
+    };
+    let (text, logged) = run("winget");
+    for want in [
+        "install --exact --id LLVM.LLVM --version 22.1.8 --accept-package-agreements --accept-source-agreements --silent",
+        "--id Kitware.CMake",
+        "--id Ninja-build.Ninja",
+        "--id jqlang.jq",
+    ] {
+        assert!(logged.contains(want), "{want}\n{text}\n{logged}");
+    }
+    let (text, logged) = run("choco");
+    for want in [
+        "install llvm -y --version=22.1.8",
+        "install cmake -y",
+        "install ninja -y",
+        "install jq -y",
+    ] {
+        assert!(logged.contains(want), "{want}\n{text}\n{logged}");
+    }
+    let (text, logged) = run("scoop");
+    for want in ["install cmake", "install ninja", "install jq"] {
+        assert!(logged.contains(want), "{want}\n{text}\n{logged}");
+    }
+    assert!(
+        text.contains(
+            "llvm: scoop cannot install major 22; install LLVM 22 with winget or Chocolatey"
+        ),
+        "{text}"
+    );
+    assert!(!logged.contains("llvm"), "{logged}");
+}
+
+#[test]
+fn fetch_step_refuses_a_sha256_mismatch() {
+    let right = "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e";
+    let wrong = "0000000000000000000000000000000000000000000000000000000000000000";
+    let pairs: Vec<&str> = (0..right.len())
+        .step_by(2)
+        .map(|i| &right[i..i + 2])
+        .collect();
+    let text = format!(
+        "SHA256 hash of file x:\n{}\nCertUtil: -hashfile command completed successfully.\n",
+        pairs.join(" ")
+    );
+    assert!(sha256_matches(&text, right), "{text}");
+    assert!(!sha256_matches(&text, wrong), "{text}");
+    assert!(!sha256_matches("no hash here", right));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_windows_without_a_manager_plans_the_ccache_fetch() {
+    let mut r = Repo::new();
+    pin_windows_tools(&mut r);
+    let (path, _log) = stub_tools(&r, &["curl.exe", "certutil", "tar"]);
+    let out = fix_run(&r, "windows", &path, &["doctor", "--tools", "--json"], &[]);
+    let value: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", stdout_of(&out)));
+    let steps = &value["proposed_install_steps"];
+    assert!(
+        steps.is_array(),
+        "proposed_install_steps is missing: {value}"
+    );
+    let fetches: Vec<&Value> = steps
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| step["kind"] == "fetch")
+        .collect();
+    let (arch, sha) = if std::env::consts::ARCH == "aarch64" {
+        ("aarch64", CCACHE_SHA_AARCH64)
+    } else {
+        ("x86_64", CCACHE_SHA_X86_64)
+    };
+    assert_eq!(fetches.len(), 1, "{value}");
+    assert_eq!(
+        fetches[0]["url"],
+        format!("{CCACHE_BASE_URL}ccache-4.14.4-windows-{arch}.zip")
+    );
+    assert_eq!(fetches[0]["sha256"], sha);
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_drops_commands_whose_launcher_is_absent() {
+    let r = Repo::new();
+    let (path, log) = stub_tools(&r, &["brew", "pipx"]);
+    let out = fix_run(
+        &r,
+        "macos",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[],
+    );
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("cargo-nextest: cargo not found; install Rust with rustup"),
+        "{text}"
+    );
+    assert!(
+        text.contains("prettier: npm not found; install Node.js"),
+        "{text}"
+    );
+    let logged = stub_log(&log);
+    assert!(!logged.contains("cargo"), "{logged}");
+    assert!(!logged.contains("npm"), "{logged}");
+    assert!(logged.contains("brew install"), "{text}\n{logged}");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_refuses_chocolatey_without_elevation() {
+    let mut r = Repo::new();
+    pin_windows_tools(&mut r);
+    let (path, log) = stub_tools(&r, &["choco"]);
+    let out = fix_run(
+        &r,
+        "windows",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[("HARNESS_FIX_ASSUME_ELEVATED", "0")],
+    );
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("choco: re-run from an elevated shell"),
+        "{text}"
+    );
+    assert_eq!(stub_log(&log), "", "no choco command may run");
+    assert_eq!(out.status.code(), Some(1), "{text}");
+}
+
+#[test]
+fn elevation_is_read_from_the_mandatory_label_sid() {
+    let head = "\nGROUP INFORMATION\n-----------------\n\n\
+        Group Name                                 Type             SID\n\
+        ========================================== ================ ============\n\
+        Everyone                                   Well-known group S-1-1-0\n\
+        BUILTIN\\Users                              Alias            S-1-5-32-545\n\
+        NT AUTHORITY\\Authenticated Users           Well-known group S-1-5-11\n";
+    let medium =
+        format!("{head}Mandatory Label\\Medium Mandatory Level   Label            S-1-16-8192\n");
+    let high =
+        format!("{head}Mandatory Label\\High Mandatory Level   Label            S-1-16-12288\n");
+    assert_eq!(elevation_from_whoami(&medium), Elevation::NotElevated);
+    assert_eq!(elevation_from_whoami(&high), Elevation::Elevated);
+    assert_eq!(elevation_from_whoami(head), Elevation::Unknown);
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_paths_run_only_for_the_windows_host_value() {
+    for os in ["macos", "linux"] {
+        let r = Repo::new();
+        let (path, log) = stub_tools(&r, &["winget", "choco", "scoop", "brew", "pipx"]);
+        let out = fix_run(
+            &r,
+            os,
+            &path,
+            &["doctor", "--fix", "--yes", "--allow-root"],
+            &[],
+        );
+        let logged = stub_log(&log);
+        assert!(!logged.is_empty(), "{os}: {}", stdout_of(&out));
+        for line in logged.lines() {
+            for manager in ["winget", "choco", "scoop"] {
+                assert!(!line.starts_with(manager), "{os}: {line}");
+            }
+        }
+    }
+}
+
+fn test_pins() -> Pins {
+    Pins {
+        prettier: "3.6.2".into(),
+        nextest: "0.9.152".into(),
+        gersemi: Some("0.27.4".into()),
+        llvm_windows: Some("22.1.8".into()),
+        ccache: Some(CcachePin {
+            version: "4.14.4".into(),
+            sha256_x86_64: "a".repeat(64),
+            sha256_aarch64: "b".repeat(64),
+        }),
+        runtime: PathBuf::from("/r"),
+    }
+}
+
+#[test]
+fn allowlist_accepts_only_the_pinned_commands() {
+    let p = test_pins();
+    let command = |line: &str| Step::Command(line.split_whitespace().map(String::from).collect());
+    let url = format!("{CCACHE_BASE_URL}ccache-4.14.4-windows-x86_64.zip");
+    let dest = PathBuf::from("/base/pubnub-sdk-c/tools/ccache-4.14.4");
+    let fetch = |url: &str, sha: &str, dest: &Path| Step::Fetch {
+        url: url.into(),
+        sha256: sha.into(),
+        dest: dest.to_path_buf(),
+    };
+    let sha = "a".repeat(64);
+    let accepted = [
+        command("cargo install --locked cargo-nextest --version 0.9.152"),
+        command("npm install --prefix /r/tools --no-save prettier@3.6.2"),
+        command("winget install --exact --id LLVM.LLVM --version 22.1.8 --accept-package-agreements --accept-source-agreements --silent"),
+        fetch(&url, &sha, &dest),
+    ];
+    for step in &accepted {
+        assert!(allowed(step, None, &p), "{step:?}");
+    }
+    let refused = [
+        command("cargo install --locked cargo-nextest --version 0.9.151"),
+        command("cargo install cargo-nextest --version 0.9.152"),
+        command("cargo2 install --locked cargo-nextest --version 0.9.152"),
+        command("npm install --prefix /r/tools --no-save prettier@3.6.1"),
+        command("npm install --prefix /r/tools prettier@3.6.2"),
+        command("winget install --exact --id LLVM.LLVM --version 22.1.7 --accept-package-agreements --accept-source-agreements --silent"),
+        command("winget install --exact --id LLVM.Other --version 22.1.8 --accept-package-agreements --accept-source-agreements --silent"),
+        command("choco install llvm -y --version=22.1.7"),
+        fetch(
+            "https://example.invalid/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip",
+            &sha,
+            &dest,
+        ),
+        fetch(&url, &"c".repeat(64), &dest),
+        fetch(&url, &sha, Path::new("/tmp/x")),
+        command("powershell -Command x"),
+    ];
+    for step in &refused {
+        assert!(!allowed(step, None, &p), "{step:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_asks_before_installing_ccache() {
+    // Early-exit predicate: a complete host still proceeds when --fix --with-optional finds no
+    // ccache, and exits early in every other complete-host case.
+    let early = pubnub_checks::toolchain::exits_early;
+    assert!(early(0, false, true, false));
+    assert!(early(0, true, false, false));
+    assert!(!early(0, true, true, false));
+    assert!(early(0, true, true, true));
+    assert!(!early(1, true, true, false));
+    assert!(!early(1, false, false, true));
+    // A non-interactive run cannot answer the question, so only the `--yes` forms are reachable
+    // here: plain `--yes` skips the optional install, `--yes --with-optional` runs it.
+    let run = |extra: &[&str]| -> (String, String, Option<i32>) {
+        let r = Repo::new();
+        let (path, log) = stub_tools(&r, &["brew", "pipx"]);
+        let mut args = vec!["doctor", "--fix", "--yes", "--allow-root"];
+        args.extend(extra);
+        let out = fix_run(&r, "macos", &path, &args, &[]);
+        (stdout_of(&out), stub_log(&log), out.status.code())
+    };
+    let (text, logged, code) = run(&[]);
+    assert!(
+        text.contains("ccache: optional install skipped; pass --with-optional"),
+        "{text}"
+    );
+    assert!(!logged.contains("brew install ccache"), "{logged}");
+    assert!(!text.contains("[y/N]"), "{text}");
+    assert_eq!(code, Some(0), "{text}");
+    let (text, logged, code) = run(&["--with-optional"]);
+    assert!(logged.contains("brew install ccache"), "{text}\n{logged}");
+    assert!(!text.contains("[y/N]"), "{text}");
+    assert_eq!(code, Some(0), "{text}");
+
+    // The question itself, through the seam: the text, then the answer mapping.
+    let ask = |answer: &str| -> (Vec<u8>, bool) {
+        let mut out: Vec<u8> = Vec::new();
+        let yes = pubnub_checks::toolchain::ask_optional(
+            &mut out,
+            &mut std::io::Cursor::new(answer.as_bytes().to_vec()),
+        );
+        (out, yes)
+    };
+    let (out, yes) = ask("y\n");
+    let printed = String::from_utf8_lossy(&out).into_owned();
+    assert!(
+        printed.contains(pubnub_checks::toolchain::CCACHE_QUESTION),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("ccache can shorten compile time. Install it? [y/N]"),
+        "{printed}"
+    );
+    assert!(yes);
+    assert!(!ask("n\n").1);
+    assert!(!ask("").1);
+
+    // The full flow with both answers. Nextest runs each test in its own process, so the
+    // process-wide PATH and OS override do not leak into another test.
+    let flow = |answers: &str| -> (String, Result<i32, String>) {
+        let r = Repo::new();
+        let (path, log) = stub_tools(&r, &["brew", "pipx"]);
+        let host_path = std::env::var_os("PATH").unwrap();
+        std::env::set_var("PATH", &path);
+        std::env::set_var("HARNESS_FIX_OS", "macos");
+        // A host clang-tidy must not hide the llvm step; same isolation as `fix_run`.
+        std::env::set_var("HARNESS_CLANG_TIDY", "/nonexistent/clang-tidy");
+        let options = pubnub_checks::toolchain::Options {
+            yes: false,
+            allow_root: true,
+            with_optional: false,
+            fix: true,
+            ..Default::default()
+        };
+        let result = pubnub_checks::toolchain::run_with(
+            r.root(),
+            &options,
+            true,
+            &mut std::io::Cursor::new(answers.as_bytes().to_vec()),
+        )
+        .map_err(|e| e.to_string());
+        // The next flow builds a new repo with git; restore the host PATH first.
+        std::env::set_var("PATH", host_path);
+        (stub_log(&log), result)
+    };
+    let (logged, result) = flow("y\nn\n");
+    assert!(logged.contains("brew install llvm@22"), "{logged}");
+    assert!(!logged.contains("brew install ccache"), "{logged}");
+    assert_eq!(result, Ok(0), "{logged}");
+    let (logged, result) = flow("y\ny\n");
+    assert!(logged.contains("brew install ccache"), "{logged}");
+    assert_eq!(result, Ok(0), "{logged}");
+}
+
+#[test]
+fn configure_environment_exports_the_ccache_folder() {
+    let base = tempfile::tempdir().unwrap();
+    let cache_base = if cfg!(target_os = "macos") {
+        std::env::set_var("HOME", base.path());
+        base.path().join("Library/Caches")
+    } else if cfg!(windows) {
+        std::env::set_var("LOCALAPPDATA", base.path());
+        base.path().to_path_buf()
+    } else {
+        std::env::set_var("XDG_CACHE_HOME", base.path());
+        base.path().to_path_buf()
+    };
+    for key in [
+        "PUBNUB_CCACHE_DIR",
+        "PUBNUB_CCACHE",
+        "PUBNUB_FETCHCONTENT_CACHE",
+    ] {
+        std::env::remove_var(key);
+    }
+    let folder = cache_base.join("pubnub-sdk-c/tools/ccache-4.14.4");
+    fs::create_dir_all(&folder).unwrap();
+    let program = folder.join(if cfg!(windows) {
+        "ccache.exe"
+    } else {
+        "ccache"
+    });
+    fs::write(&program, "stub").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // nextest runs each test in its own process, so changing PATH here cannot leak. An empty
+    // directory keeps a host ccache off PATH; the folder is exported only when PATH has none.
+    let empty_path = tempfile::tempdir().unwrap();
+    std::env::set_var("PATH", empty_path.path());
+    let variables = pubnub_checks::toolchain::configure_environment().0;
+    assert_eq!(
+        variables.get("PUBNUB_CCACHE").map(String::as_str),
+        Some("1"),
+        "{variables:?}"
+    );
+    assert_eq!(
+        variables.get("PUBNUB_CCACHE_DIR").map(Path::new),
+        Some(folder.as_path()),
+        "{variables:?}"
+    );
+    // Converse: a ccache found on PATH wins, so the folder is not exported.
+    #[cfg(unix)]
+    {
+        let on_path = tempfile::tempdir().unwrap();
+        write_exec(&on_path.path().join("ccache"), "#!/bin/sh\nexit 0\n");
+        std::env::set_var("PATH", on_path.path());
+        let variables = pubnub_checks::toolchain::configure_environment().0;
+        assert_eq!(
+            variables.get("PUBNUB_CCACHE").map(String::as_str),
+            Some("1"),
+            "{variables:?}"
+        );
+        assert!(
+            !variables.contains_key("PUBNUB_CCACHE_DIR"),
+            "{variables:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_json_lists_typed_install_steps() {
+    for (os, stubs) in [("macos", ["brew", "pipx"]), ("windows", ["winget", "pipx"])] {
+        let mut r = Repo::new();
+        pin_windows_tools(&mut r);
+        let (path, _log) = stub_tools(&r, &stubs);
+        let out = fix_run(&r, os, &path, &["doctor", "--tools", "--json"], &[]);
+        let value: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", stdout_of(&out)));
+        let steps = value["proposed_install_steps"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{os}: proposed_install_steps is missing: {value}"));
+        assert!(!steps.is_empty(), "{os}: {value}");
+        let mut argvs = Vec::new();
+        for step in steps {
+            match step["kind"].as_str() {
+                Some("command") => {
+                    assert!(step["argv"].is_array(), "{os}: {step}");
+                    argvs.push(step["argv"].clone());
+                }
+                Some("fetch") => {
+                    for key in ["url", "sha256", "dest"] {
+                        assert!(step[key].is_string(), "{os}: {step}");
+                    }
+                }
+                other => panic!("{os}: unknown step kind {other:?}: {step}"),
+            }
+        }
+        assert!(!argvs.is_empty(), "{os}: {value}");
+        assert_eq!(value["proposed_install_argv"], json!(argvs), "{os}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_macos_and_linux_plans_keep_their_commands() {
+    for (os, expected) in [
+        ("macos", "brew install llvm@22"),
+        ("linux", "apt --llvm 22 clang-tidy-22"),
+    ] {
+        let r = Repo::new();
+        let (path, log) = fix_env(&r, 0);
+        let out = fix_run(
+            &r,
+            os,
+            &path,
+            &["doctor", "--fix", "--yes", "--allow-root"],
+            &[],
+        );
+        let text = stdout_of(&out);
+        assert_eq!(out.status.code(), Some(0), "{os}: {text}");
+        assert!(
+            stub_log(&log).contains(expected),
+            "{os}: {}",
+            stub_log(&log)
+        );
+        assert!(!text.contains("[y/N]"), "{os}: {text}");
+    }
+    // The seam: with nothing missing, the plan holds no step and no note.
+    let r = Repo::new();
+    let p = pins(r.root());
+    let fmt = pubnub_checks::toolchain::format_major(r.root());
+    for os in [Os::Macos, Os::Linux] {
+        let plan = install_plan(os, &[], fmt, &p, &|_| true);
+        assert!(plan.steps.is_empty(), "{os:?}: {:?}", plan.steps);
+        assert!(plan.notes.is_empty(), "{os:?}: {:?}", plan.notes);
+    }
 }
 
 #[cfg(unix)]

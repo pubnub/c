@@ -133,6 +133,7 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
             "-y",
             "--allow-root",
             "--allow-modified-script",
+            "--with-optional",
         ],
         "restore" => &["--list", "--json"],
         "checkpoint" => &["--list", "--dirty", "--json"],
@@ -603,8 +604,9 @@ pub fn main_inner() -> Result<i32> {
             let has = |f: &str| args.iter().any(|s| s == f);
             if has("--tools") || has("--fix") {
                 // The shared CLI's own tools are reported for every repository; a missing one
-                // makes the verdict 2 unless the run is an install attempt (nothing here installs).
-                let shared = tool_checks::statuses();
+                // makes the verdict 2 unless the run is an install attempt (the repository recipe installs; the
+                // shared CLI only reports).
+                let shared = tool_checks::statuses(&root);
                 let shared_missing = !has("--fix") && shared.iter().any(|t| !t.ok);
                 let combine = |code: i32| if code == 0 && shared_missing { 2 } else { code };
                 let json = has("--json");

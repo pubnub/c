@@ -1287,7 +1287,11 @@
     "options": {
       "tidy_major": 22,
       "prettier_version": "3.6.2",
-      "gersemi_version": "0.27.4"
+      "gersemi_version": "0.27.4",
+      "llvm_windows_version": "22.1.8",
+      "ccache_version": "4.14.4",
+      "ccache_sha256_x86_64": "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e",
+      "ccache_sha256_aarch64": "e69a95ddc9772eb14dda60fd1e0cbb7b4b16f8a92f130654139f7f3edebc2b15"
     },
     "fingerprint_files": [
       "tools/harness/target/release/pubnub-checks",

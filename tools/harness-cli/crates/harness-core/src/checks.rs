@@ -79,7 +79,29 @@ fn prettier_version(program: &str) -> Option<String> {
 
 /// Repository-local formatter path under the resolved runtime directory.
 pub fn local_prettier(root: &Path) -> PathBuf {
-    crate::state::directory(root).join("tools/node_modules/.bin/prettier")
+    let name = if cfg!(windows) {
+        "prettier.cmd"
+    } else {
+        "prettier"
+    };
+    crate::state::directory(root)
+        .join("tools/node_modules/.bin")
+        .join(name)
+}
+
+/// The formatter executables that the `PATH` folders `dirs` and the local path `local` hold, in
+/// lookup order; with `windows` true the name is `prettier.cmd`, else `prettier`.
+pub fn prettier_candidates_in(dirs: &[PathBuf], windows: bool, local: &Path) -> Vec<PathBuf> {
+    let name = if windows { "prettier.cmd" } else { "prettier" };
+    let mut found: Vec<PathBuf> = dirs
+        .iter()
+        .map(|dir| dir.join(name))
+        .filter(|path| path.is_file())
+        .collect();
+    if local.is_file() {
+        found.push(local.to_path_buf());
+    }
+    found
 }
 
 /// Candidates in lookup order: `HARNESS_PRETTIER`, `prettier` on PATH, then the repository-local
@@ -90,14 +112,21 @@ pub fn prettier_candidates(root: &Path) -> Vec<(String, &'static str)> {
     if let Some(explicit) = env::var_os("HARNESS_PRETTIER").filter(|v| !v.is_empty()) {
         found.push((explicit.to_string_lossy().into_owned(), "HARNESS_PRETTIER"));
     }
-    if env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .any(|dir| dir.join("prettier").is_file())
-    {
-        found.push(("prettier".to_owned(), "PATH"));
-    }
+    let dirs: Vec<PathBuf> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
     let local = local_prettier(root);
-    if local.is_file() {
-        found.push((local.to_string_lossy().into_owned(), "local"));
+    let mut on_path = false;
+    for path in prettier_candidates_in(&dirs, cfg!(windows), &local) {
+        if path == local {
+            found.push((local.to_string_lossy().into_owned(), "local"));
+        } else if !on_path {
+            on_path = true;
+            let name = if cfg!(windows) {
+                "prettier.cmd"
+            } else {
+                "prettier"
+            };
+            found.push((name.to_owned(), "PATH"));
+        }
     }
     found
 }

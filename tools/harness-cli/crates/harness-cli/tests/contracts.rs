@@ -10812,6 +10812,72 @@ fn shared_cli_reports_missing_cargo_nextest_with_install_command() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn nextest_report_and_installer_share_one_command() {
+    let r = Repo::new();
+    let out = r
+        .command()
+        .args(["doctor", "--tools"])
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let version = harness_core::tool_checks::pinned_nextest(&r.root);
+    let command = harness_core::tool_checks::nextest_install_argv(&version).join(" ");
+    assert!(
+        command.contains(&format!("--version {version}")),
+        "installer command: {command:?}"
+    );
+    assert!(text.contains(&format!("install: {command}")), "{text}");
+    assert!(
+        text.contains(&format!(
+            "cargo install --locked cargo-nextest --version {version}"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn pinned_nextest_reads_the_override_and_falls_back_to_the_default() {
+    let _selection = PolicySelectionCleared::new();
+    let mut r = Repo::new();
+    assert_eq!(
+        harness_core::tool_checks::pinned_nextest(&r.root),
+        "0.9.152"
+    );
+    r.config["repository_tool"] =
+        json!({"argv": ["unused"], "options": {"nextest_version": "0.9.140"}});
+    r.save();
+    assert_eq!(
+        harness_core::tool_checks::pinned_nextest(&r.root),
+        "0.9.140"
+    );
+}
+
+#[test]
+fn windows_prettier_lookup_finds_cmd_shims() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("prettier.cmd"), "").unwrap();
+    fs::write(b.join("prettier"), "").unwrap();
+    let local = dir.path().join("local/node_modules/.bin/prettier");
+    let dirs = [a.clone(), b.clone()];
+    let found = harness_core::checks::prettier_candidates_in(&dirs, true, &local);
+    assert!(found.contains(&a.join("prettier.cmd")), "{found:?}");
+    assert!(!found.contains(&b.join("prettier")), "{found:?}");
+    let found = harness_core::checks::prettier_candidates_in(&dirs, false, &local);
+    assert!(found.contains(&b.join("prettier")), "{found:?}");
+    assert!(!found.contains(&a.join("prettier.cmd")), "{found:?}");
+}
+
 /// A repository tool that declares the `doctor` operation and answers it with no missing tool.
 #[cfg(unix)]
 const DOCTOR_REPOSITORY_SCRIPT: &str = r###"#!/usr/bin/env bash
