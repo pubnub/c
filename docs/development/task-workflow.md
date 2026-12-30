@@ -2,9 +2,11 @@
 
 ## Setup
 
-For initial source-based installation, install `rustup` and jq (the Rust version is pinned:
-[Rust version](../../tools/harness/docs/maintenance.md#rust-version)), then run
-`bash tools/harness.sh bootstrap`. This is setup, not a step for every SDK task. Run
+For initial source-based installation, install jq, then run
+`bash tools/harness.sh bootstrap --install-rust` when Rust is missing (the engineer approves it; the
+Rust version is pinned: [Rust version](../../tools/harness/docs/maintenance.md#rust-version)), then
+`bash tools/harness.sh bootstrap`. The launcher names the next command for the real cause (owner:
+tools/harness-cli/docs/install.md § Guided setup). This is setup, not a step for every SDK task. Run
 `bash tools/harness.sh self-check` and `doctor --profile phase` to check policy, baseline, hook
 registration and tool prerequisites. A missing binary denies everything except reads and bootstrap.
 In Codex, trust the project and then its hooks (`/hooks`), again after every change of

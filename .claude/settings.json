@@ -37,7 +37,8 @@
       "Bash(bash tools/harness.sh task-archive *)",
       "Bash(bash tools/harness.sh task-attempt *--extend*)",
       "Bash(bash tools/harness.sh task-open *--replace*)",
-      "Bash(bash tools/harness.sh prune *--apply*)"
+      "Bash(bash tools/harness.sh prune *--apply*)",
+      "Bash(bash tools/harness.sh bootstrap *--install-rust*)"
     ],
     "allow": [
       "Bash(bash tools/harness.sh *)"

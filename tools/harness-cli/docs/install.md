@@ -32,6 +32,40 @@ names them for its own lanes and reviewers; a host writes its own.
   tool version takes it from `repository_tool.options` in the policy; the SDK pins
   `prettier_version`, `gersemi_version` and `tidy_major` there.
 
+## Guided setup
+
+While the executable is missing, the launcher of the SDK names the real cause and the next command,
+in the session-start text and in the refusal of every other call. It checks in this order:
+
+| Cause            | Meaning                            | Next command                                     |
+| ---------------- | ---------------------------------- | ------------------------------------------------ |
+| `jq-missing`     | no `jq` on the search path         | install `jq` for your platform (instructions)    |
+| `rust-missing`   | no `cargo`                         | `bash tools/harness.sh bootstrap --install-rust` |
+| `rustup-missing` | `cargo` without `rustup`           | install Rust through rustup (instructions)       |
+| `binary-missing` | Rust present, executable not built | `bash tools/harness.sh bootstrap`                |
+
+Every setup command ends with a `next:` line. The chain is `bootstrap --install-rust`, `bootstrap`,
+`doctor --tools`, `doctor --fix --yes`, `bash tools/install-hooks.sh`. `bootstrap --json` carries
+the fields `cause` and `next`. While the executable is missing, the launcher allows only reads and
+`bash tools/harness.sh bootstrap` and `bootstrap --install-rust`, each with or without `--json`.
+
+`bootstrap --install-rust` downloads the official `rustup-init` from `static.rust-lang.org` over
+HTTPS and runs it only when its SHA-256 equals the pin for the platform. The pins (`rustup_version`
+and `rustup_sha256_TARGET`) are in `repository_tool.options` of the policy; a maintainer refreshes
+them from the published `.sha256` files. The installer runs with
+`-y --no-modify-path --profile minimal --default-toolchain none`: it writes `~/.cargo` and
+`~/.rustup`, leaves the shell profile unchanged, and the first build installs the pinned toolchain.
+A platform without a pin, a refused approval, a failed download or a wrong checksum prints
+instructions for the platform and the command that resumes the setup. The command never installs
+`jq`, bash or the Windows build tools, which need administrator rights.
+
+The install needs the engineer's approval. Claude Code asks through a shared rule in every
+permission mode. Codex asks through `.codex/rules/harness.rules` where its approval mode prompts; a
+mode that approves for the engineer shows no prompt. Cursor asks through the launcher hook unless
+the engineer keeps a standing approval: a file `$HOME/.config/FOLDER/approvals` holding the line
+`install-rust`, where FOLDER is the policy key `approvals_folder`. The launcher reads only `HOME`,
+and the hook refuses an agent write to that file.
+
 ## Build or pin the executable
 
 Build from this workspace, as the [README](../README.md) shows:

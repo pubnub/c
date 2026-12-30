@@ -592,6 +592,14 @@ pub fn pre_tool_decision(root: &Path, c: &Config, data: &Value) -> Result<PreToo
     let file = tool_path(data);
     let role = data["agent_type"].as_str().unwrap_or("");
     let command = data["tool_input"]["command"].as_str().unwrap_or("");
+    // Before every other rule, whatever the role: an agent that could write the engineer's
+    // approvals file would approve its own install.
+    if approvals_file_write(tool, file, command) {
+        return Ok(PreToolVerdict::rule(
+            "approvals-file",
+            APPROVALS_FILE_MESSAGE,
+        ));
+    }
     // The matcher names the judged tools. A settings file with a pattern in it sends others too
     // (`TodoWrite`, a tool of an MCP server): no rule judges them.
     if !tool.is_empty() && !JUDGED_TOOLS.contains(&tool) {
@@ -845,6 +853,48 @@ impl PreToolVerdict {
     /// A denial whose reason id is its rule name.
     fn rule(rule: &str, reason: impl Into<String>) -> Self {
         Self::denied(rule, rule, reason)
+    }
+}
+
+/// Why an agent write to the engineer's approvals file is denied.
+const APPROVALS_FILE_MESSAGE: &str =
+    "The approvals file belongs to the engineer: create it yourself.";
+
+/// Test whether `text` names a standing-approval file, `.config/FOLDER/approvals` under any
+/// home folder (the launcher takes FOLDER from the policy, so no folder name is fixed here).
+fn names_approvals_file(text: &str) -> bool {
+    let text = text.replace('\\', "/");
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(".config/") {
+        let after = &rest[at + ".config/".len()..];
+        if let Some(next) = after
+            .split_once('/')
+            .and_then(|(_, tail)| tail.strip_prefix("approvals"))
+        {
+            let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+            if !next.starts_with(word) {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
+}
+
+/// Test whether a tool call writes the approvals file: an edit tool with that path, a patch that
+/// names it, or a shell command that names it beside a redirect or a writing program. A guard
+/// against the plain forms, not a sandbox.
+fn approvals_file_write(tool: &str, file: &str, command: &str) -> bool {
+    match tool {
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => names_approvals_file(file),
+        "apply_patch" => names_approvals_file(command),
+        "Bash" => {
+            names_approvals_file(command)
+                && [">", "tee", "cp ", "mv ", "sed -i", "dd ", "install ", "ln "]
+                    .iter()
+                    .any(|word| command.contains(word))
+        }
+        _ => false,
     }
 }
 

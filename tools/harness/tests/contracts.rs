@@ -4494,6 +4494,650 @@ fn launcher_hook(launcher: &Path, event: &str, input: &str, env: &[(&str, &Path)
     child.wait_with_output().unwrap()
 }
 
+/// First `name` found on the search path of this test process.
+#[cfg(unix)]
+fn find_host_tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Make `name` reachable from the scratch `bin` folder; false when the host has no such tool.
+#[cfg(unix)]
+fn link_host_tool(bin: &Path, name: &str) -> bool {
+    match find_host_tool(name) {
+        Some(found) => {
+            let _ = fs::remove_file(bin.join(name));
+            std::os::unix::fs::symlink(found, bin.join(name)).unwrap();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Copy the launcher into a fixture checkout and create a scratch `bin` folder that holds only the
+/// plain tools the launcher needs (no `jq`, `cargo`, `rustup`, `curl`).
+/// Returns the launcher path and the `bin` path.
+#[cfg(unix)]
+fn setup_fixture(root: &Path) -> (PathBuf, PathBuf) {
+    let launcher = root.join("tools/harness.sh");
+    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in [
+        "bash",
+        "git",
+        "uname",
+        "cat",
+        "mkdir",
+        "rmdir",
+        "rm",
+        "dirname",
+        "find",
+        "sort",
+        "xargs",
+        "cut",
+        "sha256sum",
+        "shasum",
+        "cksum",
+        "grep",
+        "mv",
+        "cp",
+        "chmod",
+        "ls",
+        "tr",
+        "sed",
+        "head",
+        "tail",
+        "mktemp",
+        "date",
+        "env",
+        "sleep",
+        "touch",
+        "wc",
+        "basename",
+        "readlink",
+        "perl",
+        "tee",
+        "awk",
+        "sh",
+        "id",
+        "stat",
+    ] {
+        link_host_tool(&bin, name);
+    }
+    (launcher, bin)
+}
+
+/// Write an executable shell script `bin/NAME`.
+#[cfg(unix)]
+fn fake_tool(bin: &Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = bin.join(name);
+    let _ = fs::remove_file(&path);
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Run `bash LAUNCHER --client CLIENT ARGS` with the search path `path` only (so a tool that the
+/// scratch folder does not hold is really missing), `HOME` set to `home`, no `HARNESS_BIN`, and
+/// `input` as standard input.
+#[cfg(unix)]
+fn launcher_run_input(
+    launcher: &Path,
+    args: &[&str],
+    path: &Path,
+    home: &Path,
+    client: &str,
+    input: &str,
+) -> Output {
+    use std::io::Write;
+    let mut child = Command::new(find_host_tool("bash").expect("bash"))
+        .arg(launcher)
+        .args(["--client", client])
+        .args(args)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.write_all(input.as_bytes());
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(unix)]
+fn launcher_run(launcher: &Path, args: &[&str], path: &Path, home: &Path, client: &str) -> Output {
+    launcher_run_input(launcher, args, path, home, client, "")
+}
+
+#[cfg(unix)]
+fn output_text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The text a session-start answer carries: `systemMessage` for Claude Code and Codex,
+/// `additional_context` for Cursor.
+#[cfg(unix)]
+fn session_start_text(out: &Output, client: &str) -> String {
+    let v: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", output_text(out)));
+    let key = if client == "cursor" {
+        "additional_context"
+    } else {
+        "systemMessage"
+    };
+    v[key].as_str().unwrap_or_default().to_string()
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Pin {
+    Good,
+    Wrong,
+    Absent,
+}
+
+#[cfg(unix)]
+const FAKE_INSTALLER: &str = r#"#!/bin/sh
+echo ran > "$HOME/installer.marker"
+mkdir -p "$HOME/.cargo/bin"
+printf '#!/bin/sh\necho cargo 1.0\n' > "$HOME/.cargo/bin/cargo"
+printf '#!/bin/sh\necho rustup 1.0\n' > "$HOME/.cargo/bin/rustup"
+chmod +x "$HOME/.cargo/bin/cargo" "$HOME/.cargo/bin/rustup"
+"#;
+
+/// The target triple the launcher derives from `uname`; None on a host the policy has no pin for.
+#[cfg(unix)]
+fn host_target() -> Option<&'static str> {
+    let run = |flag: &str| {
+        let out = Command::new("uname").arg(flag).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    match (run("-s")?.as_str(), run("-m")?.as_str()) {
+        ("Darwin", "arm64") => Some("aarch64-apple-darwin"),
+        ("Darwin", "x86_64") => Some("x86_64-apple-darwin"),
+        ("Linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        ("Linux", "aarch64") | ("Linux", "arm64") => Some("aarch64-unknown-linux-gnu"),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn fake_installer_digest() -> String {
+    use sha2::Digest;
+    harness_core::lower_hex(sha2::Sha256::digest(FAKE_INSTALLER.as_bytes()))
+}
+
+/// A fixture checkout with the launcher, no harness binary, no `cargo`, a policy with the install
+/// pins and fake `curl` and package managers. No test of it uses the network.
+#[cfg(unix)]
+struct Install {
+    _repo: Repo,
+    home: tempfile::TempDir,
+    launcher: PathBuf,
+    bin: PathBuf,
+}
+
+/// None when the host lacks `jq` or has no pin target; the test then returns early.
+#[cfg(unix)]
+fn install_fixture(approved: bool, pin: Pin) -> Option<Install> {
+    let target = host_target()?;
+    find_host_tool("jq")?;
+    let repo = Repo::new();
+    let (launcher, bin) = setup_fixture(repo.root());
+    link_host_tool(&bin, "jq");
+    let mut options = json!({"approvals_folder":"test-harness","rustup_version":"1.0.0"});
+    match pin {
+        Pin::Good => options[format!("rustup_sha256_{target}")] = json!(fake_installer_digest()),
+        Pin::Wrong => options[format!("rustup_sha256_{target}")] = json!("0".repeat(64)),
+        Pin::Absent => {}
+    }
+    fs::write(
+        repo.root().join("tools/harness/harness.json"),
+        json!({"repository_tool":{"options":options}}).to_string(),
+    )
+    .unwrap();
+    fs::write(bin.join("installer.body"), FAKE_INSTALLER).unwrap();
+    let dir = bin.display();
+    fake_tool(
+        &bin,
+        "curl",
+        &format!(
+            "echo x >> \"{dir}/curl.count\"\n[ -e \"{dir}/curl.fail\" ] && exit 1\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  [ \"$1\" = -o ] && out=\"$2\"\n  shift\ndone\ncat \"{dir}/installer.body\" > \"$out\""
+        ),
+    );
+    for manager in ["brew", "apt", "apt-get", "sudo", "dnf", "pacman", "winget"] {
+        fake_tool(
+            &bin,
+            manager,
+            &format!("echo called >> \"{dir}/pkg.called\""),
+        );
+    }
+    let home = tempfile::Builder::new().prefix("home ").tempdir().unwrap();
+    if approved {
+        let folder = home.path().join(".config/test-harness");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("approvals"), "install-rust\n").unwrap();
+    }
+    Some(Install {
+        _repo: repo,
+        home,
+        launcher,
+        bin,
+    })
+}
+
+#[cfg(unix)]
+impl Install {
+    fn run(&self, args: &[&str], client: &str) -> Output {
+        launcher_run(&self.launcher, args, &self.bin, self.home.path(), client)
+    }
+    fn run_input(&self, args: &[&str], client: &str, input: &str) -> Output {
+        launcher_run_input(
+            &self.launcher,
+            args,
+            &self.bin,
+            self.home.path(),
+            client,
+            input,
+        )
+    }
+    fn curl_calls(&self) -> usize {
+        fs::read_to_string(self.bin.join("curl.count"))
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    }
+    fn marker(&self) -> PathBuf {
+        self.home.path().join("installer.marker")
+    }
+    fn package_manager_called(&self) -> bool {
+        self.bin.join("pkg.called").exists()
+    }
+    fn present_cargo_and_rustup(&self) {
+        fake_tool(&self.bin, "cargo", "echo cargo 1.0");
+        fake_tool(&self.bin, "rustup", "echo rustup 1.0");
+    }
+}
+
+#[cfg(unix)]
+fn claude_bash(command: &str) -> String {
+    json!({"tool_name":"Bash","tool_input":{"command":command}}).to_string()
+}
+
+#[cfg(unix)]
+fn is_claude_deny(out: &Output) -> bool {
+    serde_json::from_slice::<Value>(&out.stdout)
+        .map(|v| v["hookSpecificOutput"]["permissionDecision"] == "deny")
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+const INSTALL_COMMAND: &str = "bash tools/harness.sh bootstrap --install-rust";
+
+#[cfg(unix)]
+#[test]
+fn agentic_setup_names_rust_install_when_cargo_is_missing() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    let start = f.run(&["hook", "session-start"], "claude");
+    let text = session_start_text(&start, "claude");
+    assert!(
+        text.contains("bootstrap --install-rust"),
+        "bootstrap --install-rust absent from the session-start answer: {text}"
+    );
+    let deny = f.run_input(&["hook", "pre-tool"], "claude", &claude_bash("ls"));
+    let v: Value = serde_json::from_slice(&deny.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&deny)));
+    let reason = v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains("bootstrap --install-rust"),
+        "bootstrap --install-rust absent from the deny reason: {reason}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agentic_setup_names_bootstrap_when_cargo_exists() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    f.present_cargo_and_rustup();
+    let start = f.run(&["hook", "session-start"], "claude");
+    let text = session_start_text(&start, "claude");
+    assert!(
+        text.contains("bash tools/harness.sh bootstrap")
+            && !text.contains("--install-rust")
+            && !text.contains("install Rust"),
+        "next command is bootstrap, not a Rust install; got: {text}"
+    );
+    let deny = f.run_input(&["hook", "pre-tool"], "claude", &claude_bash("ls"));
+    let v: Value = serde_json::from_slice(&deny.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&deny)));
+    let reason = v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains("bash tools/harness.sh bootstrap") && !reason.contains("--install-rust"),
+        "next command is bootstrap in the deny reason; got: {reason}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agentic_setup_commands_end_with_a_next_line() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    let last = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        last.starts_with("next: bash tools/harness.sh bootstrap"),
+        "next: line missing; last line {last:?}; output: {text}"
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).lines().count() >= 2,
+        "a verdict line before the next: line: {text}"
+    );
+}
+
+#[test]
+fn settings_ask_rule_covers_the_rust_install_command() {
+    let settings: Value =
+        serde_json::from_str(include_str!("../../../.claude/settings.json")).unwrap();
+    let ask = settings["permissions"]["ask"].as_array().unwrap();
+    assert!(
+        ask.contains(&json!(
+            "Bash(bash tools/harness.sh bootstrap *--install-rust*)"
+        )),
+        "ask rule missing: {ask:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cursor_install_command_answers_ask_without_standing_approval() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    let input = json!({"tool_name":"Shell","tool_input":{"command":INSTALL_COMMAND}}).to_string();
+    let out = f.run_input(&["hook", "pre-tool"], "cursor", &input);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert_eq!(
+        v["permission"],
+        "ask",
+        "permission ask expected: {}",
+        output_text(&out)
+    );
+}
+
+#[test]
+fn codex_rules_file_prompts_for_the_install_command() {
+    let rules = sdk_root().join(".codex/rules/harness.rules");
+    assert!(rules.exists(), "rules file missing: {}", rules.display());
+    let Ok(out) = Command::new("codex")
+        .args(["execpolicy", "check", "--rules"])
+        .arg(&rules)
+        .args(["bash", "tools/harness.sh", "bootstrap", "--install-rust"])
+        .output()
+    else {
+        return;
+    };
+    let text = output_text(&out);
+    assert!(text.contains("prompt"), "prompt decision expected: {text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn standing_approval_file_lets_cursor_run_the_install() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    let input = json!({"tool_name":"Shell","tool_input":{"command":INSTALL_COMMAND}}).to_string();
+    let out = f.run_input(&["hook", "pre-tool"], "cursor", &input);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert_eq!(
+        v,
+        json!({}),
+        "standing approval ignored: {}",
+        output_text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_denies_agent_writes_to_the_approvals_file() {
+    let r = Repo::new();
+    let home = tempfile::Builder::new().prefix("home ").tempdir().unwrap();
+    let file = home.path().join(".config/pubnub-c-sdk-harness/approvals");
+    let write = r.hook(
+        "pre-tool",
+        &json!({"tool_name":"Write","tool_input":{"file_path":file,"content":"install-rust\n"}}),
+    );
+    assert!(
+        is_claude_deny(&write),
+        "write to approvals file allowed (Write): {}",
+        output_text(&write)
+    );
+    let shell = r.hook(
+        "pre-tool",
+        &json!({"tool_name":"Bash","tool_input":{"command":"echo install-rust > ~/.config/pubnub-c-sdk-harness/approvals"}}),
+    );
+    assert!(
+        is_claude_deny(&shell),
+        "write to approvals file allowed (Bash): {}",
+        output_text(&shell)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_request_states_url_folders_profile_and_checksum_source() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    for fact in [
+        "static.rust-lang.org",
+        ".cargo",
+        ".rustup",
+        "shell profile",
+        "pinned in harness.json",
+    ] {
+        assert!(text.contains(fact), "request fact missing: {fact}: {text}");
+    }
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains("BLOCKED: approval needed"), "{text}");
+    assert_eq!(f.curl_calls(), 0, "nothing is downloaded before approval");
+}
+
+#[cfg(unix)]
+#[test]
+fn install_refuses_a_wrong_checksum_and_never_runs_the_installer() {
+    let Some(f) = install_fixture(true, Pin::Wrong) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    assert!(
+        text.contains("BLOCKED: checksum mismatch"),
+        "checksum mismatch expected: {text}"
+    );
+    assert!(
+        text.contains(&fake_installer_digest()),
+        "downloaded digest: {text}"
+    );
+    assert!(text.contains(&"0".repeat(64)), "pinned digest: {text}");
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(!f.marker().exists(), "the installer ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn install_refuses_a_platform_without_a_pin() {
+    let Some(f) = install_fixture(true, Pin::Absent) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    assert!(
+        text.contains("BLOCKED: no installer pin"),
+        "no installer pin expected: {text}"
+    );
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert_eq!(f.curl_calls(), 0, "nothing is downloaded without a pin");
+}
+
+#[cfg(unix)]
+#[test]
+fn every_install_stop_prints_platform_instructions_and_resume() {
+    let word = if find_host_tool("uname")
+        .map(|u| Command::new(u).arg("-s").output().unwrap().stdout)
+        .is_some_and(|s| String::from_utf8_lossy(&s).trim() == "Darwin")
+    {
+        "brew"
+    } else {
+        "apt"
+    };
+    for scenario in [
+        "approval refused",
+        "no pin",
+        "bad checksum",
+        "download failure",
+        "jq missing",
+    ] {
+        let Some(f) = (match scenario {
+            "approval refused" => install_fixture(false, Pin::Good),
+            "no pin" => install_fixture(true, Pin::Absent),
+            "bad checksum" => install_fixture(true, Pin::Wrong),
+            _ => install_fixture(true, Pin::Good),
+        }) else {
+            return;
+        };
+        match scenario {
+            "download failure" => fs::write(f.bin.join("curl.fail"), "1").unwrap(),
+            "jq missing" => fs::remove_file(f.bin.join("jq")).unwrap(),
+            _ => {}
+        }
+        let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+        let text = output_text(&out);
+        assert!(
+            text.contains("then run: bash tools/harness.sh bootstrap") && text.contains(word),
+            "resume command missing or no {word} instruction in the {scenario} stop: {text}"
+        );
+        assert!(
+            !f.package_manager_called(),
+            "a package manager was called in the {scenario} stop"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_is_a_no_op_when_cargo_and_rustup_exist() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    f.present_cargo_and_rustup();
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    assert!(
+        text.contains("already in place"),
+        "already in place expected: {text}"
+    );
+    assert!(out.status.success(), "{text}");
+    assert_eq!(f.curl_calls(), 0, "nothing is downloaded");
+    assert!(!f.marker().exists(), "the installer ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_pre_tool_allows_only_the_exact_setup_commands() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    for command in [
+        "bash tools/harness.sh bootstrap",
+        "bash tools/harness.sh bootstrap --json",
+        "bash tools/harness.sh bootstrap --install-rust",
+        "bash tools/harness.sh bootstrap --install-rust --json",
+    ] {
+        let out = f.run_input(&["hook", "pre-tool"], "claude", &claude_bash(command));
+        assert!(
+            !is_claude_deny(&out),
+            "install command must be allowed: {command}: {}",
+            output_text(&out)
+        );
+    }
+    for command in [
+        "bash tools/harness.sh bootstrap --install-rust; ls",
+        "bash tools/harness.sh bootstrap --install-rust --x",
+        "bash tools/harness.sh doctor",
+    ] {
+        let out = f.run_input(&["hook", "pre-tool"], "claude", &claude_bash(command));
+        assert!(
+            is_claude_deny(&out),
+            "variant must be denied: {command}: {}",
+            output_text(&out)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_answers_carry_the_same_next_command_for_each_client() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    for client in ["claude", "codex", "cursor"] {
+        let out = f.run(&["hook", "session-start"], client);
+        let text = session_start_text(&out, client);
+        assert!(
+            text.contains("bootstrap --install-rust"),
+            "next command differs for {client}: {text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_report_names_folders_profile_and_removal() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    for fact in [
+        ".cargo",
+        ".rustup",
+        "shell profile unchanged",
+        "rustup self uninstall",
+    ] {
+        assert!(text.contains(fact), "report fact missing: {fact}: {text}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn unavailable_launcher_denies_multiedit_notebookedit_and_other_bash() {
@@ -4736,28 +5380,14 @@ fn doctor_tools_reports_missing_git_hook_types_without_changing_ready() {
 #[cfg(unix)]
 #[test]
 fn unavailable_launcher_prints_setup_steps_in_the_shape_of_each_client() {
-    use std::io::Write;
-    const TEXT: &str = "Harness not ready. Setup: 1) install Rust (cargo), jq and bash; 2) run bash tools/harness.sh bootstrap; 3) run bash tools/harness.sh doctor --tools, then doctor --fix; 4) run bash tools/install-hooks.sh; 5) Codex only: trust the project and run /hooks. Details: tools/harness-cli/docs/install.md. Verification is unavailable until bootstrap succeeds.";
-    if Command::new("jq").arg("--version").output().is_err() {
+    // With `cargo` and `rustup` present the cause is the missing binary.
+    const TEXT: &str = "Harness not ready: the harness binary is not built. Run bash tools/harness.sh bootstrap. Then run bash tools/harness.sh doctor --tools, bash tools/harness.sh doctor --fix --yes, bash tools/install-hooks.sh; for Codex also trust the project and run /hooks. Details: tools/harness-cli/docs/install.md. Verification is unavailable until bootstrap succeeds.";
+    let Some(f) = install_fixture(false, Pin::Good) else {
         return;
-    }
-    let r = Repo::new();
-    let launcher = r.root().join("tools/harness.sh");
-    fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
+    };
+    f.present_cargo_and_rustup();
     let session_start = |client: &str| {
-        let mut child = bash_command()
-            .arg(&launcher)
-            .args(["--client", client, "hook", "session-start"])
-            .env_remove("HARNESS_BIN")
-            .env_remove("HARNESS_STALE_OK")
-            .env_remove("HARNESS_AUTO_BOOTSTRAP")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(b"{}").unwrap();
-        let out = child.wait_with_output().unwrap();
+        let out = f.run_input(&["hook", "session-start"], client, "{}");
         assert!(
             out.status.success(),
             "{client}: {}",

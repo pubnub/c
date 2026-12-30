@@ -217,16 +217,18 @@ How the host applies them:
 
 ## Approval prompts by client
 
-The repository ships approval prompts for Claude Code only. A Bash hook can refuse a command in
-every client, but only a host rule asks the engineer.
+The repository ships approval prompts for Claude Code for every action below, and for Codex and
+Cursor only for `bootstrap --install-rust`. A Bash hook can refuse a command in every client, but
+only a host rule asks the engineer.
 
-| Action                  | Claude Code | Codex | Cursor |
-| ----------------------- | ----------- | ----- | ------ |
-| `git commit`            | ask rule    | none  | none   |
-| `task-archive`          | ask rule    | none  | none   |
-| `task-attempt --extend` | ask rule    | none  | none   |
-| `task-open --replace`   | ask rule    | none  | none   |
-| `prune --apply`         | ask rule    | none  | none   |
+| Action                     | Claude Code | Codex             | Cursor                |
+| -------------------------- | ----------- | ----------------- | --------------------- |
+| `bootstrap --install-rust` | ask rule    | rules file prompt | launcher answer `ask` |
+| `git commit`               | ask rule    | none              | none                  |
+| `task-archive`             | ask rule    | none              | none                  |
+| `task-attempt --extend`    | ask rule    | none              | none                  |
+| `task-open --replace`      | ask rule    | none              | none                  |
+| `prune --apply`            | ask rule    | none              | none                  |
 
 - Codex: a hook cannot ask; an `ask` answer is ignored and the call continues. A prompt depends on
   the engineer's own approval mode, and in the mode "approve for me" a rule with decision `prompt`

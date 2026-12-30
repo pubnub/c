@@ -77,14 +77,204 @@ json_string() {
     done
     printf '"%s"' "$out"
 }
+# Guided setup. These run before any harness binary exists, so they are shell and read only what
+# the launcher can see: the search path, `uname`, the policy pins and the engineer's approvals file.
+platform_kind() {
+    case "$(uname -s)" in
+        Darwin) echo macos;;
+        MINGW*|MSYS*|CYGWIN*) echo windows;;
+        *) echo linux;;
+    esac
+}
+# Platform instructions for what no setup command installs (jq, bash, build tools) and for a Rust
+# install that cannot run. Every text ends with the command that resumes the setup.
+manual_instructions() {
+    case "$(platform_kind)" in
+        macos) echo "Manual setup (macOS): install jq with brew install jq; install Rust with curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh and open a new shell; then run: bash tools/harness.sh bootstrap";;
+        windows) echo "Manual setup (Windows): install Git for Windows (it provides bash), jq (for example winget install jqlang.jq), the Visual Studio Build Tools workload that the Rust installer asks for, and Rust from https://rustup.rs; open a new Git Bash; then run: bash tools/harness.sh bootstrap";;
+        *) echo "Manual setup (Linux): install jq with your package manager (for example apt install jq or dnf install jq); install Rust with curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh and open a new shell; then run: bash tools/harness.sh bootstrap";;
+    esac
+}
+# The first cause that stops the setup, in the order of the setup chain.
+setup_cause() {
+    if ! command -v jq >/dev/null 2>&1; then echo jq-missing
+    elif ! command -v cargo >/dev/null 2>&1; then echo rust-missing
+    elif ! command -v rustup >/dev/null 2>&1; then echo rustup-missing
+    else echo binary-missing
+    fi
+}
+# The next command for a cause, or the instruction text where no command applies.
+setup_next() {
+    case "$1" in
+        rust-missing) echo 'bash tools/harness.sh bootstrap --install-rust';;
+        binary-missing) echo 'bash tools/harness.sh bootstrap';;
+        rustup-missing) echo "cargo is present but rustup is not, so the pinned toolchain cannot be selected. $(manual_instructions)";;
+        *) manual_instructions;;
+    esac
+}
+SETUP_TAIL='bash tools/harness.sh doctor --tools, bash tools/harness.sh doctor --fix --yes, bash tools/install-hooks.sh; for Codex also trust the project and run /hooks. Details: tools/harness-cli/docs/install.md.'
+# Session-start text for a cause.
+setup_message() {
+    case "$1" in
+        rust-missing) echo "Harness not ready: Rust is not installed. Run bash tools/harness.sh bootstrap --install-rust; the engineer approves it. Then run bash tools/harness.sh bootstrap, $SETUP_TAIL If it fails, follow the printed instructions for your platform. Verification is unavailable until bootstrap succeeds.";;
+        binary-missing) echo "Harness not ready: the harness binary is not built. Run bash tools/harness.sh bootstrap. Then run $SETUP_TAIL Verification is unavailable until bootstrap succeeds.";;
+        *) echo "Harness not ready: $(setup_next "$1") Afterwards run bash tools/harness.sh bootstrap, then $SETUP_TAIL Verification is unavailable until bootstrap succeeds.";;
+    esac
+}
+# Pre-tool deny reason for a cause. Every text starts with `Harness unavailable`.
+setup_deny_reason() {
+    case "$1" in
+        rust-missing) echo 'Harness unavailable: Rust is not installed. Run `bash tools/harness.sh bootstrap --install-rust` first; the engineer approves it. Until then only reads and the setup commands are allowed.';;
+        binary-missing) echo 'Harness unavailable. Run `bash tools/harness.sh bootstrap` first. Until then only reads and that command are allowed.';;
+        *) echo "Harness unavailable: $(setup_next "$1") Until then only reads and the setup commands are allowed.";;
+    esac
+}
+POLICY_FILE="$ROOT/tools/harness/harness.json"
+policy_option() {
+    jq -r --arg k "$1" '(.repository_tool.options[$k] // empty) | strings' "$POLICY_FILE" 2>/dev/null || true
+}
+rust_target() {
+    case "$(uname -s)/$(uname -m)" in
+        Darwin/arm64|Darwin/aarch64) echo aarch64-apple-darwin;;
+        Darwin/x86_64) echo x86_64-apple-darwin;;
+        Linux/x86_64) echo x86_64-unknown-linux-gnu;;
+        Linux/aarch64|Linux/arm64) echo aarch64-unknown-linux-gnu;;
+        MINGW*/x86_64|MSYS*/x86_64|CYGWIN*/x86_64) echo x86_64-pc-windows-msvc;;
+        MINGW*/aarch64|MINGW*/arm64|MSYS*/aarch64|MSYS*/arm64|CYGWIN*/aarch64|CYGWIN*/arm64) echo aarch64-pc-windows-msvc;;
+        *) echo "";;
+    esac
+}
+# Standing approval: the line `install-rust` in $HOME/.config/FOLDER/approvals, FOLDER from the policy.
+# Only HOME is read: a variable that names the file could be set by a command line, and so approve itself.
+approvals_file() {
+    local folder
+    folder="$(policy_option approvals_folder)"
+    case "$folder" in ''|*/*|*..*) return 1;; esac
+    [ -n "${HOME:-}" ] || return 1
+    printf '%s' "$HOME/.config/$folder/approvals"
+}
+standing_approval() {
+    local file
+    file="$(approvals_file)" || return 1
+    [ -f "$file" ] && grep -qx 'install-rust' "$file"
+}
+# The facts of the install that the engineer approves, stated before anything is downloaded.
+install_request_text() {
+    local version target folder
+    version="$(policy_option rustup_version)"
+    target="$(rust_target)"
+    folder="$(policy_option approvals_folder)"
+    echo "Install request: rustup ${version:-?} for ${target:-this platform} from https://static.rust-lang.org/rustup/archive/${version:-?}/${target:-?}/rustup-init (HTTPS only). Its SHA-256 is pinned in harness.json and checked before the installer runs. It installs into $HOME/.cargo and $HOME/.rustup; the shell profile is not changed. To approve, the engineer runs bash tools/harness.sh bootstrap --install-rust, or adds the line install-rust to \$HOME/.config/${folder:-FOLDER}/approvals."
+}
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+    else return 1
+    fi
+}
+# Stop the install: message, optional detail, the platform instructions (unless told otherwise).
+rust_stop() {
+    local message=$1 detail=${2:-} manual=${3:-yes} cause
+    {
+        echo "$message"
+        if [ -n "$detail" ]; then echo "$detail"; fi
+        if [ "$manual" = yes ]; then manual_instructions; fi
+    } >&2
+    if [ "$BOOT_JSON" = 1 ]; then
+        cause="$(setup_cause)"
+        printf '{"schema_version":1,"kind":"bootstrap","status":"blocked","exit_code":2,"log":"","ready":null,"prerequisites":null,"errors":[%s],"cause":%s,"next":%s}\n' \
+            "$(json_string "$message")" "$(json_string "$cause")" "$(json_string "$(setup_next "$cause")")"
+    fi
+    exit 2
+}
+# `bootstrap --install-rust`: install rustup and cargo, only with approval and only when the installer's
+# SHA-256 equals the pin of this platform. Installs no toolchain: the first build fetches the pinned one.
+install_rust() {
+    local version target pin url dir file digest ilog lock
+    if command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
+        if [ "$BOOT_JSON" = 1 ]; then
+            echo 'Rust: already in place' >&2
+            printf '%s\n' '{"schema_version":1,"kind":"bootstrap","status":"passed","exit_code":0,"log":"","ready":null,"prerequisites":null,"errors":[],"cause":"binary-missing","next":"bash tools/harness.sh bootstrap"}'
+        else
+            echo 'Rust: already in place'
+            echo 'next: bash tools/harness.sh bootstrap'
+        fi
+        exit 0
+    fi
+    command -v jq >/dev/null 2>&1 || rust_stop 'BLOCKED: jq missing' 'The installer pins are read with jq, which no setup command installs.'
+    version="$(policy_option rustup_version)"
+    target="$(rust_target)"
+    pin=""
+    if [ -n "$target" ]; then pin="$(policy_option "rustup_sha256_$target")"; fi
+    if [ -z "$version" ] || [ -z "$pin" ]; then
+        rust_stop 'BLOCKED: no installer pin' "No rustup version or SHA-256 is pinned for ${target:-this platform} in tools/harness/harness.json."
+    fi
+    # Cursor asks the engineer in its hook; without a standing approval the command itself asks too.
+    if [ "${HARNESS_CLIENT:-}" = cursor ] && ! standing_approval; then
+        rust_stop 'BLOCKED: approval needed' "$(install_request_text)"
+    fi
+    mkdir -p "$STATE"
+    lock="$STATE/install-rust.lock"
+    if ! mkdir "$lock" 2>/dev/null; then
+        rust_stop 'BLOCKED: already running' 'Another install-rust run holds the lock; wait for it, then rerun.' no
+    fi
+    dir=""
+    trap 'rmdir "$lock" 2>/dev/null || true; if [ -n "$dir" ]; then rm -rf "$dir"; fi' EXIT
+    ilog="$STATE/install-rust.log"
+    dir="$(mktemp -d "$STATE/install-rust.XXXXXX")"
+    file="$dir/rustup-init$EXE_SUFFIX"
+    url="https://static.rust-lang.org/rustup/archive/$version/$target/rustup-init$EXE_SUFFIX"
+    if ! curl --proto '=https' --tlsv1.2 -fsSL -o "$file" "$url" >"$ilog" 2>&1; then
+        rust_stop 'BLOCKED: download failed' "Could not download $url (log: $ilog)."
+    fi
+    digest="$(sha256_file "$file")" || rust_stop 'BLOCKED: checksum mismatch' 'No hash tool found (need shasum or sha256sum); the installer was not run.'
+    if [ "$digest" != "$pin" ]; then
+        rm -f "$file"
+        rust_stop 'BLOCKED: checksum mismatch' "Downloaded SHA-256 $digest, pinned SHA-256 $pin; the installer was not run."
+    fi
+    chmod +x "$file"
+    if ! "$file" -y --no-modify-path --profile minimal --default-toolchain none >>"$ilog" 2>&1; then
+        rust_stop 'BLOCKED: installer failed' "Last lines of the installer output ($ilog):
+$(tail -n 20 "$ilog")"
+    fi
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+    if ! command -v cargo >/dev/null 2>&1; then
+        rust_stop 'BLOCKED: installer failed' "The installer finished but cargo is not in $HOME/.cargo/bin (log: $ilog)."
+    fi
+    report="Rust: installed (rustup $version, $target)
+Installed rustup and cargo in $HOME/.cargo/bin; toolchain data goes to $HOME/.rustup. No toolchain is installed now: the first build fetches the pinned one.
+Rust is installed and the shell profile unchanged (--no-modify-path); for a new shell add the line: . \"\$HOME/.cargo/env\"
+To remove it all: rustup self uninstall"
+    if [ "$BOOT_JSON" = 1 ]; then
+        printf '%s\n' "$report" >&2
+        printf '{"schema_version":1,"kind":"bootstrap","status":"passed","exit_code":0,"log":%s,"ready":null,"prerequisites":null,"errors":[],"cause":"binary-missing","next":"bash tools/harness.sh bootstrap"}\n' "$(json_string "$ilog")"
+    else
+        printf '%s\n' "$report"
+        echo 'next: bash tools/harness.sh bootstrap'
+    fi
+    exit 0
+}
 if [ "${1:-}" = bootstrap ]; then
     BOOT_JSON=0
-    if [ "${2:-}" = --json ]; then BOOT_JSON=1; fi
+    BOOT_INSTALL=0
+    for arg in "${@:2}"; do
+        case "$arg" in
+            --json) BOOT_JSON=1;;
+            --install-rust) BOOT_INSTALL=1;;
+        esac
+    done
+    if [ "$BOOT_INSTALL" = 1 ]; then install_rust; fi
     command -v cargo >/dev/null || {
+        cause="$(setup_cause)"
+        next="$(setup_next "$cause")"
         if [ "$BOOT_JSON" = 1 ]; then
-            printf '%s\n' '{"schema_version":1,"kind":"bootstrap","status":"blocked","exit_code":2,"log":"","ready":null,"prerequisites":null,"errors":["install Rust/cargo, then tools/harness.sh bootstrap"]}'
+            printf '{"schema_version":1,"kind":"bootstrap","status":"blocked","exit_code":2,"log":"","ready":null,"prerequisites":null,"errors":[%s],"cause":%s,"next":%s}\n' \
+                "$(json_string "BLOCKED: Rust (cargo) is not installed; next: $next")" "$(json_string "$cause")" "$(json_string "$next")"
         fi
-        echo 'BLOCKED: install Rust/cargo, then tools/harness.sh bootstrap' >&2; exit 2
+        echo 'BLOCKED: Rust (cargo) is not installed.' >&2
+        echo "next: $next" >&2
+        exit 2
     }
     mkdir -p "$STATE"
     LOG="$STATE/bootstrap.log"
@@ -169,10 +359,11 @@ if [ "${1:-}" = bootstrap ]; then
                 '{'*'}') ;;
                 *) report=null; ready=null;;
             esac
-            printf '{"schema_version":1,"kind":"bootstrap","status":"passed","exit_code":0,"log":%s,"ready":%s,"prerequisites":%s}\n' "$(json_string "$LOG")" "$ready" "$report"
+            printf '{"schema_version":1,"kind":"bootstrap","status":"passed","exit_code":0,"log":%s,"ready":%s,"prerequisites":%s,"cause":"ready","next":"bash tools/harness.sh doctor --tools"}\n' "$(json_string "$LOG")" "$ready" "$report"
         else
             echo "bootstrap: PASSED log=$LOG"
             HARNESS_BIN="$BIN" bash "$0" doctor --tools || true
+            echo 'next: bash tools/harness.sh doctor --tools'
         fi
         exit 0
     else
@@ -230,29 +421,42 @@ unavailable() {
     if [ "${1:-}" = hook ]; then
         case "${2:-}" in
             session-start)
-                setup='Harness not ready. Setup: 1) install Rust (cargo), jq and bash; 2) run bash tools/harness.sh bootstrap; 3) run bash tools/harness.sh doctor --tools, then doctor --fix; 4) run bash tools/install-hooks.sh; 5) Codex only: trust the project and run /hooks. Details: tools/harness-cli/docs/install.md. Verification is unavailable until bootstrap succeeds.'
+                cause="$(setup_cause)"
+                setup="$(setup_message "$cause")"
                 if [ "${HARNESS_CLIENT:-}" = cursor ]; then
-                    jq -n --arg text "$setup" '{additional_context:$text}'
+                    printf '{"additional_context":%s}\n' "$(json_string "$setup")"
                 else
-                    jq -n --arg text "$setup" '{systemMessage:$text,hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$text}}'
+                    printf '{"systemMessage":%s,"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":%s}}\n' "$(json_string "$setup")" "$(json_string "$setup")"
                 fi
                 exit 0;;
             prompt-start) exit 0;;
             pre-tool)
-                input="$(cat)"
-                if ! tool="$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)"; then
-                    echo 'BLOCKED: harness unavailable; jq is missing or the hook input is invalid.' >&2
+                if ! command -v jq >/dev/null 2>&1; then
+                    echo "BLOCKED: harness unavailable; jq is missing. $(manual_instructions)" >&2
                     exit 2
                 fi
-                deny='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Harness unavailable. Run `bash tools/harness.sh bootstrap` first. Until then only reads and that command are allowed."}}'
+                input="$(cat)"
+                if ! tool="$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null)"; then
+                    echo 'BLOCKED: harness unavailable; the hook input is invalid.' >&2
+                    exit 2
+                fi
+                reason="$(setup_deny_reason "$(setup_cause)")"
+                deny="$(printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%s}}' "$(json_string "$reason")")"
                 if [ "${HARNESS_CLIENT:-}" = cursor ]; then
                     # Cursor names its tools Shell, Write, Delete and Task and reads another answer.
-                    deny='{"permission":"deny","agent_message":"Harness unavailable. Run `bash tools/harness.sh bootstrap` first. Until then only reads and that command are allowed."}'
+                    deny="$(printf '{"permission":"deny","agent_message":%s}' "$(json_string "$reason")")"
                     case "$tool" in
                         Shell)
                             command="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)" || command=""
                             case "$command" in
                                 'bash tools/harness.sh bootstrap'|'bash tools/harness.sh bootstrap --json') ;;
+                                'bash tools/harness.sh bootstrap --install-rust'|'bash tools/harness.sh bootstrap --install-rust --json')
+                                    # A standing approval lets the command run; otherwise Cursor asks the engineer.
+                                    if standing_approval; then
+                                        printf '{}\n'
+                                    else
+                                        printf '{"permission":"ask","agent_message":%s}\n' "$(json_string "$(install_request_text)")"
+                                    fi;;
                                 *) printf '%s\n' "$deny";;
                             esac;;
                         Write|Delete|Task|'') printf '%s\n' "$deny";;
@@ -265,6 +469,7 @@ unavailable() {
                         command="$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)" || command=""
                         case "$command" in
                             'bash tools/harness.sh bootstrap'|'bash tools/harness.sh bootstrap --json') ;;
+                            'bash tools/harness.sh bootstrap --install-rust'|'bash tools/harness.sh bootstrap --install-rust --json') ;;
                             *) printf '%s\n' "$deny"; exit 0;;
                         esac;;
                     # A tool that no rule judges (TodoWrite, a tool of an MCP server) is left alone.

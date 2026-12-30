@@ -1,0 +1,6 @@
+# Ask the engineer before the guided setup installs Rust (downloads and runs an installer).
+prefix_rule(
+    pattern = ["bash", "tools/harness.sh", "bootstrap", "--install-rust"],
+    decision = "prompt",
+    justification = "Installs Rust with rustup outside the repository.",
+)
