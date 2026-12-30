@@ -4649,6 +4649,209 @@ fn stale_binary_adds_a_notice_to_session_start_context() {
     assert!(!inherited.contains(NOTICE), "{inherited}");
 }
 
+#[cfg(unix)]
+#[test]
+fn install_hooks_installs_every_listed_hook_type_and_removes_stale_symlinks() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new();
+    let root = r.root();
+    fs::create_dir_all(root.join("tools")).unwrap();
+    let script = root.join("tools/install-hooks.sh");
+    fs::write(&script, include_str!("../../install-hooks.sh")).unwrap();
+    fs::write(
+        root.join(".pre-commit-config.yaml"),
+        "default_install_hook_types: [ pre-commit, commit-msg ]\nrepos: []\n",
+    )
+    .unwrap();
+    let hooks = root.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for name in ["pre-commit", "commit-msg"] {
+        symlink(root.join("stale-target"), hooks.join(name)).unwrap();
+    }
+    let log = root.join("pre-commit.log");
+    let bin = root.join("stub-bin");
+    write_exec(
+        &bin.join("pre-commit"),
+        &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let out = bash_command()
+        .arg(&script)
+        .current_dir(root)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = fs::read_to_string(&log).unwrap_or_default();
+    for kind in ["pre-commit", "commit-msg"] {
+        assert!(
+            calls.contains(&format!("--hook-type {kind}")),
+            "pre-commit got no --hook-type {kind}: {calls}"
+        );
+    }
+    for name in ["pre-commit", "commit-msg"] {
+        assert!(
+            fs::symlink_metadata(hooks.join(name)).is_err(),
+            "the stale symlink {name} stays"
+        );
+    }
+}
+
+#[test]
+fn doctor_tools_reports_missing_git_hook_types_without_changing_ready() {
+    let r = Repo::new();
+    fs::write(
+        r.root().join(".pre-commit-config.yaml"),
+        "default_install_hook_types: [ pre-commit, commit-msg ]\nrepos: []\n",
+    )
+    .unwrap();
+    let hooks = r.root().join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
+    let missing = json_out(&r.call(&["doctor", "--tools", "--json"]));
+    assert_eq!(
+        missing["git_hooks"],
+        json!({"configured":["pre-commit","commit-msg"],"missing":["commit-msg"]}),
+        "{missing}"
+    );
+    let note = "Git hook not installed: commit-msg. Run bash tools/install-hooks.sh.";
+    assert!(missing["notes"].to_string().contains(note), "{missing}");
+    fs::write(hooks.join("commit-msg"), "#!/bin/sh\n").unwrap();
+    let installed = json_out(&r.call(&["doctor", "--tools", "--json"]));
+    assert_eq!(installed["git_hooks"]["missing"], json!([]), "{installed}");
+    assert!(
+        !installed["notes"].to_string().contains(note),
+        "{installed}"
+    );
+    assert_eq!(missing["ready"], installed["ready"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_launcher_prints_setup_steps_in_the_shape_of_each_client() {
+    use std::io::Write;
+    const TEXT: &str = "Harness not ready. Setup: 1) install Rust (cargo), jq and bash; 2) run bash tools/harness.sh bootstrap; 3) run bash tools/harness.sh doctor --tools, then doctor --fix; 4) run bash tools/install-hooks.sh; 5) Codex only: trust the project and run /hooks. Details: tools/harness-cli/docs/install.md. Verification is unavailable until bootstrap succeeds.";
+    if Command::new("jq").arg("--version").output().is_err() {
+        return;
+    }
+    let r = Repo::new();
+    let launcher = r.root().join("tools/harness.sh");
+    fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
+    let session_start = |client: &str| {
+        let mut child = bash_command()
+            .arg(&launcher)
+            .args(["--client", client, "hook", "session-start"])
+            .env_remove("HARNESS_BIN")
+            .env_remove("HARNESS_STALE_OK")
+            .env_remove("HARNESS_AUTO_BOOTSTRAP")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"{}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{client}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json_out(&out)
+    };
+    for client in ["claude", "codex"] {
+        let v = session_start(client);
+        assert_eq!(v["systemMessage"], TEXT, "{client}: {v}");
+        assert_eq!(
+            v["hookSpecificOutput"]["hookEventName"], "SessionStart",
+            "{client}: {v}"
+        );
+        assert_eq!(
+            v["hookSpecificOutput"]["additionalContext"], TEXT,
+            "{client}: {v}"
+        );
+    }
+    assert_eq!(session_start("cursor"), json!({"additional_context": TEXT}));
+}
+
+#[test]
+fn recount_rewrites_only_the_open_questions_line() {
+    let Some(mut docs) = AuthoredDocuments::new() else {
+        return;
+    };
+    swap(&mut docs.spec, "open_questions: 0", "open_questions: 3");
+    docs.write();
+    let (accepted, _) = docs.script("spec", &["validate", "--kind", "spec", "spec.md"]);
+    assert!(
+        !accepted,
+        "the fixture's wrong counter must fail validation"
+    );
+    let file = docs.dir.path().join("spec.md");
+    let before = fs::read_to_string(&file).unwrap();
+    let (code, out, err) = docs.output("spec", &["recount", "--kind", "spec", "spec.md"]);
+    assert_eq!(code, Some(0), "recount: {out}{err}");
+    assert_eq!(out.trim(), "open_questions: 0");
+    let after = fs::read_to_string(&file).unwrap();
+    let changed: Vec<(&str, &str)> = before
+        .lines()
+        .zip(after.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert_eq!(before.lines().count(), after.lines().count());
+    assert_eq!(changed, [("open_questions: 3", "open_questions: 0")]);
+    let (accepted, out) = docs.script("spec", &["validate", "--kind", "spec", "spec.md"]);
+    assert!(accepted, "{out}");
+}
+
+#[test]
+fn restore_copies_back_the_newest_superseded_document_as_a_draft() {
+    let Some(docs) = AuthoredDocuments::new() else {
+        return;
+    };
+    let dir = docs.dir.path();
+    fs::write(dir.join("intent.md"), &docs.intent).unwrap();
+    // No superseded document: exit 2 with the reason.
+    let (code, out, err) = docs.output("spec", &["restore", "--kind", "spec", "spec.md"]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("no superseded spec document"),
+        "{out}{err}"
+    );
+    fs::create_dir_all(dir.join("superseded")).unwrap();
+    fs::write(
+        dir.join("superseded/spec-20261230T100000Z.md"),
+        format!("{}\nOLDER-MARKER\n", docs.spec),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("superseded/spec-20261230T110000Z.md"),
+        format!("{}\nNEWER-MARKER\n", docs.spec),
+    )
+    .unwrap();
+    let (code, out, err) = docs.output("spec", &["restore", "--kind", "spec", "spec.md"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("restored"), "{out}");
+    let restored = fs::read_to_string(dir.join("spec.md")).unwrap();
+    assert!(restored.contains("NEWER-MARKER"), "{restored}");
+    assert!(!restored.contains("OLDER-MARKER"), "{restored}");
+    assert!(restored.contains("stage: draft"), "{restored}");
+    let (_, hash) = docs.script("spec", &["hash", "intent.md"]);
+    assert!(
+        restored.contains(&format!("intent_checksum: \"{}\"", hash.trim())),
+        "{restored}"
+    );
+    // A second run finds the document in place and refuses.
+    let (code, out, err) = docs.output("spec", &["restore", "--kind", "spec", "spec.md"]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert_eq!(fs::read_to_string(dir.join("spec.md")).unwrap(), restored);
+}
+
 #[test]
 fn repository_settings_cover_every_required_matcher() {
     let root = sdk_root();

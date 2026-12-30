@@ -2,7 +2,6 @@
   "version": 1,
   "completion_profile": "phase",
   "fingerprint_env": [
-    "PATH",
     "CC",
     "CXX",
     "CFLAGS",
@@ -431,7 +430,12 @@
     "clang-tidy",
     "clang-format",
     "c++",
-    "clang++"
+    "clang++",
+    "cargo",
+    "rustc",
+    "ninja",
+    "python3",
+    "prettier"
   ],
   "owned_build_dirs": [
     "build/harness-coverage",

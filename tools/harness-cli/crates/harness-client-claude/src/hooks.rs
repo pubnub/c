@@ -312,6 +312,19 @@ pub fn hook_event(
             };
             let mut prior = prior;
             prior["prompted"] = json!(true);
+            // An identical set of missing entries was already reported: end the turn silently.
+            let digest = (c.hooks.require_task && !task.is_null())
+                .then(|| missing_digest(&completion["missing"]));
+            if digest
+                .as_ref()
+                .is_some_and(|d| prior["reported"].as_str() == Some(d.as_str()))
+            {
+                write_json(&marker, &prior)?;
+                return Ok(0);
+            }
+            if let Some(digest) = digest {
+                prior["reported"] = json!(digest);
+            }
             write_json(&marker, &prior)?;
             if c.hooks.require_task {
                 // Without an active task there is nothing to complete: note it once, never block.
@@ -325,18 +338,38 @@ pub fn hook_event(
                 let plan = bound_plan_hash(root).unwrap_or_else(|| "none".into());
                 let activation = task.as_str().unwrap_or("none");
                 let time = utc_now();
-                let mut reason = format!(
-                    "Task completion evidence is incomplete: {}. Use {launcher} complete. \
-                     Resolve evidence gaps or report blocked work honestly. Plan hash: {plan}. \
-                     Activation digest: {activation}. Evaluated at: {time}.",
-                    completion["missing"]
-                );
+                let wrap = |grouped: &str| {
+                    format!(
+                        "Task completion evidence is incomplete: {grouped}. Use {launcher} complete. \
+                         Resolve evidence gaps or report blocked work honestly. Plan hash: {plan}. \
+                         Activation digest: {activation}. Evaluated at: {time}."
+                    )
+                };
+                let missing: Vec<String> = completion["missing"]
+                    .as_array()
+                    .map(|v| {
+                        v.iter()
+                            .map(|e| e.as_str().map_or_else(|| e.to_string(), str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let comparison = &completion["plan_comparison"];
+                let fixed = wrap("").chars().count();
+                let grouped = group_missing(
+                    &missing,
+                    comparison,
+                    STOP_REASON_LIMIT.saturating_sub(fixed),
+                );
+                let mut reason = wrap(&grouped);
+                // The parts that differ are already in the stale cause; the rest only if it fits.
                 if comparison["changed_fields"]
                     .as_array()
                     .is_some_and(|v| !v.is_empty())
                 {
-                    reason.push_str(&format!(" Plan comparison: {comparison}."));
+                    let suffix = format!(" Plan comparison: {comparison}.");
+                    if reason.chars().count() + suffix.chars().count() <= STOP_REASON_LIMIT {
+                        reason.push_str(&suffix);
+                    }
                 }
                 emit(json!({"decision":"block","reason":reason}));
                 return Ok(0);
@@ -1078,15 +1111,142 @@ fn completion_input_fingerprint(root: &Path, c: &Config) -> Result<Value> {
 /// Reset the baseline for a new user prompt; continuations do not reset the reminder budget.
 /// SessionStart remains the compatibility fallback when UserPromptSubmit is unavailable.
 fn checkpoint(root: &Path, c: &Config, data: &Value) -> Result<()> {
-    write_json(
-        &session_marker(root, data),
-        &json!({
-            "start":completion_input_fingerprint(root, c)?,
-            "task":task_activation(root)?,
-            "drafts":draft_snapshot(root),
-            "prompted":false
-        }),
-    )
+    let marker = session_marker(root, data);
+    // `reported` survives a new turn: it is what the previous Stop already told the engineer.
+    let reported = fs::read(&marker)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .map_or(Value::Null, |prior| prior["reported"].clone());
+    let mut fresh = json!({
+        "start":completion_input_fingerprint(root, c)?,
+        "task":task_activation(root)?,
+        "drafts":draft_snapshot(root),
+        "prompted":false
+    });
+    if !reported.is_null() {
+        fresh["reported"] = reported;
+    }
+    write_json(&marker, &fresh)
+}
+
+/// Digest of a set of missing entries, order-independent: SHA-256 hex of the sorted entries joined
+/// by line ends. Stop compares it with the digest of the last report to avoid repeating it.
+fn missing_digest(missing: &Value) -> String {
+    let mut entries: Vec<String> = missing
+        .as_array()
+        .map(|v| {
+            v.iter()
+                .map(|e| e.as_str().map_or_else(|| e.to_string(), str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    entries.sort();
+    lower_hex(Sha256::digest(entries.join("\n").as_bytes()))
+}
+
+const STOP_REASON_LIMIT: usize = 1500;
+
+/// The missing entries of a completion result in at most `budget` characters, grouped by cause:
+/// plan stale (with the fingerprint parts that differ), unresolved decisions, fresh verification,
+/// planned tests, coverage labels, reviews, other. Causes are numbered and joined by `; `; when
+/// not all fit, the text ends at the last whole cause with `and K more causes`.
+fn group_missing(missing: &[String], comparison: &Value, budget: usize) -> String {
+    const STALE: &str = "plan is stale or modified; regenerate after final changes";
+    const UNRESOLVED: &str = "task has unresolved decisions or coverage gaps";
+    let (mut stale, mut unresolved) = (false, false);
+    let (mut gaps, mut in_gaps) = (0usize, false);
+    let (mut profiles, mut tests, mut labels, mut reviews) =
+        (Vec::<&str>::new(), 0usize, 0usize, 0usize);
+    let mut other: Vec<&str> = vec![];
+    for entry in missing {
+        let entry = entry.as_str();
+        let known = if entry == STALE {
+            stale = true;
+            true
+        } else if entry == UNRESOLVED {
+            unresolved = true;
+            in_gaps = true;
+            continue;
+        } else if let Some(profile) = entry.strip_prefix("missing fresh verification: ") {
+            profiles.push(profile);
+            true
+        } else if entry.contains("planned test") && entry.contains("has no passing junit result") {
+            tests += 1;
+            true
+        } else if entry.starts_with("no passing check produced") {
+            labels += 1;
+            true
+        } else if entry.contains("review") || entry.contains("hook receipts since verification") {
+            reviews += 1;
+            true
+        } else {
+            false
+        };
+        if known {
+            in_gaps = false;
+        } else if in_gaps && entry != "requirements lack passing evidence" {
+            gaps += 1;
+        } else {
+            in_gaps = false;
+            other.push(entry);
+        }
+    }
+    let mut causes: Vec<String> = vec![];
+    if stale {
+        let parts: Vec<&str> = comparison["fingerprint_parts"]
+            .as_array()
+            .map(|v| v.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        causes.push(if parts.is_empty() {
+            STALE.to_owned()
+        } else {
+            format!("{STALE} (parts differ: {})", parts.join(", "))
+        });
+    }
+    if unresolved {
+        causes.push(format!("{UNRESOLVED} ({gaps} gaps)"));
+    }
+    if !profiles.is_empty() {
+        causes.push(format!(
+            "{} profiles lack fresh verification: {}",
+            profiles.len(),
+            profiles.join(", ")
+        ));
+    }
+    if tests > 0 {
+        causes.push(format!("{tests} planned tests have no passing result"));
+    }
+    if labels > 0 {
+        causes.push(format!("{labels} coverage labels have no passing check"));
+    }
+    if reviews > 0 {
+        causes.push(format!("{reviews} review items missing"));
+    }
+    if !other.is_empty() {
+        let mut text = other.iter().take(5).copied().collect::<Vec<_>>().join("; ");
+        if other.len() > 5 {
+            text.push_str(&format!("; and {} more", other.len() - 5));
+        }
+        causes.push(text);
+    }
+    let numbered: Vec<String> = causes
+        .iter()
+        .enumerate()
+        .map(|(i, cause)| format!("{}) {cause}", i + 1))
+        .collect();
+    for take in (0..=numbered.len()).rev() {
+        let mut text = numbered[..take].join("; ");
+        if take < numbered.len() {
+            if take > 0 {
+                text.push_str("; ");
+            }
+            text.push_str(&format!("and {} more causes", numbered.len() - take));
+        }
+        if text.chars().count() <= budget || take == 0 {
+            return text;
+        }
+    }
+    String::new()
 }
 
 /// Workflow stages in approval order; a higher index is a later stage.
@@ -4398,10 +4558,68 @@ fn line_denial(
     if let Some(denial) = harness_cli_denial(root, c, command, in_manifest)? {
         return Ok(Some(denial));
     }
-    if attempt_not_literal(command, &c.hooks.tool_guard.wrappers, 0) {
+    let wrappers = &c.hooks.tool_guard.wrappers;
+    if option_not_literal(command, wrappers, 0, "task-attempt", "--extend") {
         return Ok(Some(Denial::of("repair-extend", REPAIR_EXTEND)));
     }
+    if option_not_literal(command, wrappers, 0, "task-open", "--replace") {
+        return Ok(Some(Denial::of("replace-literal", REPLACE_PRUNE_LITERAL)));
+    }
+    if option_not_literal(command, wrappers, 0, "prune", "--apply") {
+        return Ok(Some(Denial::of("prune-literal", REPLACE_PRUNE_LITERAL)));
+    }
+    if replaces_active_task(root, command) {
+        return Ok(Some(Denial::of("replace-same-task", REPLACE_SAME_TASK)));
+    }
     Ok(suffix_denial(root, c, command, in_manifest)?.or(yielding))
+}
+
+const REPLACE_SAME_TASK: &str = "Drop --replace: refreshing the open task needs no flag. --replace is only for switching to another task.";
+const REPLACE_PRUNE_LITERAL: &str = "Write task-open and prune options literally, without quotes, escapes or variables: the host must see --replace or --apply to ask.";
+
+/// Whether a literal `task-open` clause of `command` passes `--replace` with the `--input` of the
+/// active task of this checkout (rule `replace-same-task`). The input is compared as
+/// `other_active_task` compares it: canonical paths.
+fn replaces_active_task(root: &Path, command: &str) -> bool {
+    let Ok(bytes) = std::fs::read(harness_core::state::directory(root).join("active-task.json"))
+    else {
+        return false;
+    };
+    let Ok(active) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    let Some(named) = active["input"].as_str() else {
+        return false;
+    };
+    let Ok(active_input) = harness_core::paths::canonicalize(named) else {
+        return false;
+    };
+    raw_segments(command).iter().any(|words| {
+        let plain: Vec<String> = words.iter().map(|w| raw_unquoted(w)).collect();
+        let Some(at) = plain.iter().position(|w| w == "task-open") else {
+            return false;
+        };
+        let rest = &plain[at + 1..];
+        if !rest.iter().any(|w| w == "--replace") {
+            return false;
+        }
+        let input = rest.iter().enumerate().find_map(|(i, w)| {
+            if w == "--input" {
+                rest.get(i + 1).cloned()
+            } else {
+                w.strip_prefix("--input=").map(str::to_owned)
+            }
+        });
+        input.is_some_and(|input| {
+            let path = Path::new(&input);
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            };
+            harness_core::paths::canonicalize(path).is_ok_and(|p| p == active_input)
+        })
+    })
 }
 
 const REPAIR_EXTEND: &str = "Write task-attempt options literally, without quotes, escapes or variables: only the engineer may extend a blocked repair, and the host must see --extend to ask.";
@@ -4518,7 +4736,24 @@ fn literal_option(word: &str) -> bool {
 /// could expand to `task-attempt`. `--extend` is refused in a nested script and in a clause that
 /// does not start with `bash tools/harness.sh task-attempt`, the text of the host rule that asks
 /// the engineer. Fails closed: over-denial is the accepted cost.
-fn attempt_not_literal(command: &str, wrappers: &[String], depth: usize) -> bool {
+fn option_not_literal(
+    command: &str,
+    wrappers: &[String],
+    depth: usize,
+    name: &str,
+    option: &str,
+) -> bool {
+    let short = &option[..option.len().min(5)];
+    // `task-attempt` keeps the strict reading of every option; the others the narrow one.
+    let narrow = name != "task-attempt";
+    const VALUE_OPTIONS: [&str; 6] = [
+        "--input",
+        "--plan",
+        "--reviews-dir",
+        "--keep",
+        "--id",
+        "--summary",
+    ];
     let Ok(clauses) = crate::command_policy::clauses(command) else {
         return false;
     };
@@ -4527,26 +4762,28 @@ fn attempt_not_literal(command: &str, wrappers: &[String], depth: usize) -> bool
         for words in clause_readings(clause, wrappers) {
             if let Some(rest) = crate::command_policy::harness_invocation(&words) {
                 match crate::command_policy::harness_command(rest) {
-                    Some(word) if word == "task-attempt" => found = true,
+                    Some(word) if word == name => found = true,
                     Some(word) if word.contains('$') || word.contains('`') => return true,
                     _ => {}
                 }
             }
             for script in crate::command_policy::nested_scripts(&words, wrappers) {
                 if depth >= 3 {
-                    if script.contains("attempt") {
+                    if script.contains(name.strip_prefix("task-").unwrap_or(name)) {
                         return true;
                     }
-                } else if attempt_not_literal(&script, wrappers, depth + 1) {
+                } else if option_not_literal(&script, wrappers, depth + 1, name, option) {
                     return true;
                 }
             }
             if let Some(run) = crate::command_policy::harness_run_argv(&words) {
                 if depth >= 3
-                    || attempt_not_literal(
+                    || option_not_literal(
                         &crate::command_policy::join_words(&run),
                         wrappers,
                         depth + 1,
+                        name,
+                        option,
                     )
                 {
                     return true;
@@ -4566,8 +4803,8 @@ fn attempt_not_literal(command: &str, wrappers: &[String], depth: usize) -> bool
     if depth == 0
         && (all_segments.len() > 1 || command.contains('`'))
         && all_segments.iter().any(|words| {
-            words.iter().any(|w| raw_unquoted(w) == "task-attempt")
-                && words.iter().any(|w| raw_unquoted(w).starts_with("--ext"))
+            words.iter().any(|w| raw_unquoted(w) == name)
+                && words.iter().any(|w| raw_unquoted(w).starts_with(short))
         })
     {
         return true;
@@ -4577,7 +4814,7 @@ fn attempt_not_literal(command: &str, wrappers: &[String], depth: usize) -> bool
     }
     let segments: Vec<Vec<String>> = raw_segments(command)
         .into_iter()
-        .filter(|words| words.iter().any(|w| raw_unquoted(w) == "task-attempt"))
+        .filter(|words| words.iter().any(|w| raw_unquoted(w) == name))
         .collect();
     if segments.is_empty() {
         return true;
@@ -4585,8 +4822,36 @@ fn attempt_not_literal(command: &str, wrappers: &[String], depth: usize) -> bool
     segments.iter().any(|words| {
         let mut after_command = false;
         let mut extends = false;
+        let mut previous = String::new();
         for word in words {
             let plain = raw_unquoted(word);
+            if narrow {
+                // `task-open` and `prune` are refused only when the command could carry the flag
+                // in a hidden spelling: the flag with quotes or escapes, a bare variable or
+                // substitution where an option may stand, or an expanding option word.
+                if after_command {
+                    let value_of_option = VALUE_OPTIONS.contains(&previous.as_str());
+                    let own_value = VALUE_OPTIONS
+                        .iter()
+                        .any(|opt| plain.starts_with(&format!("{opt}=")));
+                    if plain == option {
+                        if word != option {
+                            return true;
+                        }
+                        extends = true;
+                    } else if !value_of_option
+                        && !own_value
+                        && (plain.starts_with('$')
+                            || plain.starts_with('`')
+                            || (plain.starts_with('-') && raw_expands(word)))
+                    {
+                        return true;
+                    }
+                }
+                previous = plain.clone();
+                after_command |= plain == name;
+                continue;
+            }
             if raw_expands(word) {
                 return true;
             }
@@ -4594,14 +4859,14 @@ fn attempt_not_literal(command: &str, wrappers: &[String], depth: usize) -> bool
                 if !literal_option(word) {
                     return true;
                 }
-                extends |= word == "--extend";
+                extends |= word == option;
             }
-            after_command |= plain == "task-attempt";
+            after_command |= plain == name;
         }
         let host_reads = words.len() >= 3
             && words[0] == "bash"
             && words[1] == "tools/harness.sh"
-            && words[2] == "task-attempt";
+            && words[2] == name;
         extends && (depth > 0 || !host_reads)
     })
 }

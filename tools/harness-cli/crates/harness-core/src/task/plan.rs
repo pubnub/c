@@ -6,7 +6,7 @@
 use super::{assessment::assess, contract::Contract, documents, proof::resolve};
 use crate::{
     config::{document, policy_digest as digest, select},
-    evidence::{base_commit, fingerprint},
+    evidence::{base_commit, fingerprint, fingerprint_parts},
     model::Config,
     Result,
 };
@@ -32,6 +32,7 @@ pub(super) fn build(root: &Path, c: &Config, task: &Contract, input: &str) -> Re
         "baseline": base_commit(root, Some(&task.baseline))?,
         "checkout": root,
         "source_fingerprint": fingerprint(root, c)?,
+        "source_fingerprint_parts": fingerprint_parts(root, c)?,
         "profiles": task.profiles,
         "required_stages": stages,
         "review_scopes": task.review_scopes,
@@ -56,9 +57,31 @@ pub(super) fn comparison(saved: &Value, current: &Value) -> Value {
         .into_iter()
         .filter(|key| saved.get(*key) != current.get(*key))
         .collect();
+    // Part names only: digests and values never leave the plan.
+    let parts = match saved
+        .get("source_fingerprint_parts")
+        .and_then(Value::as_object)
+    {
+        Some(old) => {
+            let new = current
+                .get("source_fingerprint_parts")
+                .and_then(Value::as_object);
+            let names: BTreeSet<&String> = old
+                .keys()
+                .chain(new.into_iter().flat_map(|n| n.keys()))
+                .collect();
+            names
+                .into_iter()
+                .filter(|name| old.get(*name) != new.and_then(|n| n.get(*name)))
+                .cloned()
+                .collect()
+        }
+        None => Vec::new(),
+    };
     json!({
         "saved_hash": saved["plan_hash"],
         "current_hash": current["plan_hash"],
         "changed_fields": changed,
+        "fingerprint_parts": parts,
     })
 }

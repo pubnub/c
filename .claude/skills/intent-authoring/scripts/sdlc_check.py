@@ -1211,6 +1211,54 @@ def cmd_reopen(args):
     return 0
 
 
+def count_open_items(kind, path):
+    """Open questions of a document, counted as validate counts them."""
+    text, fm, body, _ = load(path)
+    if kind == "intent":
+        r_ids, ac_ids, open_a = validate_intent_a(text, fm, [])
+        open_b = validate_intent_b(text, fm, r_ids, ac_ids, []) if ENG_RE.search(text) else 0
+        return open_a + open_b
+    _, b = sections(body)
+    if kind == "spec":
+        return check_questions(b.get("S16", ""), "SOQ", ["engineer", "intent-owner", "other-team"],
+                               [], "S16")
+    return check_questions(b.get("P9", ""), "POQ", ["engineer", "spec", "intent-owner"], [], "P9")
+
+
+def cmd_recount(args):
+    count = count_open_items(args.kind, args.file)
+    text = update_field(read(args.file), "open_questions", str(count))
+    replace_document(args.file, encoded_candidate(args.file, text))
+    print("open_questions: %d" % count)
+    return 0
+
+
+def cmd_restore(args):
+    path = Path(args.file)
+    pattern = re.compile(r"^%s-(.+)\.md$" % args.kind)
+    stamped = sorted(
+        (m.group(1), p)
+        for p in (path.parent / "superseded").glob("*.md")
+        for m in [pattern.match(p.name)] if m
+    )
+    if not stamped:
+        print("no superseded %s document" % args.kind, file=sys.stderr)
+        return 2
+    if path.exists() and path.stat().st_size > 0:
+        print("%s document exists; reopen or remove it first" % args.kind, file=sys.stderr)
+        return 2
+    path.write_bytes(stamped[-1][1].read_bytes())
+    heading, label = APPROVALS[args.kind]
+    text = update_field(read(path), "stage", "draft")
+    text = update_approval(text, heading, label)
+    path.write_bytes(encoded_candidate(path, text))
+    linked = cmd_link(argparse.Namespace(kind=args.kind, file=args.file, base_dir=None))
+    if linked:
+        return linked
+    print("restored")
+    return 0
+
+
 def cmd_publish(args):
     data = Path(args.file).read_bytes()
     if hashlib.sha256(data).hexdigest() != args.preview_digest:
@@ -1286,13 +1334,20 @@ def main():
             command.add_argument("--base-dir")
         else:
             command.add_argument("--part", choices=["A", "B"])
+    for name in ("recount", "restore"):
+        command = sub.add_parser(name)
+        command.add_argument("--kind", required=True,
+                             choices=["intent", "spec", "plan"] if name == "recount"
+                             else ["spec", "plan"])
+        command.add_argument("file")
     a = p.parse_args()
-    if a.cmd in ("finalize", "reopen", "digest", "publish"):
+    if a.cmd in ("finalize", "reopen", "digest", "publish", "recount", "restore"):
         try:
             if a.cmd == "digest":
                 print(document_digest(a.file))
                 return 0
-            return {"finalize": cmd_finalize, "reopen": cmd_reopen, "publish": cmd_publish}[a.cmd](a)
+            return {"finalize": cmd_finalize, "reopen": cmd_reopen, "publish": cmd_publish,
+                    "recount": cmd_recount, "restore": cmd_restore}[a.cmd](a)
         except (ValueError, OSError) as exc:
             print("error: %s" % exc, file=sys.stderr)
             return 1

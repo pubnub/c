@@ -1377,7 +1377,8 @@ fn repository_selection_and_client_identity_are_bound() {
         .output()
         .unwrap();
     assert!(o.status.success());
-    assert_eq!(json_out(&r.call(&["status"]))["fresh"], false);
+    // The client identity no longer decides freshness; the record carries it as `client`.
+    assert_eq!(json_out(&r.call(&["status"]))["fresh"], true);
     r.config["repository_adapter"] = json!("missing");
     r.save();
     assert!(!r.call(&["verify"]).status.success());
@@ -9602,9 +9603,11 @@ fn stop_block_reason_carries_plan_hash_activation_and_time() {
         "{reason}"
     );
     let completion = json_out(&r.call(&["complete", "--json"]));
-    let missing = serde_json::to_string(&completion["missing"]).unwrap();
-    assert!(reason.contains(&missing), "{reason}");
-    assert!(reason.contains("Plan comparison:"), "{reason}");
+    assert!(
+        reason.contains("1) plan is stale or modified"),
+        "grouped causes missing: {reason}"
+    );
+    assert!(reason.chars().count() <= 1500, "{reason}");
     assert_ne!(
         completion["plan_comparison"]["saved_hash"],
         completion["plan_comparison"]["current_hash"]
@@ -9619,6 +9622,280 @@ fn stop_block_reason_carries_plan_hash_activation_and_time() {
         reason.contains("Task completion evidence is incomplete"),
         "{reason}"
     );
+}
+
+/// PATH with `extra` first, then the fixture's own prefix and the host PATH.
+fn path_with(r: &Repo, extra: &std::path::Path) -> std::ffi::OsString {
+    let mut dirs = vec![extra.to_path_buf()];
+    dirs.extend(r.path_prefix.clone());
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    std::env::join_paths(dirs).unwrap()
+}
+
+/// One CLI call as another caller: `client` names the client adapter and `extra` is put first on PATH.
+fn call_as(r: &Repo, client: &str, extra: &std::path::Path, args: &[&str]) -> Output {
+    r.command()
+        .args(args)
+        .env("HARNESS_CLIENT", client)
+        .env("PATH", path_with(r, extra))
+        .output()
+        .unwrap()
+}
+
+/// `plan_json` of `task-plan` for the fixture task, written to `.git/harness/NAME.json`.
+fn plan_as(r: &Repo, client: &str, extra: &std::path::Path, name: &str) -> Value {
+    let output = r.root.join(format!(".git/harness/{name}.json"));
+    let o = call_as(
+        r,
+        client,
+        extra,
+        &[
+            "task-plan",
+            "--input",
+            r.task().to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", printed(&o));
+    serde_json::from_slice(&fs::read(output).unwrap()).unwrap()
+}
+
+/// A fixture whose policy lists one tool, found through the fixture's PATH prefix.
+fn listed_tool_repo() -> (Repo, tempfile::TempDir, PathBuf) {
+    let mut r = Repo::new();
+    let tools = tempfile::tempdir().unwrap();
+    let tool = tools.path().join("listed-tool");
+    fs::write(&tool, "#!/bin/sh\n# first\n").unwrap();
+    r.path_prefix = Some(harness_core::paths::canonicalize(tools.path()).unwrap());
+    r.config["hooks"]["require_task"] = json!(true);
+    r.config["fingerprint_tools"] = json!(["listed-tool"]);
+    r.save();
+    (r, tools, tool)
+}
+
+#[test]
+fn stop_and_complete_agree_when_only_path_and_client_differ() {
+    let mut r = Repo::new();
+    r.config["hooks"]["require_task"] = json!(true);
+    r.save();
+    prompt_start(&r, "agree");
+    completed_task(&r);
+    let extra = tempfile::tempdir().unwrap();
+    let input = json!({"session_id":"agree","stop_hook_active":false,"transcript_path":null,"cwd":r.root,"model":"model-x","permission_mode":"default","turn_id":"t1"});
+    let mut p = r
+        .command()
+        .args(["hook", "stop"])
+        .env("HARNESS_CLIENT", "codex")
+        .env("PATH", path_with(&r, extra.path()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    p.stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let stop = p.wait_with_output().unwrap();
+    // The same state, judged from the shell the engineer uses, is complete.
+    let complete = json_out(&r.call(&["complete", "--json"]));
+    assert_eq!(complete["complete"], true, "{complete}");
+    assert_eq!(
+        stop_block(&stop),
+        None,
+        "Stop blocked where complete is true; only PATH and the client name differ"
+    );
+    let again = json_out(&call_as(&r, "codex", extra.path(), &["complete", "--json"]));
+    assert_eq!(again["complete"], true, "{again}");
+}
+
+#[test]
+fn a_replaced_listed_tool_makes_stop_block_and_names_the_tool_part() {
+    let (r, _tools, tool) = listed_tool_repo();
+    prompt_start(&r, "replaced");
+    completed_task(&r);
+    fs::write(&tool, "#!/bin/sh\n# replaced with other bytes\n").unwrap();
+    let reason = stop_hook(&r, "replaced").expect("a replaced listed tool must block Stop");
+    assert!(reason.contains("plan is stale"), "{reason}");
+    let complete = json_out(&r.call(&["complete", "--json"]));
+    let comparison = &complete["plan_comparison"];
+    assert!(
+        comparison["changed_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("source_fingerprint")),
+        "{comparison}"
+    );
+    assert!(
+        comparison["fingerprint_parts"]
+            .as_array()
+            .is_some_and(|parts| parts.contains(&json!("tool:listed-tool"))),
+        "fingerprint_parts must name the replaced tool: {comparison}"
+    );
+}
+
+#[test]
+fn source_fingerprint_ignores_path_and_client_name() {
+    let r = Repo::new();
+    r.prepare();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = plan_as(&r, "claude", one.path(), "plan-claude");
+    let second = plan_as(&r, "codex", two.path(), "plan-codex");
+    assert_eq!(
+        first["source_fingerprint"], second["source_fingerprint"],
+        "the fingerprint depends on the client name or on PATH"
+    );
+}
+
+#[test]
+fn source_fingerprint_changes_when_a_listed_tool_is_replaced() {
+    let (r, tools, tool) = listed_tool_repo();
+    r.prepare();
+    let before = plan_as(&r, "claude", tools.path(), "plan-before");
+    fs::write(
+        &tool,
+        "#!/bin/sh\n# replaced with a longer text of other bytes\n",
+    )
+    .unwrap();
+    let after = plan_as(&r, "claude", tools.path(), "plan-after");
+    assert_ne!(before["source_fingerprint"], after["source_fingerprint"]);
+    let parts = |plan: &Value| plan["source_fingerprint_parts"].as_object().cloned();
+    let (before, after) = (
+        parts(&before).expect("the plan record must store source_fingerprint_parts"),
+        parts(&after).expect("the plan record must store source_fingerprint_parts"),
+    );
+    let differing: Vec<&String> = before
+        .keys()
+        .filter(|key| before[*key] != after[*key])
+        .collect();
+    assert_eq!(differing, ["tool:listed-tool"]);
+}
+
+#[test]
+fn verification_record_names_its_client_and_the_client_does_not_decide_freshness() {
+    let r = Repo::new();
+    r.prepare();
+    let folder = r.root.join(".git/harness/tasks/fixture");
+    fs::create_dir_all(&folder).unwrap();
+    write_docs(&folder, &["intent", "spec", "plan"]);
+    let mut task: Value = serde_json::from_slice(&fs::read(r.task()).unwrap()).unwrap();
+    task["approvals"] = approvals_of(&r, &folder, &["intent", "spec", "plan"]);
+    save_task(&r, &r.task(), &task);
+    let none = tempfile::tempdir().unwrap();
+    let as_codex = |args: &[&str]| call_as(&r, "codex", none.path(), args);
+    let reviews = r.root.join(".git/harness/reviews");
+    plan_as(&r, "codex", none.path(), "plan");
+    let opened = as_codex(&[
+        "task-open",
+        "--input",
+        r.task().to_str().unwrap(),
+        "--plan",
+        r.plan().to_str().unwrap(),
+        "--reviews-dir",
+        reviews.to_str().unwrap(),
+    ]);
+    assert!(opened.status.success(), "{}", printed(&opened));
+    let verified = as_codex(&["task-verify"]);
+    assert!(verified.status.success(), "{}", printed(&verified));
+    let run = last_run_id(&r);
+    let record: Value = serde_json::from_slice(
+        &fs::read(
+            r.root
+                .join(".git/harness/runs")
+                .join(&run)
+                .join("verify.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["client"], "codex", "{record}");
+    let complete = json_out(&call_as(&r, "claude", none.path(), &["complete", "--json"]));
+    assert!(
+        !complete["missing"]
+            .to_string()
+            .contains("fresh verification"),
+        "the record of another client was judged stale: {complete}"
+    );
+}
+
+#[test]
+fn plan_comparison_lists_fingerprint_parts_without_values() {
+    const SECRET: &str = "env-value-that-must-not-print";
+    let (mut r, _tools, tool) = listed_tool_repo();
+    r.config["fingerprint_env"] = json!(["HX_PART_ENV"]);
+    r.save();
+    r.prepare();
+    fs::write(&tool, "#!/bin/sh\n# replaced with other bytes\n").unwrap();
+    let o = r
+        .command()
+        .args(["complete", "--json"])
+        .env("HX_PART_ENV", SECRET)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!text.contains(SECRET), "a value was printed: {text}");
+    let comparison = json_out(&o)["plan_comparison"].clone();
+    assert_eq!(
+        comparison["fingerprint_parts"],
+        json!(["env:HX_PART_ENV", "tool:listed-tool"]),
+        "{comparison}"
+    );
+}
+
+#[test]
+fn stop_reason_groups_causes_and_stays_within_the_bound() {
+    let mut r = Repo::new();
+    r.config["hooks"]["require_task"] = json!(true);
+    r.save();
+    let mut plan = String::from(
+        "# Plan\n\n## Edit paths\n\n- src/\n- lib/\n- tests/\n- docs/\n- pkg/\n- tools/\n\n## Red targets\n\n| Requirement | CTest test | Expected failure |\n|---|---|---|\n",
+    );
+    // A red baseline for every planned test, so that the plan is ready and can be opened.
+    let iteration = r.root.join(".git/harness/iterations/iteration-fixture");
+    fs::create_dir_all(&iteration).unwrap();
+    let mut junit = String::from("<testsuite tests=\"40\" errors=\"0\">");
+    let mut baseline = String::from(
+        "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n",
+    );
+    for n in 1..=40 {
+        plan.push_str(&format!("| R1 | t_{n:02} | fails |\n"));
+        junit.push_str(&format!(
+            "<testcase name=\"t_{n:02}\"><failure message=\"x\"/></testcase>"
+        ));
+        baseline.push_str(&format!(
+            "| R1 | t_{n:02} | failed as expected | iteration-fixture | test_case_rejects_moved_member |\n"
+        ));
+    }
+    junit.push_str("</testsuite>");
+    fs::write(iteration.join("t-test.xml"), junit).unwrap();
+    fs::write(
+        iteration.join("test.stdout.log"),
+        "[  FAILED  ] test_case_rejects_moved_member\n",
+    )
+    .unwrap();
+    bind_run_to_tree(&r, &iteration.join("iteration.json"));
+    fs::write(r.root.join(".git/harness/red-baseline.md"), baseline).unwrap();
+    prompt_start(&r, "grouped");
+    r.prepare_with(
+        &plan,
+        json!([{"id":"R1","outcome":"Selected behavior passes","evidence_required":["unit-tests"]}]),
+    );
+    fs::write(r.root.join("src/example.py"), "# changed\n").unwrap();
+    let reason = stop_hook(&r, "grouped").expect("an incomplete task must block Stop");
+    assert!(
+        reason.chars().count() <= 1500,
+        "{} characters: {reason}",
+        reason.chars().count()
+    );
+    assert_eq!(reason.matches("40 planned tests").count(), 1, "{reason}");
+    assert_eq!(
+        reason.matches("plan is stale or modified").count(),
+        1,
+        "{reason}"
+    );
+    assert!(reason.contains("Plan hash:"), "{reason}");
 }
 
 #[test]
@@ -16900,6 +17177,132 @@ fn task_attempt_extend_must_be_written_literally() {
     ] {
         let (decision, reason) = bash_decision(&r, &command);
         assert_ne!(decision, "deny", "{command}: {reason}");
+    }
+}
+
+const REPLACE_SAME_TASK: &str = "Drop --replace: refreshing the open task needs no flag. --replace is only for switching to another task.";
+const REPLACE_PRUNE_LITERAL: &str = "Write task-open and prune options literally, without quotes, escapes or variables: the host must see --replace or --apply to ask.";
+
+/// Rule of the newest hook decision.
+fn last_rule(r: &Repo) -> String {
+    last_decision_rule_and_id(r).0
+}
+
+#[test]
+fn task_open_refreshes_the_active_task_without_replace() {
+    let r = Repo::new();
+    r.prepare();
+    let pointer = r.root.join(".git/harness/active-task.json");
+    let before = fs::read(&pointer).unwrap();
+    // A refresh of the open task with the same input needs no flag.
+    r.replan();
+    assert_ne!(
+        fs::read(&pointer).unwrap(),
+        before,
+        "refresh rewrote nothing"
+    );
+    // Another task still needs --replace.
+    let other = r.root.join(".git/harness/other");
+    fs::create_dir_all(&other).unwrap();
+    let task = other.join("task.json");
+    fs::copy(r.task(), &task).unwrap();
+    fs::write(other.join("plan.md"), portable_plan(PLAN_MD)).unwrap();
+    let plan = other.join("plan.json");
+    let planned = r.call(&[
+        "task-plan",
+        "--input",
+        task.to_str().unwrap(),
+        "--output",
+        plan.to_str().unwrap(),
+    ]);
+    assert!(planned.status.success());
+    let refused = r.call(&[
+        "task-open",
+        "--input",
+        task.to_str().unwrap(),
+        "--plan",
+        plan.to_str().unwrap(),
+        "--reviews-dir",
+        other.join("reviews").to_str().unwrap(),
+    ]);
+    assert!(
+        !refused.status.success(),
+        "another task opened without --replace"
+    );
+}
+
+#[test]
+fn hook_refuses_replace_for_the_active_task() {
+    let r = Repo::new();
+    r.prepare();
+    let other = r.root.join(".git/harness/other");
+    fs::create_dir_all(&other).unwrap();
+    fs::copy(r.task(), other.join("task.json")).unwrap();
+    let tail = format!(
+        "--plan {} --reviews-dir {} --replace",
+        shell_word(&r.plan()),
+        shell_word(&r.root.join(".git/harness/reviews"))
+    );
+    let same = format!(
+        "bash tools/harness.sh task-open --input {} {tail}",
+        shell_word(&r.task())
+    );
+    let (decision, reason) = bash_decision(&r, &same);
+    assert_eq!(decision, "deny", "{same}: {reason}");
+    assert_eq!(reason, REPLACE_SAME_TASK, "{same}");
+    assert_eq!(last_rule(&r), "replace-same-task", "{same}");
+    // Switching to another task is the purpose of --replace; the hook leaves it to the host.
+    let switch = format!(
+        "bash tools/harness.sh task-open --input {} {tail}",
+        shell_word(&other.join("task.json"))
+    );
+    let (decision, reason) = bash_decision(&r, &switch);
+    assert_ne!(decision, "deny", "{switch}: {reason}");
+}
+
+#[test]
+fn hook_refuses_non_literal_replace_and_apply() {
+    let r = Repo::new();
+    let open = "bash tools/harness.sh task-open --input T --plan P --reviews-dir D";
+    let prune = "bash tools/harness.sh prune";
+    let refused = [
+        (format!("{open} \"--replace\""), "replace-literal"),
+        (format!("{open} --repl\\ace"), "replace-literal"),
+        (format!("X=--replace; {open} $X"), "replace-literal"),
+        (format!("sh -c '{open} --repl\"\"ace'"), "replace-literal"),
+        (format!("{prune} \"--apply\""), "prune-literal"),
+        (format!("{prune} --app\\ly"), "prune-literal"),
+        (format!("X=--apply; {prune} $X"), "prune-literal"),
+        (format!("sh -c '{prune} --app\"\"ly'"), "prune-literal"),
+    ];
+    for (command, rule) in &refused {
+        let (decision, reason) = bash_decision(&r, command);
+        assert_eq!(decision, "deny", "{command}: {reason}");
+        assert_eq!(reason, REPLACE_PRUNE_LITERAL, "{command}");
+        assert_eq!(&last_rule(&r), rule, "{command}");
+    }
+    // The literal spelling is left to the host rule, which asks.
+    let literal = format!("{prune} --apply");
+    let (decision, reason) = bash_decision(&r, &literal);
+    assert_ne!(decision, "deny", "{literal}: {reason}");
+}
+
+#[test]
+fn hook_allows_quoted_task_open_and_prune_without_the_flag() {
+    let r = Repo::new();
+    let allowed = [
+        "bash tools/harness.sh task-open --input \"$T\" --plan \"$P\" --reviews-dir \"$D\"",
+        "bash tools/harness.sh task-open --input '/a/b c/task.json' --plan /p --reviews-dir /r",
+        "bash tools/harness.sh prune --keep 3",
+        "bash tools/harness.sh prune --json",
+    ];
+    for command in allowed {
+        let (decision, reason) = bash_decision(&r, command);
+        let rule = last_rule(&r);
+        assert!(
+            !(decision == "deny" && (rule == "replace-literal" || rule == "prune-literal")),
+            "{command}: {rule}: {reason}"
+        );
     }
 }
 
@@ -25662,6 +26065,34 @@ fn a_repeated_stop_still_closes_the_turn() {
 }
 
 #[test]
+fn stop_does_not_repeat_an_identical_report() {
+    let mut r = Repo::new();
+    r.config["hooks"]["require_task"] = json!(true);
+    r.save();
+    let source = r.root.join("src/example.py");
+    prompt_start(&r, "repeat");
+    r.prepare();
+    fs::write(&source, "# turn one\n").unwrap();
+    let first = stop_hook(&r, "repeat").expect("the first report of a missing set must block");
+    // Second turn, same missing set: the engineer has seen it, so the turn ends.
+    prompt_start(&r, "repeat");
+    fs::write(&source, "# turn two\n").unwrap();
+    assert_eq!(
+        stop_hook(&r, "repeat"),
+        None,
+        "an identical report was repeated; first report: {first}"
+    );
+    // Third turn, changed set (the plan is regenerated, so it is no longer stale): block again.
+    prompt_start(&r, "repeat");
+    fs::write(&source, "# turn three\n").unwrap();
+    r.replan();
+    assert!(
+        stop_hook(&r, "repeat").is_some(),
+        "a changed missing set must block once"
+    );
+}
+
+#[test]
 fn prompt_and_stop_hooks_store_turn_rows() {
     let r = Repo::new();
     r.hook("prompt-start", json!({"session_id":"s1","prompt":"go"}));
@@ -26500,12 +26931,12 @@ fn cursor_answer(o: &Output) -> Value {
     values[0].clone()
 }
 
-/// Reason of a Cursor `preToolUse` denial; none for `permission: allow`.
+/// Reason of a Cursor `preToolUse` denial; none for an empty answer.
 fn cursor_denial(o: &Output) -> Option<String> {
     let answer = cursor_answer(o);
     match answer["permission"].as_str() {
         Some("deny") => Some(answer["agent_message"].as_str().unwrap().to_owned()),
-        Some("allow") => None,
+        None if answer == json!({}) => None,
         _ => panic!("no permission: {answer}"),
     }
 }
@@ -26558,7 +26989,7 @@ fn cursor_subagent_call_is_judged_with_the_role_of_its_task() {
         "pre-tool",
         json!({"hook_event_name":"preToolUse","tool_name":"Task","tool_use_id":"task-1","tool_input":{"subagent_type":"writer","prompt":"p","description":"d","run_in_background":false}}),
     );
-    assert_eq!(cursor_answer(&task), json!({"permission":"allow"}));
+    assert_eq!(cursor_answer(&task), json!({}));
     assert!(cursor_denial(&cursor_write(&r, "src/example.py", Some("task-1"))).is_none());
     // A type stored at the start of the subagent: a read-only role may not write.
     let started = cursor_hook(
@@ -26609,7 +27040,7 @@ fn cursor_shell_command_is_denied_with_the_reason_of_claude() {
         "pre-tool",
         json!({"hook_event_name":"preToolUse","tool_name":"Shell","tool_use_id":"u2","tool_input":{"command":"git status --short","cwd":"","timeout":30000}}),
     );
-    assert_eq!(cursor_answer(&allowed), json!({"permission":"allow"}));
+    assert_eq!(cursor_answer(&allowed), json!({}));
     // A deletion is judged as a shell command.
     let deleted = cursor_hook(
         &r,
@@ -26671,6 +27102,36 @@ fn cursor_session_start_prompt_and_stop_answer_in_the_words_of_cursor() {
         json!({"followup_message":reason})
     );
     assert!(stop("cu1", 0).stdout.is_empty());
+}
+
+/// A pre-tool call that no rule denies is answered without a permission decision: Cursor gets an
+/// empty object, Claude and Codex get no `allow` or `ask`.
+#[test]
+fn no_denial_becomes_an_empty_answer() {
+    let r = Repo::new();
+    let file = r.root.join("README.md");
+    let cursor = cursor_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"preToolUse","tool_name":"Read","tool_use_id":"u1","tool_input":{"file_path":file}}),
+    );
+    assert_eq!(cursor_answer(&cursor), json!({}));
+    let claude = r.hook(
+        "pre-tool",
+        json!({"tool_name":"Read","tool_input":{"file_path":file}}),
+    );
+    let codex = codex_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_use_id":"u2","tool_input":{"file_path":file}}),
+    );
+    for (client, o) in [("claude", &claude), ("codex", &codex)] {
+        assert!(o.status.success(), "{client}");
+        for v in stdout_values(o) {
+            let decision = &v["hookSpecificOutput"]["permissionDecision"];
+            assert!(decision != "allow" && decision != "ask", "{client}: {v}");
+        }
+    }
 }
 
 /// Write a Cursor subagent transcript whose last assistant text is `text`, where Cursor keeps it
@@ -27190,7 +27651,7 @@ fn cursor_hook_event_answers_as_the_word_of_the_event_name() {
     // Guard: the fixture makes the events answer, so the comparison below compares something.
     assert!(words[0].0.contains("additional_context"), "{words:?}");
     assert!(words[2].0.contains("\"permission\":\"deny\""), "{words:?}");
-    assert!(words[3].0.contains("\"permission\":\"allow\""), "{words:?}");
+    assert_eq!(words[3].0.trim(), "{}", "{words:?}");
     assert!(words[7].0.contains("followup_message"), "{words:?}");
     assert!(words.iter().all(|(_, code)| *code == Some(0)), "{words:?}");
     assert!(

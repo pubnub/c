@@ -22,8 +22,10 @@ improvise sections. When this file and your own judgment disagree, this file win
 - `references/sections.md` — required content per section, environment profiles, severity anchors.
   Read it in Step 3.
 - `scripts/sdlc_check.py` — shared checks for intent, spec and plan: `validate`, `freeze`, `gate`,
-  `link`, `hash`, `digest`, `publish`, `finalize`, `reopen`, and `severity`. Identical copy in
-  intent-authoring, spec-authoring and plan-authoring. Python 3.8+, standard library only.
+  `link`, `hash`, `digest`, `publish`, `finalize`, `reopen`, `severity`, `recount` (sets the
+  `open_questions` counter from the open items) and `restore` (brings back a superseded spec or
+  plan). Identical copy in intent-authoring, spec-authoring and plan-authoring. Python 3.8+,
+  standard library only.
 - `scripts/document_approval.py` — approval, digest and publish helpers that `sdlc_check.py`
   imports; not run on its own. Identical copy in the same three skills.
 - `examples/approved-sdk-intent.md` — short valid approved example. Format only, never content.

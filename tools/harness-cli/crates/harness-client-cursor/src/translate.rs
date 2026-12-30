@@ -232,7 +232,7 @@ pub(crate) fn denial(answers: &[Value]) -> Option<&str> {
 ///
 /// - `pre-tool`: a denial becomes `permission: deny` with the reason as `agent_message` and
 ///   `harness: RULE` as `user_message` (`harness: denied` without a rule); no denial becomes
-///   `permission: allow`, and a context of this event has no place in the answer.
+///   an empty object, and a context of this event has no place in the answer.
 /// - `session-start`, `post-edit`, `subagent-start`: the contexts become `additional_context`.
 /// - `prompt-start`: always `continue: true`, with the contexts as `additional_context`.
 /// - `stop`, `subagent-stop`: a blocking answer becomes `followup_message`.
@@ -250,7 +250,7 @@ pub(crate) fn answer(event: &str, answers: &[Value], rule: Option<&str>) -> Opti
                 "agent_message": reason,
                 "user_message": format!("harness: {}", rule.filter(|rule| !rule.is_empty()).unwrap_or("denied")),
             }),
-            None => json!({"permission": "allow"}),
+            None => json!({}),
         }),
         "session-start" | "post-edit" | "subagent-start" => {
             context.map(|text| json!({"additional_context": text}))
@@ -525,14 +525,11 @@ mod tests {
     }
 
     #[test]
-    fn no_denial_becomes_an_allowed_permission_and_drops_the_context() {
-        assert_eq!(
-            answer("pre-tool", &[], None),
-            Some(json!({"permission":"allow"}))
-        );
+    fn pre_tool_answer_without_denial_is_an_empty_object() {
+        assert_eq!(answer("pre-tool", &[], None), Some(json!({})));
         assert_eq!(
             answer("pre-tool", &[context("PreToolUse", "note")], None),
-            Some(json!({"permission":"allow"}))
+            Some(json!({}))
         );
     }
 

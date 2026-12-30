@@ -11,6 +11,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     env,
     fs::{self, File},
     io::Read,
@@ -90,6 +91,26 @@ pub fn ignored(path: &str) -> bool {
 /// - `root`: Repository root used to resolve paths and execute commands.
 /// - `config`: Loaded repository policy.
 pub fn fingerprint(root: &Path, config: &Config) -> Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(b"harness-v3\0");
+    for (name, digest) in fingerprint_parts(root, config)? {
+        hash.update(name.as_bytes());
+        hash.update([0]);
+        hash.update(digest.as_bytes());
+        hash.update([0]);
+    }
+    Ok(lower_hex(hash.finalize()))
+}
+
+/// Digest of each named part of the source fingerprint (part name to hex SHA-256), so a change
+/// can be traced to the part that moved without exposing any value. The client adapter takes no
+/// part. Parts: `policy`, `platform`, `env:KEY`, `tool:NAME`, `binary` and `tree`.
+///
+/// # Parameters
+/// - `root`: Repository root used to resolve paths and execute commands.
+/// - `config`: Loaded repository policy.
+pub fn fingerprint_parts(root: &Path, config: &Config) -> Result<BTreeMap<String, String>> {
+    let mut parts = BTreeMap::new();
     let mut names = paths(git(
         root,
         &[
@@ -107,10 +128,7 @@ pub fn fingerprint(root: &Path, config: &Config) -> Result<String> {
     names.sort();
     names.dedup();
     let mut hash = Sha256::new();
-    hash.update(b"harness-v2\0");
     crate::repository_tool::fingerprint(&mut hash)?;
-    hash.update(crate::extensions::client().name().as_bytes());
-    hash.update([0]);
     hash.update(
         crate::extensions::repository()
             .map(|r| r.name())
@@ -121,16 +139,26 @@ pub fn fingerprint(root: &Path, config: &Config) -> Result<String> {
     let policy = policy_path(root);
     hash.update(policy.to_string_lossy().as_bytes());
     hash.update(fs::read(policy)?);
+    for path in policy_sources(root)? {
+        hash.update(path.to_string_lossy().as_bytes());
+        hash.update(fs::read(path)?);
+    }
+    parts.insert("policy".to_string(), lower_hex(hash.finalize()));
+    let mut hash = Sha256::new();
     hash.update(env::consts::OS);
     hash.update(env::consts::ARCH);
+    parts.insert("platform".to_string(), lower_hex(hash.finalize()));
     for key in &config.fingerprint_env {
+        let mut hash = Sha256::new();
         hash.update(key.as_bytes());
         hash.update([0]);
         hash.update(env::var(key).unwrap_or_default().as_bytes());
         hash.update([0]);
+        parts.insert(format!("env:{key}"), lower_hex(hash.finalize()));
     }
     // Detect replaced tools without running expensive version commands at every hook.
     for tool in &config.fingerprint_tools {
+        let mut hash = Sha256::new();
         hash.update(tool.as_bytes());
         let selected = config.adapter_tools.get(tool).unwrap_or(tool);
         let p = Path::new(selected);
@@ -156,17 +184,17 @@ pub fn fingerprint(root: &Path, config: &Config) -> Result<String> {
         } else {
             hash.update(b"unavailable");
         }
-    }
-    for path in policy_sources(root)? {
-        hash.update(path.to_string_lossy().as_bytes());
-        hash.update(fs::read(path)?);
+        parts.insert(format!("tool:{tool}"), lower_hex(hash.finalize()));
     }
     // Bind evidence to the runner executable; rebuilding invalidates old records.
+    let mut hash = Sha256::new();
     if let Ok(exe) = env::current_exe() {
         if let Ok(bytes) = fs::read(exe) {
             hash.update(bytes);
         }
     }
+    parts.insert("binary".to_string(), lower_hex(hash.finalize()));
+    let mut hash = Sha256::new();
     for name in names.into_iter().filter(|p| !ignored(p)) {
         hash.update(name.as_bytes());
         hash.update([0]);
@@ -203,7 +231,8 @@ pub fn fingerprint(root: &Path, config: &Config) -> Result<String> {
         }
         hash.update([0]);
     }
-    Ok(lower_hex(hash.finalize()))
+    parts.insert("tree".to_string(), lower_hex(hash.finalize()));
+    Ok(parts)
 }
 
 /// Hash of the working tree alone: the tracked and untracked non-ignored paths of

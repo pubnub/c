@@ -318,7 +318,9 @@ for Claude Code), not into anyone's local settings:
 
 A `deny` rule refuses the call before any hook runs. An `ask` rule prompts in every interactive
 mode, accept-edits and auto included; a local allow rule does not silence it, and with no person
-present the call is refused.
+present the call is refused. Only Claude Code has these rules in the PubNub C SDK; the prompts of
+each client are listed in the table in `docs/development/enforcement.md` § Approval prompts by
+client.
 
 The rules every host needs, with `<launcher>` for the launcher path (as the hooks template uses it)
 and `<policy>` for the policy file path, both relative to the repository root:
@@ -390,12 +392,12 @@ The host defines them in the policy. A profile is a named set of stages; `comple
 profile `complete` requires, globally or per task kind in `task_types`. In a task kind,
 `required_approvals` lists the stages (`intent`, `spec`, `plan`) that need a human approval record,
 and `required_reviews` the review roles that must approve before `complete` exits 0. The task
-commands are the same in every host: `task-init`, `task-approve`, `task-plan`, `task-open` (which
-refuses to replace another open task without `--replace`), `task-red`, `task-deviation`,
-`task-attempt`, `task-verify`, `task-review`, `task-assess` (its JSON has a `transition` object with
-the next action), `complete` and `task-archive` (its entry stores the approved documents, approvals,
-deviations, amendments, Red, attempts, breaking changes, reviews and the commit). Run
-`harness help --json --command ID` for each.
+commands are the same in every host: `task-init`, `task-approve`, `task-plan`, `task-open` (a
+refresh of the open task needs no flag; it refuses to switch to another task without `--replace`),
+`task-red`, `task-deviation`, `task-attempt`, `task-verify`, `task-review`, `task-assess` (its JSON
+has a `transition` object with the next action), `complete` and `task-archive` (its entry stores the
+approved documents, approvals, deviations, amendments, Red, attempts, breaking changes, reviews and
+the commit). Run `harness help --json --command ID` for each.
 
 ## Runtime files
 

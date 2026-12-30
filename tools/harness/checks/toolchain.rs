@@ -999,6 +999,47 @@ fn host_env(key: &str) -> Option<String> {
     Some(value.to_string_lossy().into_owned())
 }
 
+/// The Git hook types `.pre-commit-config.yaml` lists in `default_install_hook_types`, and those
+/// whose hook file is absent. A missing file, key or list gives no configured type.
+fn git_hooks(root: &Path) -> (Vec<String>, Vec<String>) {
+    let Ok(text) = std::fs::read_to_string(root.join(".pre-commit-config.yaml")) else {
+        return (vec![], vec![]);
+    };
+    let configured: Vec<String> = text
+        .lines()
+        .find_map(|line| line.strip_prefix("default_install_hook_types:"))
+        .and_then(|rest| {
+            let inner = rest.split_once('[')?.1.split_once(']')?.0;
+            Some(
+                inner
+                    .split(',')
+                    .map(|kind| kind.trim().to_owned())
+                    .filter(|kind| !kind.is_empty())
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
+    let missing = configured
+        .iter()
+        .filter(|kind| {
+            let out = std::process::Command::new("git")
+                .current_dir(root)
+                .args(["rev-parse", "--git-path", &format!("hooks/{kind}")])
+                .output();
+            match out {
+                Ok(out) if out.status.success() => {
+                    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                    let path = root.join(path);
+                    !path.exists()
+                }
+                _ => false,
+            }
+        })
+        .cloned()
+        .collect();
+    (configured, missing)
+}
+
 /// Read-only structured readiness and proposed installation argv; never installs tools.
 pub fn inspect_json(root: &Path) -> serde_json::Value {
     let os = detect_os();
@@ -1008,6 +1049,12 @@ pub fn inspect_json(root: &Path) -> serde_json::Value {
     let missing: Vec<&ToolStatus> = all.iter().filter(|t| !t.ok).collect();
     let mut notes = manual_notes(root, os, &missing);
     notes.extend(rust_note(root));
+    let hooks = git_hooks(root);
+    for kind in &hooks.1 {
+        notes.push(format!(
+            "Git hook not installed: {kind}. Run bash tools/install-hooks.sh."
+        ));
+    }
     let plan = install_plan(os, &missing, format_major(root), &pins(root), &|name| {
         tool_exists(name)
     });
@@ -1028,7 +1075,7 @@ pub fn inspect_json(root: &Path) -> serde_json::Value {
             Step::Fetch { url, sha256, dest } => serde_json::json!({"kind":"fetch","url":url,"sha256":sha256,"dest":dest.to_string_lossy()}),
         })
         .collect();
-    serde_json::json!({"schema_version":1,"kind":"repository_prerequisites","ready":missing.is_empty(),"tools":all[..shown].iter().map(|t|serde_json::json!({"name":t.name,"ready":t.ok,"status":if t.ok{"ok"}else{"missing"},"detail":t.detail,"key":t.key})).collect::<Vec<_>>(),"proposed_install_argv":argv,"proposed_install_steps":typed,"notes":notes,"execution":"No installation ran. doctor --fix is a separate explicit operation."})
+    serde_json::json!({"schema_version":1,"kind":"repository_prerequisites","ready":missing.is_empty(),"tools":all[..shown].iter().map(|t|serde_json::json!({"name":t.name,"ready":t.ok,"status":if t.ok{"ok"}else{"missing"},"detail":t.detail,"key":t.key})).collect::<Vec<_>>(),"git_hooks":{"configured":hooks.0,"missing":hooks.1},"proposed_install_argv":argv,"proposed_install_steps":typed,"notes":notes,"execution":"No installation ran. doctor --fix is a separate explicit operation."})
 }
 /// Options for `doctor --tools` / `--fix`.
 #[derive(Default)]

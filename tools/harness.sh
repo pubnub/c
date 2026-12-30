@@ -229,7 +229,14 @@ fi
 unavailable() {
     if [ "${1:-}" = hook ]; then
         case "${2:-}" in
-            session-start) event=SessionStart;;
+            session-start)
+                setup='Harness not ready. Setup: 1) install Rust (cargo), jq and bash; 2) run bash tools/harness.sh bootstrap; 3) run bash tools/harness.sh doctor --tools, then doctor --fix; 4) run bash tools/install-hooks.sh; 5) Codex only: trust the project and run /hooks. Details: tools/harness-cli/docs/install.md. Verification is unavailable until bootstrap succeeds.'
+                if [ "${HARNESS_CLIENT:-}" = cursor ]; then
+                    jq -n --arg text "$setup" '{additional_context:$text}'
+                else
+                    jq -n --arg text "$setup" '{systemMessage:$text,hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$text}}'
+                fi
+                exit 0;;
             prompt-start) exit 0;;
             pre-tool)
                 input="$(cat)"
@@ -266,7 +273,12 @@ unavailable() {
                     *) exit 0;;
                 esac
                 event=PreToolUse;;
-            post-edit) event=PostToolUse;;
+            post-edit)
+                if [ "${HARNESS_CLIENT:-}" = cursor ]; then
+                    jq -n --arg text 'Harness binary missing or stale. Run tools/harness.sh bootstrap before coding; verification is unavailable.' '{additional_context:$text}'
+                    exit 0
+                fi
+                event=PostToolUse;;
             stop)
                 # Stop.additionalContext asks Claude to continue. A setup warning must not.
                 printf '%s\n' '{"systemMessage":"Harness binary missing or stale; verification is unavailable. Run bash tools/harness.sh bootstrap before implementation verification. This notice does not block a read-only response or establish verified completion."}'

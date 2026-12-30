@@ -26,8 +26,9 @@ the procedure, read the repository or run a command until the user asks for a sp
 - `templates/spec.md` — the required template for all projects.
 - `references/sections.md` — required content, guiding questions, environment profiles.
 - `scripts/sdlc_check.py` — shared checks for intent, spec and plan: `validate`, `freeze`, `gate`,
-  `link`, `hash`, `digest`, `publish`, `finalize`, and `reopen`. Identical copy in intent-authoring,
-  spec-authoring and plan-authoring. Python 3.8+, standard library only.
+  `link`, `hash`, `digest`, `publish`, `finalize`, `reopen`, `recount` (sets the `open_questions`
+  counter from the open items) and `restore` (brings back a superseded spec or plan). Identical copy
+  in intent-authoring, spec-authoring and plan-authoring. Python 3.8+, standard library only.
 - `scripts/document_approval.py` — approval, digest and publish helpers that `sdlc_check.py`
   imports; not run on its own. Identical copy in the same three skills.
 - `examples/approved-sdk-spec.md` — short valid approved example, linked to the intent-authoring

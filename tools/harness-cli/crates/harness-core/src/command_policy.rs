@@ -1904,7 +1904,7 @@ pub const ALTERNATIVES: &[(&str, &str)] = &[
     ("verify", "`{L} verify --profile P --detach`, then ONE `{L} progress --wait RUN`"),
     ("task-verify", "`{L} task-verify --reuse-fresh --detach --json | jq '{job_id, next_argv}'`, then ONE `{L} job wait JOB_ID`; when it is BLOCKED, the error JSON names the running job in `.error.job_id` and the next command in `.error.next_argv`; `{L} job list` shows all jobs"),
     ("task-plan", "`{L} task-plan --input T --output P | jq '{plan_hash, ready: .assessment.ready, gaps: .assessment.gaps}'`"),
-    ("task-open", "`{L} task-open --input T --plan P --reviews-dir D | jq '{active, reviews}'` (add `--replace` only to replace another open task)"),
+    ("task-open", "`{L} task-open --input T --plan P --reviews-dir D | jq '{active, reviews}'` (a refresh of the open task needs no flag; add `--replace` only to switch to another task)"),
     ("task-brief", "`{L} task-brief | jq '{ready, runs, review_scopes}'`"),
     ("job", "`{L} job list | jq -c '.jobs[] | {job_id, status, active}'`, or `{L} job status JOB_ID | jq '{status, profiles}'`"),
     ("schema", "`{L} schema --name NAME | jq '.schema.required'`"),

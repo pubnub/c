@@ -193,8 +193,8 @@ weakening change (owner: tools/check-harness-ratchet.py).
 | ask   | `Bash(git commit)`, `Bash(git commit *)`, `Bash(git * commit)`, `Bash(git * commit *)`                                                                                                                     | Commit authority stays with the engineer                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ask   | `Bash(bash tools/harness.sh task-archive *)`                                                                                                                                                               | Archiving ends a task                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ask   | `Bash(bash tools/harness.sh task-attempt *--extend*)`                                                                                                                                                      | Extending an attempt: only the engineer returns a blocked repair problem to its final attempt. The Bash hook (rule `repair-extend`) refuses a `task-attempt` command whose options are not written literally, and an `--extend` call that is not the whole command line, so `--extend` cannot reach the CLI in a spelling this rule does not match                                                                                                                                                     |
-| ask   | `Bash(bash tools/harness.sh task-open *--replace*)`                                                                                                                                                        | Replacing the open task with another one. The host sees the option only when it is written literally; the hook does not refuse other spellings                                                                                                                                                                                                                                                                                                                                                         |
-| ask   | `Bash(bash tools/harness.sh prune *--apply*)`                                                                                                                                                              | Pruning removes runtime folders, which cannot be undone. The host sees the option only when it is written literally; the hook does not refuse other spellings                                                                                                                                                                                                                                                                                                                                          |
+| ask   | `Bash(bash tools/harness.sh task-open *--replace*)`                                                                                                                                                        | Switching to another task. The host sees the option only when it is written literally; the Bash hook (rule `replace-literal`) refuses other spellings and (rule `replace-same-task`) refuses the option for the open task itself, because a refresh needs no flag                                                                                                                                                                                                                                      |
+| ask   | `Bash(bash tools/harness.sh prune *--apply*)`                                                                                                                                                              | Pruning removes runtime folders, which cannot be undone. The host sees the option only when it is written literally; the Bash hook (rule `prune-literal`) refuses other spellings                                                                                                                                                                                                                                                                                                                      |
 
 The file guard `.claude/hooks/protect-files.sh` remains and also blocks edits to secret-shaped paths
 and to Git metadata.
@@ -214,6 +214,30 @@ How the host applies them:
   subcommand escapes a rule that does not spell it, which is why commit has four rules. The harness
   hook's shell rules are the control for other spellings.
 - Writes under `.claude/` and `.git/` are prompted by the host without a rule.
+
+## Approval prompts by client
+
+The repository ships approval prompts for Claude Code only. A Bash hook can refuse a command in
+every client, but only a host rule asks the engineer.
+
+| Action                  | Claude Code | Codex | Cursor |
+| ----------------------- | ----------- | ----- | ------ |
+| `git commit`            | ask rule    | none  | none   |
+| `task-archive`          | ask rule    | none  | none   |
+| `task-attempt --extend` | ask rule    | none  | none   |
+| `task-open --replace`   | ask rule    | none  | none   |
+| `prune --apply`         | ask rule    | none  | none   |
+
+- Codex: a hook cannot ask; an `ask` answer is ignored and the call continues. A prompt depends on
+  the engineer's own approval mode, and in the mode "approve for me" a rule with decision `prompt`
+  showed no prompt in an experiment. A project rules file under `.codex/rules/` matches command
+  prefixes only, so a flag after other arguments does not match.
+- Cursor: a `beforeShellExecution` hook answer `ask` shows the command with a Run button; the
+  repository does not register that hook. Commands inside the sandbox, and in an experiment also
+  writes outside the workspace and network requests, ran without a prompt in the engineer's approval
+  mode.
+- The Cursor adapter answers `{}` for a call that no rule denies, so it never replaces a host prompt
+  with an allow.
 
 Local settings. `.claude/settings.local.json` may add allow rules for a developer's own tools. It
 must not allow a whole shell, interpreter, version-control, removal, network or remote-shell

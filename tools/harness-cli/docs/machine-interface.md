@@ -216,9 +216,10 @@ with operation hook:EVENT and status received: for pre-tool it holds tool (empty
 names none) and session, so allowed calls can be counted too; for session-start it holds
 policy_hash, the hash of the expanded policy that task-plan binds, when the policy loads. No receipt
 holds command text, an argument, a path, the denial explanation or a session id, so denial counts
-can be read from activity without exposing commands. `task-open` refuses while another unarchived
-task is active in the checkout unless `--replace` is given, and `task-archive --id` must name the
-active task when its `task.json` is in the drafts folder. An archive entry also holds `documents`,
+can be read from activity without exposing commands. `task-open` for the active task refreshes its
+plan record and needs no flag; it refuses another unarchived task while one is active in the
+checkout unless `--replace` is given to switch to it, and `task-archive --id` must name the active
+task when its `task.json` is in the drafts folder. An archive entry also holds `documents`,
 `deviations`, `amendments`, `red`, `attempts`, `breaking_changes`, `reviews` and `commit` (null or
 `[]` when the task has none).
 

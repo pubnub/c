@@ -80,3 +80,14 @@ them:
 - agent or session names, and references to memory files
 
 Drop any entry whose only content is internal state.
+
+## Check and commit
+
+Wrap every line of the message at 100 characters or fewer, subject and body alike, and prove it
+before the commit. The check is the proof; a `git commit -m` argument written on one line joins the
+body into one long line and skips the wrapping.
+
+1. Write the message to a file outside `.git`, with each line wrapped at 100 characters or fewer.
+2. Run `bash tools/harness.sh check commit-message --file FILE`. It rejects any line over the limit.
+   Rewrap the reported lines and run it again until it exits 0.
+3. Commit from that same file with `git commit -F FILE`, so Git stores the checked lines unchanged.

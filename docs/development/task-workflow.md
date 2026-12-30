@@ -625,12 +625,14 @@ Agreement is not permission to commit. With no instruction to commit, stop after
 
 - **Invalidation.** Changing source, contract, included policy, baseline or runner invalidates
   evidence. Replan, verify and review the final state.
-- **Active task.** `task-open` records the execution plan's accepted hash for this checkout. A
-  replacement at the same path requires a new `task-open`. While another unarchived task is active
-  in this checkout and its `task.json` still exists, `task-open` refuses ("task X is active in this
-  checkout"); archive it, use a separate worktree, or pass `--replace`. The Claude write gate scopes
-  protected edits to the single approved unarchived draft's Edit paths. Use separate Git worktrees
-  for concurrent ready tasks. An old activation does not open the write gate.
+- **Active task.** `task-open` records the execution plan's accepted hash for this checkout. A new
+  plan record for the open task requires a new `task-open` with the same `--input` and no
+  `--replace`. While another unarchived task is active in this checkout and its `task.json` still
+  exists, `task-open` refuses ("task X is active in this checkout"); archive it, use a separate
+  worktree, or pass `--replace` to switch to that other task. The hook refuses `--replace` for the
+  open task itself. The Claude write gate scopes protected edits to the single approved unarchived
+  draft's Edit paths. Use separate Git worktrees for concurrent ready tasks. An old activation does
+  not open the write gate.
 - **Locks.** Verification locks serialize builds per checkout, not across worktrees; do not
   configure worktrees to share external build/output directories.
 
