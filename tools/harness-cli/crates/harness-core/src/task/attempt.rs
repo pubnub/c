@@ -171,6 +171,34 @@ pub(super) fn gaps(root: &Path, input: &str) -> Vec<String> {
     }
 }
 
+/// The repair problems of the task at `input` for its episodes: empty for no record, None for a
+/// record that cannot be read.
+pub(super) fn problems(root: &Path, input: &str) -> Option<Vec<super::episodes::Problem>> {
+    match load(root, input) {
+        Loaded::Present(record) => Some(
+            record
+                .problems
+                .iter()
+                .map(|problem| super::episodes::Problem {
+                    lp: problem.lp.clone(),
+                    item: problem.item.clone(),
+                    state: problem.state.clone(),
+                    attempts: problem
+                        .attempts
+                        .iter()
+                        .map(|attempt| super::episodes::ProblemAttempt {
+                            result: attempt.result.clone(),
+                            recorded_at: attempt.recorded_at,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        ),
+        Loaded::Absent => Some(Vec::new()),
+        Loaded::Invalid => None,
+    }
+}
+
 /// `(loop, item, state)` of every problem of the task at `input`, in record order; empty for no
 /// record, None for a record that cannot be read.
 pub(super) fn problem_states(root: &Path, input: &str) -> Option<Vec<(String, String, String)>> {

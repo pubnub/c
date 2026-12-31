@@ -12,6 +12,7 @@ mod contract;
 mod cost;
 mod deviation;
 mod documents;
+mod episodes;
 mod history;
 mod init;
 mod outcome;
@@ -19,6 +20,7 @@ mod patch;
 mod plan;
 mod proof;
 mod red;
+mod retro;
 mod review;
 mod status;
 mod timeline;
@@ -156,6 +158,7 @@ pub fn operate(root: &Path, c: &Config, command: &str, args: &[String]) -> Resul
         "task-red" => red::run(root, c, args),
         "task-deviation" => deviation::run(root, c, args),
         "task-attempt" => attempt::run(root, c, args),
+        "task-retro" => retro::run(root, c, args),
         "task-archive" => history::archive(root, c, args),
         "task-outcome" => outcome::run(root, c, args),
         "task-stats" => timeline::run(root, args),

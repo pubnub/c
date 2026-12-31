@@ -508,6 +508,10 @@ impl extensions::LanguageAdapter for Languages {
                         include_str!("../../../schemas/task-attempt.schema.json"),
                     ),
                     (
+                        "task-retro",
+                        include_str!("../../../schemas/task-retro.schema.json"),
+                    ),
+                    (
                         "profiles",
                         include_str!("../../../schemas/profiles.schema.json"),
                     ),

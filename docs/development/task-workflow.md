@@ -758,24 +758,29 @@ inside the task's time window, `stats` and the outcome also hold the tokens per 
 model and the agent-working time per stage. A failed task command keeps a short reason (`refused`,
 `exit-1`, `exit-2` or `exit-other`) in its row. `stats` holds `episodes`, and the outcome lists them
 under `## Failures and resolutions`: one entry per run of failures of a task command up to its next
-success, and one per deviation entry, with its state, its tries and the tokens and agent time of its
-window. Repeating the same task ID and verified plan preserves the original entry. Explain the
-result, why decisions changed, affected users, and any remaining limits in plain language. Omit
-local run IDs and raw log paths from the handoff.
+success, one per deviation entry, one per failed verification run of a profile up to its next pass
+(`verify`), one per repair problem (`repair`), one per review revision up to the next approval of
+the scope (`review`), one per denied tool call up to the next call of that tool (`denial`) and one
+per failed tool call of a client that reports failures (`tool-error`), each with its id, state,
+tries and the tokens and agent time of its window. The numbers of episodes may overlap and are not
+summed. Agent time counts only the sessions that ran the task's commands, and tool time is shown
+apart (it includes any wait for approval). Repeating the same task ID and verified plan preserves
+the original entry. Explain the result, why decisions changed, affected users, and any remaining
+limits in plain language. Omit local run IDs and raw log paths from the handoff.
 
 `task-outcome` writes `outcome.md` from the records, with `## Deviations` (one line per
 `deviations.md` entry: what changed, its class, status and verdict, or `None recorded.`),
 `## Repair history` (failed verification runs per profile and stage, failed task commands, and
 repair extensions), `## Failures and resolutions` (the episodes above) and `## Cost` (§ Task cost
-report). Before `task-archive`, the coordinator appends two sections to that file:
-
-- `## Retrospective`: one block per failure episode (§ Retrospective and policy repair), or `None`.
-- `## Policy changes`: one line per retrospective change (class, changed file, replay), or `None`. A
-  weakening change waiting for the engineer is listed as pending.
+report), then `## Retrospective` (one block per failure episode, with its conclusion or
+`No conclusion recorded.`) and `## Policy changes` (one line per recorded change: class, changed
+file, replay; a weakening change is listed as pending the engineer), both rendered from the
+conclusions that `task-retro` stored (§ Retrospective and policy repair). The coordinator appends
+nothing by hand.
 
 `task-archive --summary` stores that file as read, as the entry's `summary`, then writes
-`outcome.md` again from the records and stores it as `outcome`. The appended sections remain only in
-`summary`: read them with `bash tools/harness.sh task-history --entry ENTRY --json`.
+`outcome.md` again from the records and stores it as `outcome`. The entry also holds the conclusions
+as `retro`: read them with `bash tools/harness.sh task-stats --id TASK --json`.
 
 In Git this history sits in `<git common dir>/harness-shared/history` and is readable from other
 linked worktrees. It has its own lifetime. Review receipt pruning does not prune it. Keep active
@@ -841,18 +846,25 @@ intent, spec and plan remain valid while the repair stays inside their authority
 First list every failure episode of the task. An episode starts at a failure and ends at the first
 success of the same step; without one it is open at archive. Find them in these sources:
 
-- `task-stats --id TASK --json`: `episodes` (a failed task command run or a deviation, with its
-  reasons, tries, state, and the tokens and agent seconds of its window).
+- `bash tools/harness.sh task-retro --id TASK --list --json`: the id, kind, event and state of each
+  episode, and whether it has a conclusion. The kinds are a failed task command, a deviation, a
+  failed verification run of a profile, a repair problem, a review revision, a denied tool call and
+  a failed tool call. `task-stats --id TASK --json` holds the same episodes with their reasons,
+  tries, and the tokens and agent seconds of their windows.
 - `## Repair history` of the outcome: read each failed stage with `explain RUN --stage ID --json`.
 - `attempts.md` (hypothesis, change, diagnosis) and `deviations.md` (reason, replacement).
-- Hook denials and Stop blocks seen in the session; the harness stores no episode for them.
+- A Stop block seen in the session; the harness stores no episode for it.
 
-Write one block per episode under `## Retrospective` with five lines: **What failed** (the step and
-its reason in one sentence, no raw log; the stored reason is only a short id); **Tries** (the number
-of approaches and what worked); **Cost** (the tokens and agent time of its `episodes` entry, or of
-the stage total for a failure that has no entry); **Should have been** (how the step should have
-gone); **Improvement** (the category below and the target `path § Heading`, or `none`). An
-improvement is a proposal until the steps below apply it.
+Record one conclusion per episode with
+`bash tools/harness.sh task-retro --id TASK --episode ID --failed TEXT --should-have-been TEXT --category CATEGORY [--target "PATH § HEADING"]`,
+and for a policy change also `--change-class applied|weakening --change-file PATH --replay TEXT`.
+Each text is one sentence of at most 400 characters, with no raw log, personal data or secret:
+**What failed** (`--failed`: the step and its reason; the stored reason is only a short id),
+**Should have been** (`--should-have-been`: how the step should have gone) and **Improvement**
+(`--category` from the list below, and `--target`, the target `path § Heading`, or `none`). The
+harness adds the tries and the cost (the tokens and agent time of the episode's window) and renders
+the blocks under `## Retrospective` and `## Policy changes` in the outcome; a second call for the
+same episode replaces the first. An improvement is a proposal until the steps below apply it.
 
 After a task ends, classify each difficulty before proposing any change. Use the first category
 whose evidence matches:

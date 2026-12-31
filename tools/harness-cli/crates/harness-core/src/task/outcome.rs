@@ -229,8 +229,11 @@ pub(super) fn render_with_cost(
     }
     // Only a draft has a timeline of its own: a task.json kept elsewhere shares its record name.
     let mut cost = Value::Null;
+    // The statistics that the retrospective is made from; null without a timeline.
+    let mut episode_stats = Value::Null;
     if documents::task_directory(root, input).is_some() {
-        if let Some((time, usage)) = super::timeline::outcome_section(root, input, id) {
+        if let Some((time, usage, stats)) = super::timeline::outcome_section(root, input, id) {
+            episode_stats = stats;
             out.push_str(&time);
             if usage["available"] == true {
                 let record = super::cost::estimate(
@@ -277,6 +280,11 @@ pub(super) fn render_with_cost(
             comparison["reason"].as_str().unwrap_or("no reason recorded")
         ));
     }
+    // The conclusions of the retrospective come last, made of the same statistics.
+    out.push_str(&super::retro::section(
+        &super::retro::conclusions(root, input),
+        &episode_stats,
+    ));
     Ok((out, cost))
 }
 

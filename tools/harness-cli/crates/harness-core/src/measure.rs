@@ -682,15 +682,23 @@ pub fn usage(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
     })
 }
 
-/// The turns of every session as `(start, end)`, overlapping ones joined, sorted by start.
+/// Whether the row of `session` counts: every row does when `sessions` is empty, else only a row of
+/// one of the named sessions.
+fn counted(sessions: &[String], session: &str) -> bool {
+    sessions.is_empty() || sessions.iter().any(|name| name == session)
+}
+
+/// The turns of the counted sessions as `(start, end)`, overlapping ones joined, sorted by start.
 ///
 /// For one session a turn runs from a `turn-start` to the last `turn-end` before the next
 /// `turn-start` of that session. Without such a `turn-end` it runs to the last usage row of the
 /// session before the next `turn-start`; without that either it has no length and is left out.
-fn turn_spans(rows: &[Entry]) -> Vec<(u64, u64)> {
+fn turn_spans(rows: &[Entry], only: &[String]) -> Vec<(u64, u64)> {
     let mut sessions: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
     for row in rows {
-        if matches!(row.kind.as_str(), "turn-start" | "turn-end" | "usage") {
+        if matches!(row.kind.as_str(), "turn-start" | "turn-end" | "usage")
+            && counted(only, &row.session)
+        {
             sessions.entry(row.session.as_str()).or_default().push(row);
         }
     }
@@ -727,48 +735,109 @@ fn turn_spans(rows: &[Entry]) -> Vec<(u64, u64)> {
     joined
 }
 
-/// Agent-working time and waiting time of `intervals`, in total and per stage in the order of
-/// `order`. Agent time is the part of the turns inside a stage's intervals; waiting time is the
-/// rest of those intervals. Not available without a turn row inside the intervals.
-pub fn turns(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
+/// The length that two spans share; 0 when they do not meet.
+fn overlap(a: (u64, u64), b: (u64, u64)) -> u64 {
+    a.1.min(b.1).saturating_sub(a.0.max(b.0))
+}
+
+/// The spans `[time, time + duration]` of the `tool` rows of the counted sessions that have a
+/// duration, joined where they overlap and cut to the agent `spans` (both sorted and disjoint).
+/// None when no such row has a duration.
+fn tool_spans(
+    rows: &[Entry],
+    sessions: &[String],
+    spans: &[(u64, u64)],
+) -> Option<Vec<(u64, u64)>> {
+    let mut found: Vec<(u64, u64)> = rows
+        .iter()
+        .filter(|row| row.kind == "tool" && counted(sessions, &row.session))
+        .filter_map(|row| {
+            let duration = row.duration_ms?;
+            Some((row.time_unix_ms, row.time_unix_ms.saturating_add(duration)))
+        })
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    found.sort_unstable();
+    let mut joined: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in found {
+        match joined.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => joined.push((start, end)),
+        }
+    }
+    let mut cut: Vec<(u64, u64)> = Vec::new();
+    for tool in &joined {
+        for span in spans {
+            if overlap(*tool, *span) > 0 {
+                cut.push((tool.0.max(span.0), tool.1.min(span.1)));
+            }
+        }
+    }
+    cut.sort_unstable();
+    Some(cut)
+}
+
+/// Agent-working time, tool time and waiting time of `intervals`, in total and per stage in the
+/// order of `order`. Agent time is the part of the turns of the counted sessions inside a stage's
+/// intervals (every session counts when `sessions` is empty); waiting time is the rest of those
+/// intervals; tool time is the part of the agent time that the tool calls with a duration cover,
+/// or null when none has one. Not available without a turn row inside the intervals.
+pub fn turns(intervals: &[Interval], order: &[&str], rows: &[Entry], sessions: &[String]) -> Value {
     let inside = rows.iter().any(|row| {
         matches!(row.kind.as_str(), "turn-start" | "turn-end")
+            && counted(sessions, &row.session)
             && stage_at(intervals, row.time_unix_ms).is_some()
     });
     if !inside {
         return json!({"available": false, "reason": "no turn events inside the task's time window"});
     }
-    let spans = turn_spans(rows);
-    // (wall, agent) milliseconds per stage.
-    let mut stages: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    let spans = turn_spans(rows, sessions);
+    let tools = tool_spans(rows, sessions, &spans);
+    // (wall, agent, tool) milliseconds per stage.
+    let mut stages: BTreeMap<&str, (u64, u64, u64)> = BTreeMap::new();
     for interval in intervals {
         let total = stages.entry(interval.stage.as_str()).or_default();
-        total.0 += interval.end.saturating_sub(interval.start);
-        total.1 += spans
-            .iter()
-            .map(|(start, end)| {
-                (*end)
-                    .min(interval.end)
-                    .saturating_sub((*start).max(interval.start))
-            })
-            .sum::<u64>();
+        let window = (interval.start, interval.end);
+        total.0 = total
+            .0
+            .saturating_add(interval.end.saturating_sub(interval.start));
+        total.1 = total
+            .1
+            .saturating_add(spans.iter().map(|span| overlap(*span, window)).sum::<u64>());
+        total.2 = total.2.saturating_add(
+            tools
+                .iter()
+                .flatten()
+                .map(|span| overlap(*span, window))
+                .sum::<u64>(),
+        );
     }
     let seconds = |ms: u64| ms as f64 / 1000.0;
-    let (mut agent_total, mut waiting_total) = (0u64, 0u64);
+    let (mut agent_total, mut waiting_total, mut tool_total) = (0u64, 0u64, 0u64);
     let by_stage: Vec<Value> = order
         .iter()
         .filter_map(|stage| {
-            let (wall, agent) = *stages.get(stage)?;
+            let (wall, agent, tool) = *stages.get(stage)?;
             let agent = agent.min(wall);
-            agent_total += agent;
-            waiting_total += wall - agent;
-            Some(json!({"stage": stage, "agent_seconds": seconds(agent), "waiting_seconds": seconds(wall - agent)}))
+            let tool = tool.min(agent);
+            agent_total = agent_total.saturating_add(agent);
+            waiting_total = waiting_total.saturating_add(wall - agent);
+            tool_total = tool_total.saturating_add(tool);
+            Some(json!({
+                "stage": stage,
+                "agent_seconds": seconds(agent),
+                "waiting_seconds": seconds(wall - agent),
+                "tool_seconds": tools.as_ref().map(|_| seconds(tool)),
+            }))
         })
         .collect();
     json!({
         "available": true,
         "agent_seconds": seconds(agent_total),
         "waiting_seconds": seconds(waiting_total),
+        "tool_seconds": tools.as_ref().map(|_| seconds(tool_total)),
         "by_stage": by_stage,
     })
 }
@@ -782,7 +851,7 @@ pub fn window(start_ms: u64, end_ms: u64, rows: &[Entry]) -> Value {
         stage: "window".to_owned(),
     };
     let used = usage(std::slice::from_ref(&interval), &["window"], rows);
-    let worked = turns(std::slice::from_ref(&interval), &["window"], rows);
+    let worked = turns(std::slice::from_ref(&interval), &["window"], rows, &[]);
     json!({
         "tokens": if used["available"] == true { used["totals"].clone() } else { Value::Null },
         "agent_seconds": if worked["available"] == true {
@@ -1031,7 +1100,7 @@ mod tests {
             stage: "window".to_owned(),
         };
         let usage = usage(std::slice::from_ref(&interval), &["window"], &rows);
-        let turns = turns(std::slice::from_ref(&interval), &["window"], &rows);
+        let turns = turns(std::slice::from_ref(&interval), &["window"], &rows, &[]);
         let value = window(1_000, 9_000, &rows);
         assert_eq!(
             value["tokens"], usage["totals"],
@@ -1070,18 +1139,19 @@ mod tests {
         ]
         .join("\n");
         let rows = parse(&text);
-        assert_eq!(turn_spans(&rows), [(2_000, 4_000), (6_000, 8_000)]);
-        let value = turns(&intervals(), &ORDER, &rows);
+        assert_eq!(turn_spans(&rows, &[]), [(2_000, 4_000), (6_000, 8_000)]);
+        let value = turns(&intervals(), &ORDER, &rows, &[]);
         assert_eq!(
             value,
             json!({
                 "available": true,
                 "agent_seconds": 4.0,
                 "waiting_seconds": 15.0,
+                "tool_seconds": null,
                 "by_stage": [
-                    {"stage":"intent","agent_seconds":2.0,"waiting_seconds":2.0},
-                    {"stage":"plan","agent_seconds":2.0,"waiting_seconds":2.0},
-                    {"stage":"in-progress","agent_seconds":0.0,"waiting_seconds":11.0},
+                    {"stage":"intent","agent_seconds":2.0,"waiting_seconds":2.0,"tool_seconds":null},
+                    {"stage":"plan","agent_seconds":2.0,"waiting_seconds":2.0,"tool_seconds":null},
+                    {"stage":"in-progress","agent_seconds":0.0,"waiting_seconds":11.0,"tool_seconds":null},
                 ],
             })
         );
@@ -1095,14 +1165,109 @@ mod tests {
             ]
             .join("\n"),
         );
-        assert_eq!(turns(&intervals(), &ORDER, &both)["agent_seconds"], 4.0);
+        assert_eq!(
+            turns(&intervals(), &ORDER, &both, &[])["agent_seconds"],
+            4.0
+        );
         assert_eq!(
             turns(
                 &intervals(),
                 &ORDER,
-                &parse(&moment("turn-start", "s", 30_000))
+                &parse(&moment("turn-start", "s", 30_000)),
+                &[]
             ),
             json!({"available":false,"reason":"no turn events inside the task's time window"})
+        );
+    }
+
+    /// A `tool` row text of `session` at `time` that ran for `duration` milliseconds.
+    fn tool_text(session: &str, time: u64, duration: Option<u64>) -> String {
+        tool_row(
+            time,
+            "claude-code",
+            session,
+            MAIN,
+            None,
+            &ToolKeys {
+                tool: Some("Bash"),
+                duration_ms: duration,
+                ..ToolKeys::default()
+            },
+        )
+        .to_string()
+    }
+
+    fn one_interval(end: u64) -> Vec<Interval> {
+        vec![Interval {
+            start: 0,
+            end,
+            stage: "window".to_owned(),
+        }]
+    }
+
+    #[test]
+    fn turns_count_only_the_given_sessions() {
+        let rows = parse(
+            &[
+                moment("turn-start", "a", 0),
+                moment("turn-end", "a", 10_000),
+                moment("turn-start", "b", 5_000),
+                moment("turn-end", "b", 20_000),
+            ]
+            .join("\n"),
+        );
+        let agent = |sessions: &[&str]| {
+            let sessions: Vec<String> = sessions.iter().map(|s| (*s).to_owned()).collect();
+            turns(&one_interval(20_000), &["window"], &rows, &sessions)["agent_seconds"].clone()
+        };
+        assert_eq!(agent(&["a"]), 10.0, "session filter wrong: one session");
+        assert_eq!(agent(&["b"]), 15.0, "session filter wrong: other session");
+        assert_eq!(agent(&[]), 20.0, "session filter wrong: empty list");
+        assert_eq!(
+            turns(
+                &one_interval(20_000),
+                &["window"],
+                &rows,
+                &["nobody".to_owned()]
+            )["available"],
+            false,
+            "session filter wrong: unknown session"
+        );
+    }
+
+    #[test]
+    fn turns_report_tool_time_apart_from_agent_time() {
+        let with = |durations: [Option<u64>; 3]| {
+            parse(
+                &[
+                    moment("turn-start", "a", 0),
+                    moment("turn-end", "a", 10_000),
+                    tool_text("a", 1_000, durations[0]),
+                    tool_text("a", 3_000, durations[1]),
+                    tool_text("a", 9_000, durations[2]),
+                    // A session that is not counted adds nothing.
+                    tool_text("b", 2_000, Some(5_000)),
+                ]
+                .join("\n"),
+            )
+        };
+        let sessions = ["a".to_owned()];
+        let rows = with([Some(3_000), Some(3_000), Some(5_000)]);
+        let value = turns(&one_interval(20_000), &["window"], &rows, &sessions);
+        // 1000 to 6000 (two overlapping calls) and 9000 to 10000 (cut to the turn end).
+        assert_eq!(value["tool_seconds"], 6.0, "tool time wrong: {value}");
+        assert_eq!(
+            value["by_stage"][0]["tool_seconds"], 6.0,
+            "tool time wrong: {value}"
+        );
+        assert_eq!(value["agent_seconds"], 10.0, "tool time wrong: {value}");
+        let plain = with([None, None, None]);
+        let value = turns(&one_interval(20_000), &["window"], &plain, &sessions);
+        assert!(
+            value["tool_seconds"].is_null()
+                && value["by_stage"][0]["tool_seconds"].is_null()
+                && value["agent_seconds"] == 10.0,
+            "tool time wrong: {value}"
         );
     }
 

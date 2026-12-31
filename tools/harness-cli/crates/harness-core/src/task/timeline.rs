@@ -5,7 +5,10 @@
 //! kinds, the loader does not fail closed into a gap: an unreadable timeline counts as no timeline
 //! and `task-assess` never names it.
 
-use super::{contract, documents};
+use super::{
+    contract, documents,
+    episodes::{self, Problem, Sources},
+};
 use crate::{
     cli::value,
     measure::{self, Entry, Interval},
@@ -24,12 +27,13 @@ use std::{
 pub(super) const KIND: &str = "timeline";
 
 /// Task commands that store a row. Read-only commands store none.
-const RECORDED: [&str; 12] = [
+const RECORDED: [&str; 13] = [
     "task-init",
     "task-approve",
     "task-red",
     "task-deviation",
     "task-attempt",
+    "task-retro",
     "task-plan",
     "task-open",
     "task-verify",
@@ -62,6 +66,9 @@ const STAGES: [&str; 9] = [
 /// Fixed sentence of `task-stats` and of the archived statistics.
 const NOTE: &str = "Wall time between task commands; idle time is included. Measurement, not evidence. Rows inside the window of two tasks count for both.";
 
+/// Episode kinds that [`episodes::build`] makes; the section names them before the subject.
+const NEW_KINDS: [&str; 5] = ["verify", "repair", "review", "denial", "tool-error"];
+
 /// Stage of a ledger row after the last timeline row of a task that is not archived.
 const IN_PROGRESS: &str = "in-progress";
 
@@ -69,16 +76,16 @@ const IN_PROGRESS: &str = "in-progress";
 /// command text, no path and no document text.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub(super) struct Row {
-    time_unix_ms: u64,
-    event: String,
+    pub(super) time_unix_ms: u64,
+    pub(super) event: String,
     /// `ok` for exit code 0, else `failed`; a refusal is `failed`.
-    result: String,
+    pub(super) result: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    detail: Option<Map<String, Value>>,
+    pub(super) detail: Option<Map<String, Value>>,
     #[serde(default)]
-    session: Option<String>,
+    pub(super) session: Option<String>,
     #[serde(default)]
-    client: Option<String>,
+    pub(super) client: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -189,7 +196,8 @@ pub(crate) fn record(root: &Path, command: &str, args: &[String], outcome: &Resu
     let ok = matches!(outcome, Ok(0));
     if !RECORDED.contains(&command)
         || command == "task-init"
-        || (command == "task-attempt" && args.iter().any(|arg| arg == "--list"))
+        || (matches!(command, "task-attempt" | "task-retro")
+            && args.iter().any(|arg| arg == "--list"))
         || (command == "task-archive" && ok)
     {
         return;
@@ -410,7 +418,7 @@ pub(super) fn episodes(rows: &[Row], ledger: &[Entry]) -> Vec<Value> {
             |(kind, event, entry, state, failures, reasons, start, end)| {
                 let end = end.max(start);
                 let window = measure::window(start, end, ledger);
-                json!({
+                let mut value = json!({
                     "kind": kind,
                     "event": event,
                     "entry": entry,
@@ -422,7 +430,9 @@ pub(super) fn episodes(rows: &[Row], ledger: &[Entry]) -> Vec<Value> {
                     "wall_seconds": (end - start) as f64 / 1000.0,
                     "tokens": window["tokens"],
                     "agent_seconds": window["agent_seconds"],
-                })
+                });
+                episodes::add_id(&mut value);
+                value
             },
         )
         .collect()
@@ -488,7 +498,14 @@ pub(super) fn failures_section(stats: &Value) -> String {
             } else {
                 format!("{state}, {tries} failed tries")
             };
-            format!("{event} — {lead} ({})", reasons.join(", "))
+            // The kinds of the sources beyond the timeline name their kind before the subject.
+            let kind = episode["kind"].as_str().unwrap_or_default();
+            let subject = if NEW_KINDS.contains(&kind) {
+                format!("{kind} {event}")
+            } else {
+                event.to_owned()
+            };
+            format!("{subject} — {lead} ({})", reasons.join(", "))
         };
         let agent = episode["agent_seconds"]
             .as_f64()
@@ -511,6 +528,18 @@ pub(super) fn failures_section(stats: &Value) -> String {
             "- {head}; {}{agent}; {tokens}\n",
             duration_text(episode["wall_seconds"].as_f64().unwrap_or(0.0))
         ));
+    }
+    // A kind whose data could not be read or was never recorded.
+    for kind in stats["episode_notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        out.push_str(&format!("- {kind}: not recorded\n"));
+    }
+    if !list.is_empty() {
+        out.push_str("\nThe numbers of episodes may overlap and are not summed.\n");
     }
     out
 }
@@ -536,7 +565,7 @@ fn stage_of(row: &Row) -> &'static str {
         "task-deviation" => "deviation",
         "task-attempt" => "repair",
         "task-review" | "complete" => "verification",
-        "task-outcome" | "task-archive" => "handoff",
+        "task-outcome" | "task-archive" | "task-retro" => "handoff",
         _ => "implementation",
     }
 }
@@ -559,6 +588,7 @@ pub(super) fn stats(
     now: u64,
     ledger: &[Entry],
     overlapping: &[String],
+    sources: &Sources,
 ) -> Value {
     let seconds = |ms: u64| ms as f64 / 1000.0;
     // (milliseconds, intervals, events, failed) per stage of STAGES.
@@ -598,7 +628,25 @@ pub(super) fn stats(
             }
         }
     }
-    json!({
+    let built = episodes::build(rows, ledger, sources, end, now);
+    let mut all = episodes(rows, ledger);
+    all.extend(built.episodes);
+    all.sort_by(|a, b| {
+        let key = |value: &Value| {
+            (
+                value["started_at_ms"].as_u64().unwrap_or(0),
+                value["kind"].as_str().unwrap_or_default().to_owned(),
+                value["event"].as_str().unwrap_or_default().to_owned(),
+                value["entry"].as_str().unwrap_or_default().to_owned(),
+            )
+        };
+        key(a).cmp(&key(b))
+    });
+    let counted: Vec<String> = sessions
+        .iter()
+        .map(|session| (*session).to_owned())
+        .collect();
+    let mut stats = json!({
         "schema_version": 1,
         "task_id": task_id,
         "archived": end.is_some(),
@@ -607,14 +655,19 @@ pub(super) fn stats(
         "wall_seconds": seconds(ended.unwrap_or(0).saturating_sub(started.unwrap_or(0))),
         "stages": stages,
         "events": rows,
-        "episodes": episodes(rows, ledger),
+        "episodes": all,
         "sessions": sessions,
         "clients": clients,
-        "turns": measure::turns(&intervals, &order, ledger),
+        "turns": measure::turns(&intervals, &order, ledger, &counted),
         "usage": measure::usage(&intervals, &order, ledger),
         "overlapping_tasks": overlapping,
         "note": NOTE,
-    })
+    });
+    // The kinds whose data is not recorded; absent when every kind could be read.
+    if let (false, Some(object)) = (built.notes.is_empty(), stats.as_object_mut()) {
+        object.insert("episode_notes".to_owned(), json!(built.notes));
+    }
+    stats
 }
 
 /// The task's time window as intervals with their stage: one per pair of neighbouring rows, then
@@ -686,12 +739,62 @@ fn overlapping(root: &Path, task_id: &str, start: u64, end: u64, now: u64) -> Ve
     ids.into_iter().collect()
 }
 
-/// The statistics of the task's rows with the checkout's ledger and the overlapping tasks.
-fn measured(root: &Path, task_id: &str, rows: &[Row], end: Option<u64>) -> Value {
+/// What the task's own records add to its statistics: the baseline that its verification runs are
+/// matched against and its repair problems (None when the record cannot be read).
+struct Records {
+    baseline: Option<String>,
+    problems: Option<Vec<Problem>>,
+}
+
+impl Records {
+    /// The records of the draft task at `input`: its `task.json` baseline and attempt record.
+    fn of_draft(root: &Path, input: &str) -> Self {
+        let raw = fs::read(input)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|task| task["baseline"].as_str().map(str::to_owned));
+        Self {
+            baseline: resolved(root, raw.as_deref()),
+            problems: super::attempt::problems(root, input),
+        }
+    }
+
+    /// The records of an archive entry: its baseline and stored attempt record.
+    fn of_entry(root: &Path, entry: &Value) -> Self {
+        Self {
+            baseline: resolved(root, entry["baseline"].as_str()),
+            problems: episodes::problems_of(&entry["attempts"]),
+        }
+    }
+}
+
+/// The commit that the baseline `raw` names; None when it does not resolve.
+fn resolved(root: &Path, raw: Option<&str>) -> Option<String> {
+    crate::evidence::base_commit(root, Some(raw?)).ok()
+}
+
+/// The statistics of the task's rows with the checkout's ledger, the sources of the episodes of
+/// the new kinds and the overlapping tasks.
+fn measured(root: &Path, task_id: &str, rows: &[Row], end: Option<u64>, records: Records) -> Value {
     let now = measure::now_ms();
     let start = rows.first().map_or(0, |row| row.time_unix_ms);
     let others = overlapping(root, task_id, start, end.unwrap_or(now), now);
-    stats(task_id, rows, end, now, &measure::entries(root), &others)
+    let runtime = crate::state::directory(root);
+    let sources = Sources::collect(
+        &runtime.join("runs"),
+        records.baseline.as_deref(),
+        records.problems,
+        &runtime.join("activity.jsonl"),
+    );
+    stats(
+        task_id,
+        rows,
+        end,
+        now,
+        &measure::entries(root),
+        &others,
+        &sources,
+    )
 }
 
 /// `(timeline, stats)` of the task at `input` for its archive entry, completed at `end`; the
@@ -700,7 +803,13 @@ pub(super) fn archived(root: &Path, input: &str, task_id: &str, end: u64) -> (Va
     let Some(rows) = rows(root, input) else {
         return (Value::Null, Value::Null);
     };
-    let mut stats = measured(root, task_id, &rows, Some(end));
+    let mut stats = measured(
+        root,
+        task_id,
+        &rows,
+        Some(end),
+        Records::of_draft(root, input),
+    );
     if let Some(object) = stats.as_object_mut() {
         object.remove("events");
     }
@@ -708,7 +817,7 @@ pub(super) fn archived(root: &Path, input: &str, task_id: &str, end: u64) -> (Va
 }
 
 /// `1 h 12 min`, `12 min` or `40 s`.
-fn duration_text(seconds: f64) -> String {
+pub(super) fn duration_text(seconds: f64) -> String {
     let total = seconds.round() as u64;
     match (total / 3600, total % 3600 / 60) {
         (0, 0) => format!("{total} s"),
@@ -718,13 +827,19 @@ fn duration_text(seconds: f64) -> String {
 }
 
 /// Lines of the `## Time` section of the outcome: one per stage, the total, and the sentence that
-/// it is wall time, with the token usage they were made from. None without a timeline.
-pub(super) fn outcome_section(root: &Path, input: &str, task_id: &str) -> Option<(String, Value)> {
+/// it is wall time, with the token usage they were made from and the statistics the sections are
+/// made of. None without a timeline.
+pub(super) fn outcome_section(
+    root: &Path,
+    input: &str,
+    task_id: &str,
+) -> Option<(String, Value, Value)> {
     let rows = rows(root, input)?;
-    let stats = measured(root, task_id, &rows, None);
+    let stats = measured(root, task_id, &rows, None, Records::of_draft(root, input));
     Some((
         format!("{}{}", section(&stats), failures_section(&stats)),
         stats["usage"].clone(),
+        stats,
     ))
 }
 
@@ -760,6 +875,23 @@ fn section(stats: &Value) -> String {
         "- Total: {}\n",
         duration_text(stats["wall_seconds"].as_f64().unwrap_or(0.0))
     ));
+    // Agent time of the sessions that ran the task's commands, split into tool time and the rest.
+    let turns = &stats["turns"];
+    let tool_time = turns["tool_seconds"].as_f64();
+    if let (true, Some(agent)) = (turns["available"] == true, turns["agent_seconds"].as_f64()) {
+        out.push_str(&match tool_time {
+            Some(tools) => format!(
+                "- Agent time: {}, of which tools {} and other {}\n",
+                duration_text(agent),
+                duration_text(tools),
+                duration_text((agent - tools).max(0.0))
+            ),
+            None => format!(
+                "- Agent time: {}, tool time not recorded\n",
+                duration_text(agent)
+            ),
+        });
+    }
     let usage = &stats["usage"];
     if usage["available"] == true {
         let count = |value: &Value, name: &str| value[name].as_u64().unwrap_or(0);
@@ -780,11 +912,16 @@ fn section(stats: &Value) -> String {
         }
     }
     out.push_str("\nWall time between task commands; idle time is included.\n");
+    if tool_time.is_some() && turns["available"] == true {
+        out.push_str(
+            "Tool time includes any wait for approval; the harness cannot tell it from execution.\n",
+        );
+    }
     out
 }
 
-/// Rows, completion time and stored cost record (null when the entry has none) of the newest
-/// archive entry of `task_id` that holds a timeline.
+/// Rows, completion time and the entry itself of the newest archive entry of `task_id` that holds
+/// a timeline.
 fn newest_archived(root: &Path, task_id: &str) -> Option<(Vec<Row>, u64, Value)> {
     let folder = operations::shared_dir(root).join("history");
     fs::read_dir(folder)
@@ -796,37 +933,50 @@ fn newest_archived(root: &Path, task_id: &str) -> Option<(Vec<Row>, u64, Value)>
                 return None;
             }
             let rows: Vec<Row> = serde_json::from_value(entry["timeline"].clone()).ok()?;
-            (!rows.is_empty()).then_some((
-                rows,
-                entry["completed_at_ms"].as_u64()?,
-                entry["cost"].clone(),
-            ))
+            (!rows.is_empty()).then_some((rows, entry["completed_at_ms"].as_u64()?, entry))
         })
         .max_by_key(|(_, completed, _)| *completed)
+}
+
+/// The statistics of the task `id`: of the draft from its timeline record, else, when
+/// `from_archive` is true, of the newest archive entry of that id that holds a timeline (with the
+/// cost record and the conclusions that the entry stored). Err without a timeline.
+pub(super) fn stats_of(root: &Path, id: &str, from_archive: bool) -> Result<Value> {
+    if id.trim().is_empty() || id.contains(['/', '\\']) || id == "." || id == ".." {
+        return Err("--id must name one task folder".into());
+    }
+    let input = documents::drafts_root(root).join(id).join("task.json");
+    let input = input.to_string_lossy();
+    if let Some(rows) = rows(root, &input) {
+        return Ok(measured(
+            root,
+            id,
+            &rows,
+            None,
+            Records::of_draft(root, &input),
+        ));
+    }
+    let archived = newest_archived(root, id).filter(|_| from_archive);
+    let Some((rows, end, entry)) = archived else {
+        return Err(format!("no timeline recorded for {id}").into());
+    };
+    let mut stats = measured(root, id, &rows, Some(end), Records::of_entry(root, &entry));
+    // The records stored with the entry; reading the statistics never fetches a page.
+    if let Some(object) = stats.as_object_mut() {
+        for key in ["cost", "retro"] {
+            if !entry[key].is_null() {
+                object.insert(key.to_owned(), entry[key].clone());
+            }
+        }
+    }
+    Ok(stats)
 }
 
 /// `task-stats --id TASK [--json]`: wall time per stage of the draft `TASK` from its timeline
 /// record, else from the newest archive entry of that id that holds a timeline. JSON output.
 pub(super) fn run(root: &Path, args: &[String]) -> Result<i32> {
     let id = value(args, "--id").ok_or("task-stats requires --id TASK")?;
-    if id.trim().is_empty() || id.contains(['/', '\\']) || id == "." || id == ".." {
-        return Err("--id must name one task folder".into());
-    }
-    let input = documents::drafts_root(root).join(&id).join("task.json");
-    let result = match rows(root, &input.to_string_lossy()) {
-        Some(rows) => measured(root, &id, &rows, None),
-        None => match newest_archived(root, &id) {
-            Some((rows, end, cost)) => {
-                let mut stats = measured(root, &id, &rows, Some(end));
-                // The record stored with the entry; reading the statistics never fetches a page.
-                if let (false, Some(object)) = (cost.is_null(), stats.as_object_mut()) {
-                    object.insert("cost".to_owned(), cost);
-                }
-                stats
-            }
-            None => return Err(format!("no timeline recorded for {id}").into()),
-        },
-    };
+    let result = stats_of(root, &id, true)?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(0)
 }
@@ -839,7 +989,7 @@ mod tests {
     /// row.
     fn stats(task_id: &str, rows: &[Row], end: Option<u64>) -> Value {
         let now = rows.last().map_or(0, |row| row.time_unix_ms);
-        super::stats(task_id, rows, end, now, &[], &[])
+        super::stats(task_id, rows, end, now, &[], &[], &Sources::default())
     }
 
     fn row(time: u64, event: &str, result: &str, stage: Option<&str>) -> Row {
@@ -981,7 +1131,15 @@ mod tests {
     #[test]
     fn ledger_rows_count_for_the_stage_of_their_interval() {
         let others = ["other".to_owned()];
-        let live = super::stats("t", &fixture(), None, 16_000, &ledger(), &others);
+        let live = super::stats(
+            "t",
+            &fixture(),
+            None,
+            16_000,
+            &ledger(),
+            &others,
+            &Sources::default(),
+        );
         let stages = |value: &Value, key: &str| -> Vec<(String, f64)> {
             value["by_stage"]
                 .as_array()
@@ -1024,7 +1182,15 @@ mod tests {
         assert_eq!(live["stages"].as_array().unwrap().len(), 5, "{live}");
 
         // Archived: the time after the last row is handoff, to the archive time and no further.
-        let archived = super::stats("t", &fixture(), Some(13_500), 99_000, &ledger(), &[]);
+        let archived = super::stats(
+            "t",
+            &fixture(),
+            Some(13_500),
+            99_000,
+            &ledger(),
+            &[],
+            &Sources::default(),
+        );
         assert_eq!(
             archived["usage"]["totals"]["output_tokens"], 30,
             "{archived}"
@@ -1037,7 +1203,15 @@ mod tests {
 
     #[test]
     fn the_outcome_section_adds_agent_time_and_tokens_when_recorded() {
-        let text = section(&super::stats("t", &fixture(), None, 16_000, &ledger(), &[]));
+        let text = section(&super::stats(
+            "t",
+            &fixture(),
+            None,
+            16_000,
+            &ledger(),
+            &[],
+            &Sources::default(),
+        ));
         assert!(
             text.contains("- plan: 5 s, 1 command, agent 2 s\n"),
             "{text}"
@@ -1048,7 +1222,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "- Total: 12 s\n- Tokens: input 3, output 60, cache read 0, cache write 0\n- main: output 40\n- explorer: output 20\n\nWall time"
+                "- Total: 12 s\n- Agent time: 4 s, tool time not recorded\n- Tokens: input 3, output 60, cache read 0, cache write 0\n- main: output 40\n- explorer: output 20\n\nWall time"
             ),
             "{text}"
         );
@@ -1325,6 +1499,120 @@ mod tests {
         assert!(
             none.contains("None recorded."),
             "section line missing: {none}"
+        );
+    }
+
+    /// An episode value of `kind` as `stats` holds it, with fixed tokens and agent time.
+    fn episode_value(kind: &str, event: &str, state: &str, reasons: Value) -> Value {
+        json!({
+            "id": format!("{kind}:{event}:1000"),
+            "kind": kind,
+            "event": event,
+            "entry": null,
+            "state": state,
+            "failures": reasons.as_array().map_or(0, Vec::len),
+            "reasons": reasons,
+            "started_at_ms": 1_000,
+            "ended_at_ms": 21_000,
+            "wall_seconds": 20.0,
+            "tokens": {
+                "input_tokens": 1,
+                "output_tokens": 2,
+                "cache_read_input_tokens": 3,
+                "cache_creation_input_tokens": 4,
+            },
+            "agent_seconds": 5.0,
+        })
+    }
+
+    #[test]
+    fn the_failures_section_lists_the_new_kinds_and_the_overlap_sentence() {
+        let stats = json!({"episodes": [
+            episode_value("verify", "harness", "resolved", json!(["tests", "tests"])),
+            episode_value("repair", "requirement/R1", "blocked", json!(["failed"])),
+            episode_value("review", "sdk", "open", json!(["revise"])),
+            episode_value("denial", "Bash", "resolved", json!(["x", "y"])),
+            episode_value("tool-error", "Read", "resolved", json!(["tool-error"])),
+        ]});
+        let text = failures_section(&stats);
+        let costs = "20 s, agent 5 s; tokens: input 1, output 2, cache read 3, cache write 4\n";
+        for head in [
+            "- verify harness — resolved after 2 failed tries (tests, tests); ",
+            "- repair requirement/R1 — blocked, 1 failed tries (failed); ",
+            "- review sdk — open, 1 failed tries (revise); ",
+            "- denial Bash — resolved after 2 failed tries (x, y); ",
+            "- tool-error Read — resolved after 1 failed tries (tool-error); ",
+        ] {
+            assert!(
+                text.contains(&format!("{head}{costs}")),
+                "failures section wrong: {head} in {text}"
+            );
+        }
+        assert!(
+            text.ends_with("The numbers of episodes may overlap and are not summed.\n"),
+            "failures section wrong: {text}"
+        );
+        let empty = failures_section(&json!({"episodes": []}));
+        assert!(
+            !empty.contains("may overlap"),
+            "failures section wrong: {empty}"
+        );
+        let noted =
+            failures_section(&json!({"episodes": [], "episode_notes": ["review", "tool-error"]}));
+        assert!(
+            noted.contains("review: not recorded\n")
+                && noted.contains("tool-error: not recorded\n"),
+            "failures section wrong: {noted}"
+        );
+        let old = failures_section(&json!({"episodes": [
+            {"kind": "command", "event": "task-red", "state": "open", "failures": 1,
+             "reasons": ["exit-1"], "wall_seconds": 1.0},
+        ]}));
+        assert!(
+            !old.contains("review: not recorded")
+                && old.contains("task-red — open, 1 failed tries"),
+            "failures section wrong: {old}"
+        );
+    }
+
+    #[test]
+    fn the_time_section_shows_tool_time_and_the_approval_sentence() {
+        let turns = |tool: Value| {
+            json!({
+                "stages": [],
+                "wall_seconds": 12.0,
+                "usage": {"available": false},
+                "turns": {
+                    "available": true,
+                    "agent_seconds": 180.0,
+                    "waiting_seconds": 1.0,
+                    "tool_seconds": tool,
+                    "by_stage": [],
+                },
+            })
+        };
+        let sentence =
+            "Tool time includes any wait for approval; the harness cannot tell it from execution.";
+        let known = section(&turns(json!(60.0)));
+        assert!(
+            known.contains(
+                "- Total: 12 s\n- Agent time: 3 min, of which tools 1 min and other 2 min\n"
+            ) && known.contains(sentence),
+            "time section wrong: {known}"
+        );
+        let unknown = section(&turns(Value::Null));
+        assert!(
+            unknown.contains("- Agent time: 3 min, tool time not recorded\n")
+                && !unknown.contains("Tool time includes"),
+            "time section wrong: {unknown}"
+        );
+        let absent = section(
+            &json!({"stages": [], "wall_seconds": 12.0, "usage": {"available": false},
+            "turns": {"available": false, "reason": "none"}}),
+        );
+        assert!(
+            !absent.contains("Agent time"),
+            "time section wrong: {absent}"
         );
     }
 }

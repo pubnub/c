@@ -313,6 +313,70 @@
         "description": "One failure episode."
       }
     },
+    "episode_notes": {
+      "type": "array",
+      "description": "Kinds of episode whose source data is absent or unreadable for this task, each shown as not recorded in the outcome. Present only when there is one.",
+      "items": {
+        "type": "string",
+        "description": "One kind: verify, repair, review, denial or tool-error."
+      }
+    },
+    "retro": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "The conclusions that task-retro stored for the episodes of an archived task; null when the entry holds none. Absent from a live task and from an entry written before this field existed.",
+      "items": {
+        "type": "object",
+        "description": "The conclusion of one episode, in the engineer's own words. It holds no log text.",
+        "properties": {
+          "episode": {
+            "type": "string",
+            "description": "Id of the episode."
+          },
+          "failed": {
+            "type": "string",
+            "description": "What failed, in one sentence."
+          },
+          "should_have_been": {
+            "type": "string",
+            "description": "How the step should have gone."
+          },
+          "category": {
+            "type": "string",
+            "description": "One of stale-binary, test-run-setup, test-defect, agent-deviation, enforcement-gap, cli-gap, wrong-instruction, missing-instruction and unclear-instruction."
+          },
+          "target": {
+            "type": "string",
+            "description": "The improvement target as a document path and heading, or none."
+          },
+          "change_class": {
+            "type": "string",
+            "description": "none, applied or weakening."
+          },
+          "change_file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The changed file of a policy change; null without one."
+          },
+          "replay": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The replay that showed the change; null without a change."
+          },
+          "recorded_at_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time of the record in Unix milliseconds."
+          }
+        }
+      }
+    },
     "overlapping_tasks": {
       "type": "array",
       "description": "Ids of the other tasks of this checkout, live or archived with a timeline, whose time window intersects this one; empty when none. A ledger row inside the window of two tasks counts for both.",
@@ -466,12 +530,21 @@
         "wall_seconds"
       ],
       "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable id of the episode: its kind, its event (and entry for a deviation) and its start in Unix milliseconds, separated by colons. A conclusion of task-retro names an episode by it."
+        },
         "kind": {
           "enum": [
             "command",
-            "deviation"
+            "deviation",
+            "verify",
+            "repair",
+            "review",
+            "denial",
+            "tool-error"
           ],
-          "description": "A failed task command, or a deviation entry."
+          "description": "A failed task command, a deviation entry, a failed verification run of a profile, a repair problem, a review revision, a denied tool call, or a failed tool call."
         },
         "event": {
           "type": "string",
@@ -490,9 +563,10 @@
             "open",
             "applied",
             "revoked",
-            "judged"
+            "judged",
+            "blocked"
           ],
-          "description": "resolved or open for a command; applied, revoked, judged or open for a deviation."
+          "description": "resolved or open for a command, verify, review, denial or tool-error episode; resolved, blocked or open for a repair problem; applied, revoked, judged or open for a deviation."
         },
         "failures": {
           "type": "integer",
@@ -501,7 +575,7 @@
         },
         "reasons": {
           "type": "array",
-          "description": "The reason of each failed row in order: refused, exit-1, exit-2, exit-other, or unknown for a row stored without one.",
+          "description": "The reason of each failure in order: refused, exit-1, exit-2, exit-other, or unknown for a command row stored without one; the failed stage ids of a verify episode; the results of the failed approaches of a repair episode; revise for a review episode; the rule ids of a denial episode; tool-error for a tool-error episode.",
           "items": {
             "type": "string",
             "description": "One reason id."
@@ -914,8 +988,16 @@
         }
       ],
       "type": "object",
-      "description": "Agent-working time. A turn runs from a prompt to the last end of turn before the next prompt of that session; a turn without an end runs to the last usage row of its session. Turns of several sessions at the same time are counted once.",
+      "description": "Agent-working time. A turn runs from a prompt to the last end of turn before the next prompt of that session; a turn without an end runs to the last usage row of its session. Only the sessions that ran the task's commands count when the timeline names them, else every session; turns of several counted sessions at the same time are counted once. Tool time is the part of agent time spent in tool calls that have a recorded duration; it includes any wait for approval.",
       "properties": {
+        "tool_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Seconds of tool calls with a recorded duration inside the agent time of the task's window, parallel calls counted once; null when no tool row has a duration."
+        },
         "agent_seconds": {
           "type": "number",
           "minimum": 0,
@@ -962,6 +1044,14 @@
                 "type": "number",
                 "minimum": 0,
                 "description": "The rest of the stage's intervals."
+              },
+              "tool_seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Seconds of tool calls with a recorded duration inside the agent time of the stage; null when no tool row has a duration."
               }
             }
           }

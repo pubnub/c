@@ -3453,7 +3453,7 @@ mod output_guard_tests {
     fn every_command_is_classified_as_verdict_or_no_verdict() {
         // The exit code is a verdict: pass or fail, ready or not, fresh or stale, approved or not,
         // an action done or not, or a hook decision.
-        const VERDICT: [&str; 33] = [
+        const VERDICT: [&str; 34] = [
             "adapter",
             "doctor",
             "verify",
@@ -3466,6 +3466,7 @@ mod output_guard_tests {
             "task-red",
             "task-deviation",
             "task-attempt",
+            "task-retro",
             "task-history",
             "task-archive",
             "task-outcome",

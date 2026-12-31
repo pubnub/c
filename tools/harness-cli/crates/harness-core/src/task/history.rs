@@ -117,6 +117,7 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
                 "attempts": own(json!(super::attempt::record_value(root, input))),
                 "timeline": own(timeline),
                 "stats": own(stats),
+                "retro": own(super::retro::conclusions(root, input)),
                 "breaking_changes": own(breaking_changes(root, input, contract.as_ref())),
                 "reviews": reviews(&selection),
                 "commit": commit(root, input, contract.as_ref()),
@@ -138,6 +139,7 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
         super::deviation::remove(root, input)?;
         super::amendment::remove(root, input)?;
         super::attempt::remove(root, input)?;
+        super::retro::remove(root, input)?;
         remove_record(root, input, ABI)?;
         super::timeline::remove(root, input);
     }

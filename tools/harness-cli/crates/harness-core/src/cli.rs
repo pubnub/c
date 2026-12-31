@@ -89,6 +89,17 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
             "--decision",
             "--reviewer-report",
         ],
+        "task-retro" => &[
+            "--id",
+            "--episode",
+            "--failed",
+            "--should-have-been",
+            "--category",
+            "--target",
+            "--change-class",
+            "--change-file",
+            "--replay",
+        ],
         "restore" => &["--apply", "--checkpoint"],
         "checkpoint" => &["--id"],
         "task-verify" => &["--jobs"],
@@ -143,6 +154,7 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "task-outcome" => &["--json"],
         "task-deviation" => &["--apply", "--revoke", "--json"],
         "task-attempt" => &["--diagnosis", "--extend", "--list", "--json"],
+        "task-retro" => &["--list", "--json"],
         "version" | "iterate" | "run" | "check" | "adapter" | "hook" => &["--json"],
         "timings" => &["--steps", "--json"],
         "prune" => &["--apply", "--json"],
@@ -579,6 +591,7 @@ pub fn main_inner() -> Result<i32> {
             | "task-red"
             | "task-deviation"
             | "task-attempt"
+            | "task-retro"
             | "task-verify"
             | "task-brief"
             | "task-review"

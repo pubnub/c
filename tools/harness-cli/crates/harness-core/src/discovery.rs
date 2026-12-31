@@ -101,6 +101,14 @@ Task operations:
     after the CLI checks the limits. --revoke removes the amendment of the entry; an entry whose
     renamed test a later amendment renamed again is revoked after that one. Run task-plan and
     task-open again after either.
+  task-retro --id TASK (--list | --episode ID --failed TEXT --should-have-been TEXT
+      --category CATEGORY [--target none|PATH § HEADING]
+      [--change-class none|applied|weakening --change-file PATH --replay TEXT]) [--json]
+    List the failure episodes of the task with their ids (--list), or store the conclusion of one
+    episode for the retrospective: what failed, what should have been done, a category, a target
+    and an optional policy change. A second call for the episode replaces the first; a refusal
+    (exit 2) stores nothing. The outcome renders the conclusions and task-archive keeps them.
+    Write no log lines and no personal data in the texts.
   task-attempt --input TASK.json (--loop requirement|verification|review --item ITEM
       (--result failed|passed [--hypothesis TEXT --change TEXT] [--run RUN] [--stage STAGE]
       | --diagnosis [--reviewer-report AGENT_ID] | --extend --decision TEXT) | --list) [--json]

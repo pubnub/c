@@ -197,6 +197,10 @@ impl Repo {
             "HARNESS_CHANGED_JSON",
             "HARNESS_STALE_BINARY",
             "HARNESS_STALE_NOTICE",
+            // The session of the client that runs the tests names the sessions of the timeline
+            // rows; the fixture's own hooks use other session ids.
+            "CLAUDE_CODE_SESSION_ID",
+            "CODEX_THREAD_ID",
         ] {
             command.env_remove(key);
         }
@@ -2666,6 +2670,10 @@ fn every_command_accepts_json_and_prints_one_json_value() {
         (
             "task-attempt",
             strings(&["task-attempt", "--input", &task, "--list"]),
+        ),
+        (
+            "task-retro",
+            strings(&["task-retro", "--id", "probe", "--list"]),
         ),
         ("complete", strings(&["complete"])),
         ("review-pack", strings(&["review-pack"])),
@@ -25930,6 +25938,481 @@ fn archive_entry_stats_hold_the_episodes() {
         record["stats"]["episodes"], stats["episodes"],
         "archived episodes missing: {stats}"
     );
+}
+
+/// Ids of the episodes that `task-retro --list --json` prints for the draft `id`.
+fn retro_episode_ids(r: &Repo, id: &str, what: &str) -> Vec<String> {
+    let listed = r.call(&["task-retro", "--id", id, "--list", "--json"]);
+    assert!(listed.status.success(), "{what}: {}", printed(&listed));
+    json_out(&listed)["episodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{what}: no episodes in {}", printed(&listed)))
+        .iter()
+        .filter_map(|episode| episode["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Assert that a `task-retro` call stored its conclusion; `what` opens the failure message.
+fn retro_stored(o: &Output, what: &str) {
+    assert!(o.status.success(), "{what}: {}", printed(o));
+}
+
+/// `task-retro` with one conclusion for `episode` of the draft `id`; `more` adds options.
+fn retro_conclusion(r: &Repo, id: &str, episode: &str, failed: &str, more: &[&str]) -> Output {
+    let mut args = vec![
+        "task-retro",
+        "--id",
+        id,
+        "--episode",
+        episode,
+        "--failed",
+        failed,
+        "--should-have-been",
+        "run it after the plan",
+        "--category",
+        "test-run-setup",
+    ];
+    args.extend(more);
+    r.call(&args)
+}
+
+#[test]
+fn task_retro_lists_episodes_stores_a_conclusion_and_refuses_the_unknown() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "rt");
+    refused_task_red(&r, &dir);
+    let ids = retro_episode_ids(&r, "rt", "task-retro wrong");
+    let episode = ids
+        .iter()
+        .find(|id| id.starts_with("command:task-red:"))
+        .unwrap_or_else(|| panic!("task-retro wrong: no task-red episode in {ids:?}"))
+        .clone();
+    // Listing stores no timeline row and no record.
+    let record = record_of(&r, "retro", "rt");
+    assert!(!record.exists(), "task-retro wrong: --list wrote a record");
+    let stored = retro_conclusion(&r, "rt", &episode, "the red record was refused", &[]);
+    retro_stored(&stored, "task-retro wrong");
+    let read = || -> Value { serde_json::from_slice(&fs::read(&record).unwrap()).unwrap() };
+    let first = read();
+    assert_eq!(first["schema_version"], 1, "task-retro wrong: {first}");
+    assert_eq!(
+        first["conclusions"].as_array().map(Vec::len),
+        Some(1),
+        "task-retro wrong: {first}"
+    );
+    assert_eq!(first["conclusions"][0]["episode"], json!(episode));
+    assert_eq!(first["conclusions"][0]["category"], "test-run-setup");
+    let before = fs::read(&record).unwrap();
+    // An unknown episode, a category outside the list and a missing --failed exit 2 and change
+    // nothing.
+    let unknown = retro_conclusion(&r, "rt", "command:task-red:1", "x", &[]);
+    assert_exit(&unknown, 2);
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("unknown episode"),
+        "task-retro wrong: {}",
+        printed(&unknown)
+    );
+    let category = r.call(&[
+        "task-retro",
+        "--id",
+        "rt",
+        "--episode",
+        &episode,
+        "--failed",
+        "x",
+        "--should-have-been",
+        "y",
+        "--category",
+        "bogus",
+    ]);
+    assert_exit(&category, 2);
+    let missing = r.call(&[
+        "task-retro",
+        "--id",
+        "rt",
+        "--episode",
+        &episode,
+        "--should-have-been",
+        "y",
+        "--category",
+        "cli-gap",
+    ]);
+    assert_exit(&missing, 2);
+    assert_eq!(
+        fs::read(&record).unwrap(),
+        before,
+        "task-retro wrong: a refusal changed the record"
+    );
+    // A second valid call replaces the first.
+    retro_stored(
+        &retro_conclusion(&r, "rt", &episode, "a clearer statement", &[]),
+        "task-retro wrong",
+    );
+    let second = read();
+    assert!(
+        second["conclusions"].as_array().map(Vec::len) == Some(1)
+            && second["conclusions"][0]["failed"] == "a clearer statement",
+        "task-retro wrong: {second}"
+    );
+}
+
+#[test]
+fn archive_stores_the_conclusions_and_the_outcome_renders_them() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "fixture");
+    refused_task_red(&r, &dir);
+    let episode = retro_episode_ids(&r, "fixture", "archive of conclusions wrong")
+        .into_iter()
+        .find(|id| id.starts_with("command:task-red:"))
+        .unwrap_or_else(|| panic!("archive of conclusions wrong: no episode"));
+    retro_stored(
+        &retro_conclusion(
+            &r,
+            "fixture",
+            &episode,
+            "the red record was refused",
+            &[
+                "--target",
+                "docs/x.md § Heading",
+                "--change-class",
+                "applied",
+                "--change-file",
+                "docs/x.md",
+                "--replay",
+                "rerun task-red after the plan",
+            ],
+        ),
+        "archive of conclusions wrong",
+    );
+    let outcome = r.call(&["task-outcome", "--id", "fixture"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    let text = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    for piece in [
+        "\n## Retrospective\n".to_owned(),
+        format!("### {episode}\n- **What failed:** the red record was refused\n"),
+        "- **Improvement:** test-run-setup, docs/x.md § Heading\n".to_owned(),
+        "\n## Policy changes\n".to_owned(),
+        format!(
+            "- applied: docs/x.md (replay: rerun task-red after the plan), episode {episode}\n"
+        ),
+    ] {
+        assert!(
+            text.contains(&piece),
+            "archive of conclusions wrong: {piece:?} missing in {text}"
+        );
+    }
+    assert!(
+        text.rfind("## Policy changes") > text.rfind("## Time"),
+        "archive of conclusions wrong: sections not last: {text}"
+    );
+    let o = complete_and_archive(&r, "fixture");
+    let record = history_entry(&r, json_out(&o)["entry"].as_str().unwrap());
+    assert_eq!(
+        record["retro"][0]["episode"],
+        json!(episode),
+        "archive of conclusions wrong: {record}"
+    );
+    assert_eq!(record["retro"][0]["change_class"], "applied");
+    assert!(
+        record["outcome"]
+            .as_str()
+            .is_some_and(|text| text.contains("\n## Retrospective\n")),
+        "archive of conclusions wrong: the entry's outcome has no retrospective"
+    );
+    assert!(
+        !record_of(&r, "retro", "fixture").exists(),
+        "archive of conclusions wrong: the working record is still there"
+    );
+    let stats = json_out(&r.call(&["task-stats", "--id", "fixture"]));
+    assert_eq!(
+        stats["retro"], record["retro"],
+        "archive of conclusions wrong: {stats}"
+    );
+}
+
+/// Replace the timeline of the draft `id` by `rows` (times in Unix milliseconds).
+fn write_timeline(r: &Repo, id: &str, rows: Value) {
+    fs::write(
+        timeline_file(r, id),
+        json!({"schema_version": 1, "events": rows}).to_string(),
+    )
+    .unwrap();
+}
+
+/// Append lines to the measurement ledger.
+fn append_ledger(r: &Repo, rows: &[Value]) {
+    let folder = r.root.join(".git/harness/measure");
+    fs::create_dir_all(&folder).unwrap();
+    let mut text = fs::read_to_string(folder.join("ledger.jsonl")).unwrap_or_default();
+    for row in rows {
+        text.push_str(&format!("{row}\n"));
+    }
+    fs::write(folder.join("ledger.jsonl"), text).unwrap();
+}
+
+/// Append raw lines to the activity file.
+fn append_activity(r: &Repo, lines: &[String]) {
+    let file = r.root.join(".git/harness/activity.jsonl");
+    let mut text = fs::read_to_string(&file).unwrap_or_default();
+    for line in lines {
+        text.push_str(&format!("{line}\n"));
+    }
+    fs::write(file, text).unwrap();
+}
+
+/// A verification record of one run at `millis`, as the runner writes it.
+fn write_verify_record(r: &Repo, millis: u64, status: &str, base: &str) {
+    let id = format!("run-{}-1", u128::from(millis) * 1_000_000);
+    let folder = r.root.join(".git/harness/runs").join(&id);
+    fs::create_dir_all(&folder).unwrap();
+    let failed = status != "passed";
+    fs::write(
+        folder.join("verify.json"),
+        json!({"run_id": id, "profile": "phase", "status": status, "base_commit": base,
+            "stages": [{"id": "test", "status": if failed { "failed" } else { "passed" }}]})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn task_stats_lists_the_new_episode_kinds_and_validates() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "kinds");
+    let input = dir.join("task.json");
+    assert_exit(&record_attempt(&r, &input, "R1", "failed"), 0);
+    let base = r.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let row = |time: u64, event: &str, result: &str| {
+        json!({"time_unix_ms": time, "event": event, "result": result, "session": "s1",
+            "client": "claude-code"})
+    };
+    write_timeline(
+        &r,
+        "kinds",
+        json!([
+            row(1_000, "task-init", "ok"),
+            row(2_000, "task-open", "ok"),
+            row(100_000, "complete", "ok")
+        ]),
+    );
+    write_verify_record(&r, 10_000, "failed", &base);
+    write_verify_record(&r, 30_000, "passed", &base);
+    append_activity(
+        &r,
+        &[
+            json!({"time_unix_ms": 40_000, "pid": 1, "operation": "hook-decision",
+            "status": "pre-tool", "decision": "deny", "rule": "x", "reason_id": "x",
+            "tool": "Bash", "session": "s1"})
+            .to_string(),
+        ],
+    );
+    let ledger_row = |kind: &str, time: u64| json!({"kind": kind, "time_unix_ms": time, "client": "claude-code", "session": "s1"});
+    append_ledger(
+        &r,
+        &[
+            ledger_row("turn-start", 15_000),
+            ledger_row("turn-end", 25_000),
+            json!({"kind": "tool", "time_unix_ms": 20_000, "client": "claude-code",
+                "session": "s1", "agent": "main", "tool": "Bash", "duration_ms": 500,
+                "error": false}),
+        ],
+    );
+    let o = r.call(&["task-stats", "--id", "kinds", "--json"]);
+    assert!(o.status.success(), "{}", printed(&o));
+    let stats = json_out(&o);
+    let kinds: Vec<&str> = stats["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|episode| episode["kind"].as_str())
+        .collect();
+    for kind in ["verify", "repair", "denial"] {
+        assert!(
+            kinds.contains(&kind),
+            "new kinds missing: {kind} not in {kinds:?}"
+        );
+    }
+    assert!(
+        stats["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|episode| episode["id"].is_string()),
+        "new kinds missing: an episode has no id: {stats}"
+    );
+    assert_eq!(
+        stats["turns"]["tool_seconds"], 0.5,
+        "new kinds missing: {}",
+        stats["turns"]
+    );
+    assert_matches_schema(&r, "task-stats", &stats);
+    let document = json_out(&r.call(&["schema", "--name", "task-stats", "--json"]));
+    let text = document["schema"].to_string();
+    for word in [
+        "\"id\"",
+        "\"verify\"",
+        "\"repair\"",
+        "\"review\"",
+        "\"denial\"",
+        "\"tool-error\"",
+        "\"tool_seconds\"",
+        "\"retro\"",
+    ] {
+        assert!(
+            text.contains(word),
+            "new kinds missing: the schema lacks {word}"
+        );
+    }
+}
+
+#[test]
+fn old_records_render_with_not_recorded_for_the_new_kinds() {
+    let r = Repo::new();
+    opened_draft(&r, "old");
+    // Rows without a session, a review row that kept no verdict, and tool rows that carry no
+    // failure flag: the data of an older harness.
+    let row =
+        |time: u64, event: &str| json!({"time_unix_ms": time, "event": event, "result": "ok"});
+    write_timeline(
+        &r,
+        "old",
+        json!([
+            row(1_000, "task-init"),
+            row(2_000, "task-open"),
+            row(3_000, "task-review")
+        ]),
+    );
+    append_ledger(
+        &r,
+        &[
+            json!({"kind": "tool", "time_unix_ms": 2_500, "client": "claude-code",
+            "session": "s1", "agent": "main", "tool": "Read"}),
+        ],
+    );
+    let stats = r.call(&["task-stats", "--id", "old"]);
+    assert!(stats.status.success(), "{}", printed(&stats));
+    let kinds: Vec<String> = json_out(&stats)["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|episode| episode["kind"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        kinds
+            .iter()
+            .all(|kind| kind == "command" || kind == "deviation"),
+        "old record rendering wrong: {kinds:?}"
+    );
+    let outcome = r.call(&["task-outcome", "--id", "old"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    let text = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    for line in ["review: not recorded", "tool-error: not recorded"] {
+        assert!(
+            text.contains(line),
+            "old record rendering wrong: {line:?} missing in {text}"
+        );
+    }
+    // An entry archived before this change has no `retro` and no episode ids.
+    let r = Repo::new();
+    opened_draft(&r, "fixture");
+    let o = complete_and_archive(&r, "fixture");
+    let entry = json_out(&o)["entry"].as_str().unwrap().to_owned();
+    let mut record = history_entry(&r, &entry);
+    record.as_object_mut().unwrap().remove("retro");
+    if let Some(episodes) = record["stats"]["episodes"].as_array_mut() {
+        for episode in episodes {
+            episode.as_object_mut().unwrap().remove("id");
+        }
+    }
+    let shared = PathBuf::from(
+        json_out(&r.call(&["paths", "--json"]))["shared"]
+            .as_str()
+            .unwrap(),
+    );
+    fs::write(
+        shared.join("history").join(format!("{entry}.json")),
+        record.to_string(),
+    )
+    .unwrap();
+    let stats = r.call(&["task-stats", "--id", "fixture"]);
+    assert!(stats.status.success(), "{}", printed(&stats));
+    assert!(
+        json_out(&stats)["retro"].is_null(),
+        "old record rendering wrong: {}",
+        printed(&stats)
+    );
+}
+
+#[test]
+fn a_broken_record_never_stops_the_outcome() {
+    let r = Repo::new();
+    opened_draft(&r, "brk");
+    fs::create_dir_all(r.root.join(".git/harness/records/attempts")).unwrap();
+    fs::write(record_of(&r, "attempts", "brk"), "not json").unwrap();
+    let broken = r.root.join(".git/harness/runs/run-1000000000-1");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("verify.json"), "not json").unwrap();
+    append_activity(
+        &r,
+        &["{\"operation\": \"hook-decision\", broken".to_owned()],
+    );
+    let outcome = r.call(&["task-outcome", "--id", "brk"]);
+    assert!(
+        outcome.status.success(),
+        "broken record handling wrong: {}",
+        printed(&outcome)
+    );
+    let text = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    assert!(
+        text.contains("repair: not recorded"),
+        "broken record handling wrong: {text}"
+    );
+    let stats = r.call(&["task-stats", "--id", "brk"]);
+    assert!(
+        stats.status.success(),
+        "broken record handling wrong: {}",
+        printed(&stats)
+    );
+}
+
+#[test]
+fn help_and_notes_describe_task_retro() {
+    let r = Repo::new();
+    let help = json_out(&r.call(&["help", "--json", "--command", "task-retro"]));
+    let names: Vec<&str> = help["options"]
+        .as_array()
+        .unwrap_or_else(|| panic!("task-retro not described: {help}"))
+        .iter()
+        .filter_map(|option| option["name"].as_str())
+        .collect();
+    for name in [
+        "--id",
+        "--list",
+        "--episode",
+        "--failed",
+        "--should-have-been",
+        "--category",
+        "--target",
+        "--change-class",
+        "--change-file",
+        "--replay",
+    ] {
+        assert!(
+            names.contains(&name),
+            "task-retro not described: {name} not in {names:?}"
+        );
+    }
+    let reference = include_str!("../../../docs/reference.md");
+    assert!(
+        reference.contains("task-retro"),
+        "task-retro not described: docs/reference.md"
+    );
+    if let Some(workflow) = repo_file("docs/development/task-workflow.md") {
+        assert!(
+            workflow.contains("task-retro"),
+            "task-retro not described: docs/development/task-workflow.md"
+        );
+    }
 }
 
 /// Parsed rows of the measurement ledger `<runtime>/measure/ledger.jsonl`; empty without a file.

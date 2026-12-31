@@ -160,6 +160,7 @@ except four whose root forbids keys it does not name (`additionalProperties: fal
 | job-list                                                              | job list                                         |
 | prune                                                                 | prune --json                                     |
 | task-stats                                                            | task-stats                                       |
+| task-retro                                                            | task-retro --json                                |
 | error                                                                 | any command that fails under --json              |
 | bootstrap                                                             | tools/harness.sh bootstrap --json                |
 
@@ -169,6 +170,10 @@ task-stats reports usage and turns from the measurement ledger that client hooks
 usage.available and turns.available first: each is false with a reason when no row lies inside the
 task's time window, and the other keys of that object are then absent. overlapping_tasks names the
 tasks whose rows are counted here too. The numbers are measurement and gate nothing.
+
+task-stats lists failure episodes of seven kinds, each with an id. task-retro --list --json prints
+those ids with their kind, event, state and whether a conclusion exists, and task-retro stores a
+conclusion for one id; the stored conclusions reach the archive entry as retro.
 
 self-check reports the state of the local host settings file in local_settings: missing, ok,
 unreadable or invalid (not JSON). In a linked worktree it is the worse of the worktree's file and
