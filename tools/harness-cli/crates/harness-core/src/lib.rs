@@ -21,6 +21,7 @@ pub mod model;
 pub mod operations;
 pub mod paths;
 pub mod policy_validation;
+pub mod price;
 pub mod process;
 pub mod repository_tool;
 pub mod retention;

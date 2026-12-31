@@ -129,6 +129,182 @@
       "$ref": "#/$defs/usage",
       "description": "Token usage from the usage rows of client hooks inside the task's time window."
     },
+    "cost": {
+      "type": "object",
+      "description": "Estimated cost of the tokens of an archived task, as the archive stored it: the price pages that were read and the rates that were used. Optional: an entry archived before this field existed, or without usage, has none. task-stats never fetches a price page.",
+      "required": [
+        "computed_at_ms",
+        "sources",
+        "models"
+      ],
+      "properties": {
+        "computed_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "When the cost was computed, in Unix milliseconds."
+        },
+        "sources": {
+          "type": "array",
+          "description": "One element per client that has a price source and usage in the task.",
+          "items": {
+            "type": "object",
+            "description": "One price page and the outcome of reading it.",
+            "required": [
+              "client",
+              "provider",
+              "url",
+              "status"
+            ],
+            "properties": {
+              "client": {
+                "type": "string",
+                "description": "Client name whose usage the page prices."
+              },
+              "provider": {
+                "type": "string",
+                "description": "Label of the price list, such as Anthropic platform list prices."
+              },
+              "url": {
+                "type": "string",
+                "description": "Address of the page that was read."
+              },
+              "read_at_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "When the page was read, in Unix milliseconds; null when it was not read."
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Size of the page text; null when it was not read."
+              },
+              "sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "SHA-256 digest of the page text; null when it was not read."
+              },
+              "status": {
+                "type": "string",
+                "description": "read, or a reason id: no-network, page-unreadable or internal."
+              }
+            }
+          }
+        },
+        "models": {
+          "type": "array",
+          "description": "One element per client and model of the task's usage.",
+          "items": {
+            "type": "object",
+            "description": "The price of one model of one client.",
+            "required": [
+              "client",
+              "model",
+              "status"
+            ],
+            "properties": {
+              "client": {
+                "type": "string",
+                "description": "Client name of the usage."
+              },
+              "model": {
+                "type": "string",
+                "description": "Model name that the client recorded."
+              },
+              "matched_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Name of the page row that matched; null when none did."
+              },
+              "tier": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Rate tier that was used, such as standard-short; null when not priced."
+              },
+              "rates": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Rates in USD per million tokens; null when not priced. Each key is a number or null.",
+                "additionalProperties": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "One rate: input, output, cache_read, cache_write_short or cache_write_long."
+                }
+              },
+              "cache_write": {
+                "type": "object",
+                "description": "Cache-write cost of a priced model, with the part priced by the lifetime that the client reported kept apart from the part priced as a range between the short and the long price. Absent from a record written before the lifetime was stored and from an unpriced model.",
+                "properties": {
+                  "exact_tokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Cache-write tokens priced by their reported lifetime."
+                  },
+                  "exact_usd": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Cost in USD of those tokens, one number."
+                  },
+                  "range_tokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Cache-write tokens whose lifetime is unknown."
+                  },
+                  "range_low_usd": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Lowest cost in USD of those tokens, at the lower of the two cache-write prices."
+                  },
+                  "range_high_usd": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Highest cost in USD of those tokens, at the higher of the two cache-write prices."
+                  }
+                }
+              },
+              "status": {
+                "type": "string",
+                "description": "priced, or a reason id: no-price-source, no-network, page-unreadable, model-not-listed, price-out-of-bounds or internal."
+              }
+            }
+          }
+        },
+        "totals": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Lowest and highest total in USD over the priced models; null when none is priced.",
+          "properties": {
+            "low_usd": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Total with the short cache-write rate."
+            },
+            "high_usd": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Total with the long cache-write rate."
+            }
+          }
+        }
+      }
+    },
     "episodes": {
       "type": "array",
       "description": "Failure episodes of the task, sorted by started_at_ms, then kind, then event: one per run of failed rows of a task command up to its next success, and one per deviation entry from its first row to its end. Optional: an entry archived before this field existed has none.",
@@ -342,6 +518,16 @@
               "type": "integer",
               "minimum": 0,
               "description": "Input tokens written to the cache."
+            },
+            "cache_creation_5m_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+            },
+            "cache_creation_1h_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
             }
           }
         },
@@ -393,6 +579,16 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Input tokens written to the cache."
+              },
+              "cache_creation_5m_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+              },
+              "cache_creation_1h_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
               }
             }
           }
@@ -434,6 +630,16 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Input tokens written to the cache."
+              },
+              "cache_creation_5m_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+              },
+              "cache_creation_1h_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
               }
             }
           }
@@ -475,6 +681,72 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Input tokens written to the cache."
+              },
+              "cache_creation_5m_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+              },
+              "cache_creation_1h_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
+              }
+            }
+          }
+        },
+        "by_model_client": {
+          "type": "array",
+          "description": "Sums per client and model, so that a model is priced under its own client. Optional: statistics written before this field existed have none.",
+          "items": {
+            "type": "object",
+            "description": "Sum of one model of one client.",
+            "required": [
+              "client",
+              "model",
+              "input_tokens",
+              "output_tokens",
+              "cache_read_input_tokens",
+              "cache_creation_input_tokens"
+            ],
+            "properties": {
+              "client": {
+                "type": "string",
+                "description": "Client name of the rows, such as claude-code, codex or cursor."
+              },
+              "model": {
+                "type": "string",
+                "description": "Model name of the responses, or unknown."
+              },
+              "input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens that were not read from or written to the cache."
+              },
+              "output_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Output tokens."
+              },
+              "cache_read_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens read from the cache."
+              },
+              "cache_creation_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens written to the cache."
+              },
+              "cache_creation_5m_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+              },
+              "cache_creation_1h_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
               }
             }
           }

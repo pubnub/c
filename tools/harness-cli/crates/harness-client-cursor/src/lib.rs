@@ -20,6 +20,8 @@ use std::{
     path::Path,
 };
 mod installation;
+mod price;
+pub use price::PRICES;
 mod store;
 mod translate;
 mod usage;

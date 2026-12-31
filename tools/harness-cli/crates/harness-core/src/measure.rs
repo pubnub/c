@@ -62,6 +62,12 @@ pub struct Entry {
     pub cache_read_input_tokens: u64,
     #[serde(default)]
     pub cache_creation_input_tokens: u64,
+    /// Cache-write tokens of the 5-minute lifetime; 0 when the client did not say.
+    #[serde(default)]
+    pub cache_creation_5m_input_tokens: u64,
+    /// Cache-write tokens of the 1-hour lifetime; 0 when the client did not say.
+    #[serde(default)]
+    pub cache_creation_1h_input_tokens: u64,
 }
 
 impl Entry {
@@ -72,6 +78,16 @@ impl Entry {
             self.cache_read_input_tokens,
             self.cache_creation_input_tokens,
         ]
+    }
+
+    /// The four counters and the two lifetime numbers, the lifetime cut to the cache-write total
+    /// with the 5-minute part first, so that a row can never count more than it wrote.
+    fn buckets(&self) -> [u64; 6] {
+        let total = self.cache_creation_input_tokens;
+        let five = self.cache_creation_5m_input_tokens.min(total);
+        let hour = self.cache_creation_1h_input_tokens.min(total - five);
+        let [a, b, c, d] = self.counters();
+        [a, b, c, d, five, hour]
     }
 }
 
@@ -171,6 +187,16 @@ pub fn usage_row(
         row[*name] = json!(count);
     }
     row
+}
+
+/// Store the cache-write lifetime of a usage row: `five` tokens of the 5-minute lifetime and `hour`
+/// tokens of the 1-hour lifetime, as the two keys `cache_creation_5m_input_tokens` and
+/// `cache_creation_1h_input_tokens`. A value that is not a JSON object is left alone.
+pub fn set_lifetime(row: &mut Value, five: u64, hour: u64) {
+    if let Some(map) = row.as_object_mut() {
+        map.insert("cache_creation_5m_input_tokens".to_owned(), json!(five));
+        map.insert("cache_creation_1h_input_tokens".to_owned(), json!(hour));
+    }
 }
 
 /// A moment row of `kind` (`turn-start`, `turn-end`, `agent-start`, `agent-end`). `agent` is the
@@ -318,6 +344,12 @@ pub fn parse(text: &str) -> Vec<Entry> {
                 first.cache_creation_input_tokens = first
                     .cache_creation_input_tokens
                     .max(row.cache_creation_input_tokens);
+                first.cache_creation_5m_input_tokens = first
+                    .cache_creation_5m_input_tokens
+                    .max(row.cache_creation_5m_input_tokens);
+                first.cache_creation_1h_input_tokens = first
+                    .cache_creation_1h_input_tokens
+                    .max(row.cache_creation_1h_input_tokens);
                 if first.model.is_none() {
                     first.model = row.model;
                 }
@@ -356,7 +388,9 @@ fn stage_at(intervals: &[Interval], time: u64) -> Option<&str> {
         .map(|interval| interval.stage.as_str())
 }
 
-fn counters_value(label: Option<(&str, &str)>, counters: [u64; 4]) -> Value {
+/// The element of `usage` for one bucket: the four counters, and the two lifetime keys only when
+/// some cache-write tokens have a known lifetime.
+fn counters_value(label: Option<(&str, &str)>, counters: [u64; 6]) -> Value {
     let mut value = Map::new();
     if let Some((key, name)) = label {
         value.insert(key.to_owned(), json!(name));
@@ -364,10 +398,15 @@ fn counters_value(label: Option<(&str, &str)>, counters: [u64; 4]) -> Value {
     for (name, count) in COUNTERS.iter().zip(counters) {
         value.insert((*name).to_owned(), json!(count));
     }
+    let (five, hour) = (counters[4], counters[5]);
+    if five.saturating_add(hour) > 0 {
+        value.insert("cache_creation_5m_input_tokens".to_owned(), json!(five));
+        value.insert("cache_creation_1h_input_tokens".to_owned(), json!(hour));
+    }
     Value::Object(value)
 }
 
-fn add(total: &mut [u64; 4], counters: [u64; 4]) {
+fn add(total: &mut [u64; 6], counters: [u64; 6]) {
     for (sum, count) in total.iter_mut().zip(counters) {
         *sum = sum.saturating_add(count);
     }
@@ -377,10 +416,11 @@ fn add(total: &mut [u64; 4], counters: [u64; 4]) {
 /// agent (`main` first) and per model, with what the numbers cover. Not available without a usage
 /// row inside the intervals.
 pub fn usage(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
-    let mut totals = [0u64; 4];
-    let mut stages: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
-    let mut agents: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
-    let mut models: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
+    let mut totals = [0u64; 6];
+    let mut stages: BTreeMap<&str, [u64; 6]> = BTreeMap::new();
+    let mut agents: BTreeMap<&str, [u64; 6]> = BTreeMap::new();
+    let mut models: BTreeMap<&str, [u64; 6]> = BTreeMap::new();
+    let mut client_models: BTreeMap<(&str, &str), [u64; 6]> = BTreeMap::new();
     let mut clients = BTreeSet::new();
     let mut sessions = BTreeSet::new();
     let mut subagents = false;
@@ -389,13 +429,22 @@ pub fn usage(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
             continue;
         };
         let agent = row.agent.as_deref().unwrap_or(MAIN);
-        let counters = row.counters();
+        let counters = row.buckets();
         add(&mut totals, counters);
         add(stages.entry(stage).or_default(), counters);
         add(agents.entry(agent).or_default(), counters);
         add(
             models
                 .entry(row.model.as_deref().unwrap_or("unknown"))
+                .or_default(),
+            counters,
+        );
+        add(
+            client_models
+                .entry((
+                    row.client.as_str(),
+                    row.model.as_deref().unwrap_or("unknown"),
+                ))
                 .or_default(),
             counters,
         );
@@ -423,12 +472,25 @@ pub fn usage(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
         .iter()
         .map(|(model, counters)| counters_value(Some(("model", model)), *counters))
         .collect();
+    // One element per client and model, so that a model is priced under its own client.
+    let by_model_client: Vec<Value> = client_models
+        .iter()
+        .map(|((client, model), counters)| {
+            let mut value = counters_value(None, *counters);
+            if let Some(map) = value.as_object_mut() {
+                map.insert("client".to_owned(), json!(client));
+                map.insert("model".to_owned(), json!(model));
+            }
+            value
+        })
+        .collect();
     json!({
         "available": true,
         "totals": counters_value(None, totals),
         "by_stage": by_stage,
         "by_agent": by_agent,
         "by_model": by_model,
+        "by_model_client": by_model_client,
         "coverage": {"clients": clients, "sessions": sessions.len(), "subagents": subagents},
     })
 }
@@ -803,5 +865,140 @@ mod tests {
         // An offset beyond the file starts again from 0.
         assert_eq!(new_lines(&file, 99).unwrap().1, 14);
         assert!(new_lines(&folder.path().join("absent"), 0).is_none());
+    }
+
+    /// A usage row text with `creation` cache-write tokens, of which `lifetime` (5 minutes, 1
+    /// hour) is stored as the row keys when it is given.
+    fn life_text(
+        id: &str,
+        model: &str,
+        time: u64,
+        creation: u64,
+        lifetime: Option<(u64, u64)>,
+    ) -> String {
+        let mut row = usage_row(
+            time,
+            "claude-code",
+            "s",
+            MAIN,
+            None,
+            Some(model),
+            id,
+            [1, 1, 1, creation],
+        );
+        if let Some((five, hour)) = lifetime {
+            row["cache_creation_5m_input_tokens"] = json!(five);
+            row["cache_creation_1h_input_tokens"] = json!(hour);
+        }
+        row.to_string()
+    }
+
+    /// The pair of lifetime numbers of a `usage` element; None when it holds neither key.
+    fn life_of(element: &Value) -> Option<(u64, u64)> {
+        let five = element.get("cache_creation_5m_input_tokens");
+        let hour = element.get("cache_creation_1h_input_tokens");
+        match (five, hour) {
+            (None, None) => None,
+            _ => Some((
+                five.and_then(Value::as_u64).unwrap_or(u64::MAX),
+                hour.and_then(Value::as_u64).unwrap_or(u64::MAX),
+            )),
+        }
+    }
+
+    fn element_of<'a>(list: &'a Value, key: &str, name: &str) -> &'a Value {
+        list.as_array()
+            .and_then(|items| items.iter().find(|item| item[key] == name))
+            .unwrap_or(&Value::Null)
+    }
+
+    #[test]
+    fn parse_merges_the_lifetime_by_the_largest_value() {
+        let text = [
+            life_text("m1", "a", 2_000, 140, Some((10, 0))),
+            life_text("m1", "a", 2_100, 140, Some((100, 40))),
+        ]
+        .join("\n");
+        let rows = parse(&text);
+        assert_eq!(rows.len(), 1, "lifetime merge wrong: {rows:?}");
+        assert_eq!(
+            (
+                rows[0].cache_creation_5m_input_tokens,
+                rows[0].cache_creation_1h_input_tokens
+            ),
+            (100, 40),
+            "lifetime merge wrong: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn usage_counts_the_lifetime_cut_to_the_total_and_omits_zero() {
+        let text = [
+            life_text("m1", "model-a", 2_000, 140, Some((100, 40))),
+            life_text("m2", "model-b", 2_100, 50, None),
+            life_text("m3", "model-c", 2_200, 150, Some((100, 80))),
+        ]
+        .join("\n");
+        let value = usage(&intervals(), &ORDER, &parse(&text));
+        assert_eq!(
+            life_of(&value["totals"]),
+            Some((200, 90)),
+            "usage lifetime wrong: totals {value}"
+        );
+        for (list, key, name, want) in [
+            ("by_model", "model", "model-a", Some((100, 40))),
+            ("by_model", "model", "model-b", None),
+            ("by_model", "model", "model-c", Some((100, 50))),
+            ("by_model_client", "model", "model-a", Some((100, 40))),
+            ("by_model_client", "model", "model-b", None),
+            ("by_model_client", "model", "model-c", Some((100, 50))),
+            ("by_stage", "stage", "intent", Some((200, 90))),
+            ("by_agent", "agent", MAIN, Some((200, 90))),
+        ] {
+            assert_eq!(
+                life_of(element_of(&value[list], key, name)),
+                want,
+                "usage lifetime wrong: {list} {name}: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_and_new_rows_mix_with_the_old_one_unknown() {
+        let text = [
+            life_text("old", "model-b", 2_000, 50, None),
+            life_text("new", "model-a", 2_100, 140, Some((100, 40))),
+        ]
+        .join("\n");
+        let rows = parse(&text);
+        let old = rows
+            .iter()
+            .find(|row| row.model.as_deref() == Some("model-b"));
+        assert_eq!(
+            old.map(|row| {
+                (
+                    row.cache_creation_5m_input_tokens,
+                    row.cache_creation_1h_input_tokens,
+                )
+            }),
+            Some((0, 0)),
+            "old row mix wrong: the old row did not load with 0 and 0: {rows:?}"
+        );
+        let value = usage(&intervals(), &ORDER, &rows);
+        assert_eq!(
+            life_of(&value["totals"]),
+            Some((100, 40)),
+            "old row mix wrong: totals {value}"
+        );
+        assert_eq!(
+            life_of(element_of(&value["by_model"], "model", "model-a")),
+            Some((100, 40)),
+            "old row mix wrong: model-a {value}"
+        );
+        assert_eq!(
+            life_of(element_of(&value["by_model"], "model", "model-b")),
+            None,
+            "old row mix wrong: model-b {value}"
+        );
     }
 }

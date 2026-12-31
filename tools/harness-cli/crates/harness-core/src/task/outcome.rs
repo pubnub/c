@@ -77,6 +77,18 @@ pub(super) fn render(
     input: &str,
     result: &Value,
 ) -> Result<String> {
+    render_with_cost(root, c, id, input, result).map(|(text, _)| text)
+}
+
+/// [`render`], and the cost record that the `## Cost` section was made from; null when the task
+/// has no draft folder, no usage or no model. Each price page is read at most once.
+pub(super) fn render_with_cost(
+    root: &Path,
+    c: &Config,
+    id: &str,
+    input: &str,
+    result: &Value,
+) -> Result<(String, Value)> {
     let task = read_for(root, input, c)?;
     let requested_base = base_commit(root, Some(&task.baseline)).ok();
     let mut green: BTreeMap<String, Record> = BTreeMap::new();
@@ -216,9 +228,24 @@ pub(super) fn render(
         out.push_str(&format!("- {line}\n"));
     }
     // Only a draft has a timeline of its own: a task.json kept elsewhere shares its record name.
+    let mut cost = Value::Null;
     if documents::task_directory(root, input).is_some() {
-        if let Some(time) = super::timeline::outcome_section(root, input, id) {
+        if let Some((time, usage)) = super::timeline::outcome_section(root, input, id) {
             out.push_str(&time);
+            if usage["available"] == true {
+                let record = super::cost::estimate(
+                    &usage,
+                    crate::measure::now_ms(),
+                    crate::extensions::price_setups(),
+                    &|url| crate::price::fetch(url),
+                );
+                let text = super::cost::section(&record, &usage);
+                if !text.is_empty() {
+                    out.push('\n');
+                    out.push_str(&text);
+                    cost = record;
+                }
+            }
         }
     }
     let breaking = super::contract::breaking_statuses(root, input, &task);
@@ -243,7 +270,7 @@ pub(super) fn render(
             comparison["reason"].as_str().unwrap_or("no reason recorded")
         ));
     }
-    Ok(out)
+    Ok((out, cost))
 }
 
 /// Runs in which the test `name` passed, from the stage reports attached to the requirement.

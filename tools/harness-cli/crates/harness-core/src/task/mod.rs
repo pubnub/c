@@ -9,6 +9,7 @@ mod assessment;
 mod attempt;
 mod completion;
 mod contract;
+mod cost;
 mod deviation;
 mod documents;
 mod history;

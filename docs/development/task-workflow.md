@@ -205,6 +205,11 @@ On Claude Code the skills draft in the host's plan mode and the engineer reviews
 plan dialog. `task-approve` still records the approval, with the same digest check; the write-order
 rule still applies afterwards.
 
+On Claude Code, an edit that changes the front matter of a task document (the block from the first
+`---` to the closing `---`) gives the whole front-matter block, copied exactly, as the text to
+replace and as its replacement. The block stays under 3,000 characters. The client's own check
+refuses a shorter edit of the block, for example one changed line, and writes nothing.
+
 Use the shared templates as shipped and follow
 [Machine-read scope and proof](#machine-read-scope-and-proof). Copy the SR IDs and exact outcomes
 from Requirements (S2) into the task contract. Use red-first for tested requirements. Use the
@@ -628,27 +633,38 @@ commit. With no instruction to commit, stop after the report.
 
 The final report of an implementation task and the outcome that is archived state the tokens of the
 task and an estimated cost. The numbers are a measurement, not billing and not verification evidence
-(owner: tools/harness-cli/docs/reference.md § Measurement).
+(owner: tools/harness-cli/docs/reference.md § Measurement). `task-outcome` and `task-archive` write
+the cost under `## Cost` themselves; the coordinator copies it into the final report and does not
+append it by hand.
 
-- **Tokens.** Read them from `bash tools/harness.sh task-stats --id TASK --json`: `usage.totals`,
-  `usage.by_model`, `usage.by_agent` and `usage.by_stage`. They are the input, output, cache-write
-  and cache-read tokens that the client's hooks recorded inside the task's time window, so they
-  include idle time and the work of other tasks in that window: name `overlapping_tasks` when it is
-  not empty. When `usage.available` is false, write `Tokens: not recorded` and stop here.
-- **Prices.** The CLI holds no price table. Read the per-million-token prices of each model in
-  `usage.by_model` from the provider's published pricing page in the same session: input, output,
-  cache read, and cache write for five minutes and for one hour. Give the URL and the date of the
-  reading. Never invent a price: when the page cannot be read, write `Cost: not computed`.
-- **Estimate.** Cost is the sum over the four token kinds of tokens times price. The ledger does not
-  store the cache lifetime of a cache write: give the cache-write cost as a range between the
-  five-minute and the one-hour price. Label every cost an estimate.
-- **Split.** Give one row per model, per agent and per stage with the four token kinds and their
-  cost, then the total, and `turns.agent_seconds` and `turns.waiting_seconds`. Agent and stage rows
-  name no model: price them only when `usage.by_model` lists one model, else write `not split`. The
+- **Tokens.** `bash tools/harness.sh task-stats --id TASK --json` holds `usage.totals`,
+  `usage.by_model`, `usage.by_model_client`, `usage.by_agent` and `usage.by_stage`. They are the
+  input, output, cache-write and cache-read tokens that the client's hooks recorded inside the
+  task's time window, so they include idle time and the work of other tasks in that window: name
+  `overlapping_tasks` when it is not empty. When `usage.available` is false, write
+  `Tokens: not recorded` and stop here.
+- **Prices.** The CLI reads them from the price page that the provider of the coding client
+  publishes, over HTTPS with `curl`, at the moment it writes the outcome: the Anthropic platform
+  page for Claude Code and the OpenAI platform page for Codex. Cursor has no price source. The
+  archive entry stores the rates, the page address, the time of the reading and a digest of the page
+  text, and `task-stats` of an archived task prints them. The CLI holds no price list, and no
+  repository file or environment variable names an address.
+- **When it cannot.** No network, no `curl`, an unreadable page, a model that the page does not list
+  or an invalid price gives `cost not computed` with a reason id for that model; the outcome and the
+  archive still succeed. Never invent a price: a hand-computed figure goes into the report as a hand
+  estimate with its source, and never into the outcome as if the CLI had read it.
+- **Estimate.** Cost is the sum over the four token kinds of tokens times price. A cache write whose
+  lifetime the client reported (Claude Code) is priced at the price of that lifetime and counts as
+  one number. The rest of the cache writes, from a client that reports no lifetime or from a record
+  made before the lifetime was stored, stay a range between the short and the long cache-write
+  price, and the total is a range only by that part. The section says how many cache-write tokens
+  were priced each way. A model with several rates on its page is priced at the standard,
+  short-context rate, and the section says so.
+- **Split.** The section has one line per model and, only when the task's tokens belong to one model
+  of one client, one line per agent and per stage; otherwise those rows read `not split`. The
   harness records no tokens per skill, tool, instruction file or failure: write `not recorded` for
-  those splits and never estimate them.
-- **Where it is kept.** Append the report to the outcome under `## Cost estimate` (§ Completion
-  history). `cost-report` sums supplied USD per strategy to compare several tasks.
+  those splits and never estimate them. `cost-report` sums supplied USD per strategy to compare
+  several tasks.
 
 ### Invalidation and worktrees
 
@@ -746,10 +762,9 @@ local run IDs and raw log paths from the handoff.
 `task-outcome` writes `outcome.md` from the records, with `## Deviations` (one line per
 `deviations.md` entry: what changed, its class, status and verdict, or `None recorded.`),
 `## Repair history` (failed verification runs per profile and stage, failed task commands, and
-repair extensions) and `## Failures and resolutions` (the episodes above). Before `task-archive`,
-the coordinator appends three sections to that file:
+repair extensions), `## Failures and resolutions` (the episodes above) and `## Cost` (§ Task cost
+report). Before `task-archive`, the coordinator appends two sections to that file:
 
-- `## Cost estimate`: the task cost report (§ Task cost report).
 - `## Retrospective`: one block per failure episode (§ Retrospective and policy repair), or `None`.
 - `## Policy changes`: one line per retrospective change (class, changed file, replay), or `None`. A
   weakening change waiting for the engineer is listed as pending.

@@ -25957,6 +25957,239 @@ fn usage_line(id: &str, stamp: Option<&str>, output: u64, text: &str) -> String 
     format!("{line}\n")
 }
 
+/// A transcript line of `usage_line` whose `cache_creation_input_tokens` is `creation_total` and
+/// whose `message.usage.cache_creation` is `cache_creation`; no such key when that is null. The
+/// message text is `secret text`.
+fn usage_line_with_cache(id: &str, creation_total: u64, cache_creation: Value) -> String {
+    let mut line = json!({"type":"assistant","sessionId":"s1","message":{"id":id,"model":"model-a","role":"assistant","content":[{"type":"text","text":"secret text"}],"usage":{"input_tokens":3,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":creation_total,"service_tier":"standard"}}});
+    if !cache_creation.is_null() {
+        line["message"]["usage"]["cache_creation"] = cache_creation;
+    }
+    format!("{line}\n")
+}
+
+#[test]
+fn stop_hook_stores_the_cache_write_lifetime_as_numbers_only() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let text = usage_line_with_cache(
+        "msg_1",
+        140,
+        json!({"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":40}),
+    );
+    fs::write(&transcript, text).unwrap();
+    r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    let rows = ledger_kind(&r, "usage");
+    assert_eq!(rows.len(), 1, "lifetime not stored: {rows:?}");
+    let row = &rows[0];
+    assert!(
+        row["cache_creation_5m_input_tokens"] == 100 && row["cache_creation_1h_input_tokens"] == 40,
+        "lifetime not stored: {row}"
+    );
+    let mut keys: Vec<&str> = row
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    let mut want = vec![
+        "agent",
+        "agent_id",
+        "cache_creation_1h_input_tokens",
+        "cache_creation_5m_input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "client",
+        "input_tokens",
+        "kind",
+        "message_id",
+        "model",
+        "output_tokens",
+        "session",
+        "time_unix_ms",
+    ];
+    want.sort_unstable();
+    assert_eq!(keys, want, "lifetime not stored: unexpected keys in {row}");
+    assert!(
+        !row.to_string().contains("secret text"),
+        "lifetime not stored: the row holds transcript text: {row}"
+    );
+}
+
+#[test]
+fn stop_hook_ignores_a_hostile_cache_lifetime_and_cuts_a_large_one() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let mut text = usage_line_with_cache("m1", 100, Value::Null);
+    text.push_str(&usage_line_with_cache("m2", 100, json!("text")));
+    text.push_str(&usage_line_with_cache(
+        "m3",
+        100,
+        json!({"ephemeral_5m_input_tokens":-5}),
+    ));
+    text.push_str(&usage_line_with_cache(
+        "m4",
+        100,
+        json!({"ephemeral_5m_input_tokens":1.5}),
+    ));
+    text.push_str(&usage_line_with_cache(
+        "m5",
+        150,
+        json!({"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":80}),
+    ));
+    text.push_str(&usage_line_with_cache(
+        "m6",
+        100,
+        json!({"ephemeral_1h_input_tokens":30}),
+    ));
+    fs::write(&transcript, text).unwrap();
+    r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    let rows = ledger_kind(&r, "usage");
+    let row = |id: &str| -> Value {
+        rows.iter()
+            .find(|row| row["message_id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    for id in ["m1", "m2", "m3", "m4"] {
+        let row = row(id);
+        assert!(
+            !row.is_null()
+                && row.get("cache_creation_5m_input_tokens").is_none()
+                && row.get("cache_creation_1h_input_tokens").is_none(),
+            "lifetime read wrongly: {id} {row}"
+        );
+    }
+    let (m5, m6) = (row("m5"), row("m6"));
+    assert!(
+        m5["cache_creation_5m_input_tokens"] == 100
+            && m5["cache_creation_1h_input_tokens"] == 50
+            && m6["cache_creation_5m_input_tokens"] == 0
+            && m6["cache_creation_1h_input_tokens"] == 30,
+        "lifetime read wrongly: {m5} {m6}"
+    );
+}
+
+/// A repository with the draft `id`, one transcript line of lifetime 100 and 40 of 140, and the
+/// `task-stats` output of that task.
+fn lifetime_stats(id: &str) -> (Repo, Value) {
+    let r = Repo::new();
+    opened_draft(&r, id);
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let text = usage_line_with_cache(
+        "msg_1",
+        140,
+        json!({"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":40}),
+    );
+    fs::write(&transcript, text).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+    let stats = json_out(&r.call(&["task-stats", "--id", id]));
+    (r, stats)
+}
+
+#[test]
+fn task_stats_reports_the_cache_write_lifetime() {
+    let (_r, stats) = lifetime_stats("life");
+    let usage = &stats["usage"];
+    for node in [&usage["totals"], &usage["by_model_client"][0]] {
+        assert!(
+            node["cache_creation_5m_input_tokens"] == 100
+                && node["cache_creation_1h_input_tokens"] == 40
+                && node["cache_creation_input_tokens"] == 140,
+            "stats lifetime missing: {stats}"
+        );
+    }
+}
+
+/// Every object of `node` whose `properties` holds `name`.
+fn nodes_with_property<'a>(node: &'a Value, name: &str, found: &mut Vec<&'a Value>) {
+    match node {
+        Value::Object(map) => {
+            if map.get("properties").is_some_and(|p| p.get(name).is_some()) {
+                found.push(node);
+            }
+            map.values()
+                .for_each(|v| nodes_with_property(v, name, found));
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|v| nodes_with_property(v, name, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn task_stats_with_cache_lifetime_validates_against_the_schema() {
+    let (r, stats) = lifetime_stats("lifeschema");
+    let document = json_out(&r.call(&["schema", "--name", "task-stats", "--json"]));
+    let schema = &document["schema"];
+    let errors = harness_core::policy_validation::validate_instance(schema, &stats).unwrap();
+    assert!(
+        errors.is_empty(),
+        "schema lacks lifetime: {errors:?} for {stats}"
+    );
+    let mut usages = Vec::new();
+    nodes_with_property(schema, "by_model_client", &mut usages);
+    let has = |node: Option<&Value>| {
+        node.is_some_and(|node| {
+            [
+                "cache_creation_5m_input_tokens",
+                "cache_creation_1h_input_tokens",
+            ]
+            .iter()
+            .all(|key| node["properties"].get(*key).is_some())
+        })
+    };
+    let usage = usages.first().map(|node| &node["properties"]);
+    let ok = usage.is_some_and(|p| {
+        has(p.get("totals"))
+            && ["by_stage", "by_agent", "by_model", "by_model_client"]
+                .iter()
+                .all(|list| has(p[*list].get("items")))
+    });
+    assert!(ok, "schema lacks lifetime: the usage nodes of {schema}");
+    let mut costs = Vec::new();
+    nodes_with_property(schema, "cache_write", &mut costs);
+    assert!(
+        !costs.is_empty(),
+        "schema lacks lifetime: no `cache_write` property in {schema}"
+    );
+}
+
+#[test]
+fn task_workflow_documents_the_front_matter_edit_rule() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../docs/development/task-workflow.md");
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let section = text
+        .split_once("### Authoring skills")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    let section = section.split("\n### ").next().unwrap_or("");
+    let found = section.split("\n\n").any(|paragraph| {
+        ["front matter", "whole", "3,000 characters"]
+            .iter()
+            .all(|phrase| paragraph.replace('\n', " ").contains(phrase))
+    });
+    assert!(
+        found,
+        "front matter rule missing: no paragraph of `### Authoring skills` in {} holds the three phrases",
+        path.display()
+    );
+}
+
 #[test]
 fn stop_hook_reads_new_transcript_usage_once() {
     let r = Repo::new();
@@ -27936,4 +28169,194 @@ fn cursor_self_check_counts_the_one_command_and_the_word_of_the_event() {
             "{event}: {report}"
         );
     }
+}
+
+/// A trimmed copy of the Anthropic price page, with the table that the cost section reads.
+#[cfg(unix)]
+const ANTHROPIC_PAGE: &str = "# Pricing\n\n## Model pricing\n\n| Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens |\n|---|---|---|---|---|---|\n| Claude Sonnet 5.5 | $2.00 / MTok | $2.50 / MTok | $4.00 / MTok | $0.10 / MTok | $10.00 / MTok |\n\n## Cloud platform pricing\n\nNothing to read here.\n";
+/// The address that the Claude Code price source declares.
+#[cfg(unix)]
+const ANTHROPIC_URL: &str = "https://platform.claude.com/docs/en/about-claude/pricing.md";
+
+/// A folder with a program named `curl`. It runs `body` in `sh`; the page fixture is the file
+/// `page.txt` beside it, and `args.log` collects the arguments of every call when the body logs
+/// them. The folder is put first on the PATH of the fixture's calls.
+#[cfg(unix)]
+fn fake_curl(r: &mut Repo, body: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("page.txt"), ANTHROPIC_PAGE).unwrap();
+    let program = dir.path().join("curl");
+    fs::write(
+        &program,
+        format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{body}\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    r.path_prefix = Some(harness_core::paths::canonicalize(dir.path()).unwrap());
+    dir
+}
+
+/// Program body of a `curl` that prints the page fixture.
+#[cfg(unix)]
+const CURL_PRINTS_PAGE: &str = "cat \"$here/page.txt\"";
+/// Program body of a `curl` that logs its arguments and prints the page fixture.
+#[cfg(unix)]
+const CURL_LOGS_AND_PRINTS_PAGE: &str =
+    "printf '%s\\n' \"$@\" >> \"$here/args.log\"\ncat \"$here/page.txt\"";
+
+/// A task `fixture` with usage of one model of Claude Code, `claude-sonnet-5-5`, in its window.
+#[cfg(unix)]
+fn draft_with_sonnet_usage(r: &Repo) -> PathBuf {
+    let dir = opened_draft(r, "fixture");
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let line = usage_line("msg_1", None, 40, "one").replace("model-a", "claude-sonnet-5-5");
+    fs::write(&transcript, line).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+    dir
+}
+
+/// Verify, review and complete the active task, so that its outcome can be written.
+#[cfg(unix)]
+fn complete_active_task(r: &Repo) {
+    let v = r.call(&["task-verify"]);
+    assert!(v.status.success(), "{}", String::from_utf8_lossy(&v.stderr));
+    r.approve("general");
+    r.approve("compatibility");
+    let done = r.call(&["complete"]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stdout)
+    );
+}
+
+/// Archive the active task `fixture` and return the stored entry.
+#[cfg(unix)]
+fn archived_entry(r: &Repo) -> Value {
+    complete_active_task(r);
+    let summary = r.root.join(".git/harness/outcome.md");
+    fs::write(&summary, "# Done").unwrap();
+    let o = r.call(&[
+        "task-archive",
+        "--id",
+        "fixture",
+        "--summary",
+        summary.to_str().unwrap(),
+    ]);
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    history_entry(r, json_out(&o)["entry"].as_str().unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn task_outcome_shows_cost_from_the_fetched_page() {
+    let mut r = Repo::new();
+    let _curl = fake_curl(&mut r, CURL_PRINTS_PAGE);
+    draft_with_sonnet_usage(&r);
+    complete_active_task(&r);
+    let text = outcome_text(&r.call(&["task-outcome", "--id", "fixture"]));
+    assert!(text.contains("## Cost"), "cost section missing: {text}");
+    assert!(
+        text.contains("claude-sonnet-5-5 (claude-code)"),
+        "cost section missing the model: {text}"
+    );
+    assert!(
+        text.contains("- Total: $"),
+        "cost section missing the total: {text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn price_address_ignores_the_environment() {
+    let mut r = Repo::new();
+    let curl = fake_curl(&mut r, CURL_LOGS_AND_PRINTS_PAGE);
+    draft_with_sonnet_usage(&r);
+    complete_active_task(&r);
+    let o = r
+        .command()
+        .args(["task-outcome", "--id", "fixture"])
+        .env(
+            "HARNESS_PRICE_URL",
+            "https://example.invalid/environment.md",
+        )
+        .env("PRICE_URL", "https://example.invalid/price.md")
+        .output()
+        .unwrap();
+    outcome_text(&o);
+    let log = fs::read_to_string(curl.path().join("args.log")).unwrap_or_default();
+    let addresses: Vec<&str> = log.lines().filter(|l| l.starts_with("https://")).collect();
+    assert_eq!(
+        addresses,
+        [ANTHROPIC_URL],
+        "address changed by environment or never fetched; arguments: {log:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn task_archive_stores_the_cost_record() {
+    use sha2::{Digest, Sha256};
+    let mut r = Repo::new();
+    let _curl = fake_curl(&mut r, CURL_PRINTS_PAGE);
+    draft_with_sonnet_usage(&r);
+    let entry = archived_entry(&r);
+    let digest = format!("{:x}", Sha256::digest(ANTHROPIC_PAGE.as_bytes()));
+    assert_eq!(
+        entry["cost"]["sources"][0]["sha256"],
+        json!(digest),
+        "cost record missing the digest of the page: {entry}"
+    );
+    assert_eq!(
+        entry["cost"]["models"][0]["status"], "priced",
+        "cost record missing a priced model: {entry}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn task_archive_succeeds_without_network() {
+    let mut r = Repo::new();
+    let _curl = fake_curl(&mut r, "exit 6");
+    draft_with_sonnet_usage(&r);
+    let entry = archived_entry(&r);
+    assert_eq!(
+        entry["cost"]["models"][0]["status"], "no-network",
+        "archive failed without network or stored no cost record: {entry}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn old_entry_without_cost_still_renders_and_schema_lists_cost() {
+    // A task with no usage in its window is archived with no `cost`, as an old entry is.
+    let mut r = Repo::new();
+    let _curl = fake_curl(&mut r, CURL_PRINTS_PAGE);
+    opened_draft(&r, "fixture");
+    let entry = archived_entry(&r);
+    assert!(entry.get("cost").is_none(), "{entry}");
+    let stats = json_out(&r.call(&["task-stats", "--id", "fixture"]));
+    assert_eq!(stats["archived"], true, "{stats}");
+    assert!(stats.get("cost").is_none(), "{stats}");
+
+    let schema = json_out(&r.call(&["schema", "--name", "task-stats", "--json"]));
+    let schema = &schema["schema"];
+    assert!(
+        schema["properties"]["cost"].is_object(),
+        "schema lacks cost: {}",
+        schema["properties"]
+    );
+    assert!(
+        schema["$defs"]["usage"]["properties"]["by_model_client"].is_object(),
+        "schema lacks cost: no by_model_client in the usage definition"
+    );
 }

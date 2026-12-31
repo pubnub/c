@@ -718,11 +718,14 @@ fn duration_text(seconds: f64) -> String {
 }
 
 /// Lines of the `## Time` section of the outcome: one per stage, the total, and the sentence that
-/// it is wall time. None without a timeline.
-pub(super) fn outcome_section(root: &Path, input: &str, task_id: &str) -> Option<String> {
+/// it is wall time, with the token usage they were made from. None without a timeline.
+pub(super) fn outcome_section(root: &Path, input: &str, task_id: &str) -> Option<(String, Value)> {
     let rows = rows(root, input)?;
     let stats = measured(root, task_id, &rows, None);
-    Some(format!("{}{}", section(&stats), failures_section(&stats)))
+    Some((
+        format!("{}{}", section(&stats), failures_section(&stats)),
+        stats["usage"].clone(),
+    ))
 }
 
 fn section(stats: &Value) -> String {
@@ -780,8 +783,9 @@ fn section(stats: &Value) -> String {
     out
 }
 
-/// Rows and completion time of the newest archive entry of `task_id` that holds a timeline.
-fn newest_archived(root: &Path, task_id: &str) -> Option<(Vec<Row>, u64)> {
+/// Rows, completion time and stored cost record (null when the entry has none) of the newest
+/// archive entry of `task_id` that holds a timeline.
+fn newest_archived(root: &Path, task_id: &str) -> Option<(Vec<Row>, u64, Value)> {
     let folder = operations::shared_dir(root).join("history");
     fs::read_dir(folder)
         .ok()?
@@ -792,9 +796,13 @@ fn newest_archived(root: &Path, task_id: &str) -> Option<(Vec<Row>, u64)> {
                 return None;
             }
             let rows: Vec<Row> = serde_json::from_value(entry["timeline"].clone()).ok()?;
-            (!rows.is_empty()).then_some((rows, entry["completed_at_ms"].as_u64()?))
+            (!rows.is_empty()).then_some((
+                rows,
+                entry["completed_at_ms"].as_u64()?,
+                entry["cost"].clone(),
+            ))
         })
-        .max_by_key(|(_, completed)| *completed)
+        .max_by_key(|(_, completed, _)| *completed)
 }
 
 /// `task-stats --id TASK [--json]`: wall time per stage of the draft `TASK` from its timeline
@@ -808,7 +816,14 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32> {
     let result = match rows(root, &input.to_string_lossy()) {
         Some(rows) => measured(root, &id, &rows, None),
         None => match newest_archived(root, &id) {
-            Some((rows, end)) => measured(root, &id, &rows, Some(end)),
+            Some((rows, end, cost)) => {
+                let mut stats = measured(root, &id, &rows, Some(end));
+                // The record stored with the entry; reading the statistics never fetches a page.
+                if let (false, Some(object)) = (cost.is_null(), stats.as_object_mut()) {
+                    object.insert("cost".to_owned(), cost);
+                }
+                stats
+            }
             None => return Err(format!("no timeline recorded for {id}").into()),
         },
     };

@@ -120,7 +120,8 @@ fn read(root: &Path, path: &Path, session: &str, agent: &str, agent_id: Option<&
         } else {
             session
         };
-        Some(measure::usage_row(
+        let counters = measure::COUNTERS.map(counter);
+        let mut row = measure::usage_row(
             time,
             CLIENT,
             session,
@@ -128,7 +129,22 @@ fn read(root: &Path, path: &Path, session: &str, agent: &str, agent_id: Option<&
             agent_id,
             message["model"].as_str(),
             id,
-            measure::COUNTERS.map(counter),
-        ))
+            counters,
+        );
+        // Only two unsigned integers are read from `cache_creation`; anything else means the
+        // lifetime is unknown and no field is stored.
+        let lifetime = usage.get("cache_creation");
+        let part = |name: &str| lifetime.and_then(|l| l.get(name)).and_then(Value::as_u64);
+        let (five, hour) = (
+            part("ephemeral_5m_input_tokens"),
+            part("ephemeral_1h_input_tokens"),
+        );
+        if five.is_some() || hour.is_some() {
+            let total = counters[3];
+            let five = five.unwrap_or(0).min(total);
+            let hour = hour.unwrap_or(0).min(total - five);
+            measure::set_lifetime(&mut row, five, hour);
+        }
+        Some(row)
     });
 }

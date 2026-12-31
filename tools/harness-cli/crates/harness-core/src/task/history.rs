@@ -50,7 +50,7 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
     // The outcome step runs first and is stored before anything else changes, so a refused
     // archive still leaves the outcome of the work done so far. A task without a drafts folder
     // keeps its outcome only in the archive entry.
-    let outcome = super::outcome::render(root, config, &id, input, &result)?;
+    let (outcome, cost) = super::outcome::render_with_cost(root, config, &id, input, &result)?;
     super::outcome::store(root, &id, &outcome, false)?;
     if result["complete"] != true {
         println!("{}", serde_json::to_string_pretty(&result)?);
@@ -95,9 +95,7 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
             &id,
             u64::try_from(completed_at_ms).unwrap_or(u64::MAX),
         );
-        write_json(
-            &path,
-            &json!({
+        let mut stored = json!({
                 "schema_version": 1,
                 "entry": entry,
                 "task_id": id,
@@ -122,8 +120,13 @@ pub(super) fn archive(root: &Path, config: &Config, args: &[String]) -> Result<i
                 "breaking_changes": own(breaking_changes(root, input, contract.as_ref())),
                 "reviews": reviews(&selection),
                 "commit": commit(root, input, contract.as_ref()),
-            }),
-        )?;
+        });
+        // The cost record of the outcome that this archive wrote; an entry of a task with no draft
+        // folder or no usage has no `cost` key.
+        if !cost.is_null() {
+            stored["cost"] = cost;
+        }
+        write_json(&path, &stored)?;
     }
     // The approval records go with the archived task; a later draft of the same id starts with none.
     super::contract::remove_approvals(root, input)?;
