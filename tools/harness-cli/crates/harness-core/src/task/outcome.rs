@@ -205,15 +205,13 @@ pub(super) fn render(
     }
     out.push_str("\n## Repair history\n\n");
     let history = repair_history(root, &green, requested_base.as_deref());
-    if history.is_empty() {
-        out.push_str("No failed runs before the final passing run.\n");
-    }
-    for ((profile, stage), (count, pass)) in &history {
-        let runs = if *count == 1 { "run" } else { "runs" };
-        out.push_str(&format!(
-            "- profile {profile}, stage {stage}: {count} failed {runs} before the final passing run {pass}\n"
-        ));
-    }
+    // Only a draft has a timeline of its own: a task.json kept elsewhere shares its record name.
+    let failed_commands = if documents::task_directory(root, input).is_some() {
+        super::timeline::failed_command_lines(root, input)
+    } else {
+        Vec::new()
+    };
+    out.push_str(&repair_history_text(&history, &failed_commands));
     for line in super::attempt::extension_lines(root, input) {
         out.push_str(&format!("- {line}\n"));
     }
@@ -323,6 +321,30 @@ fn repair_history(
         }
     }
     counts
+}
+
+/// Body of `## Repair history` before the extension lines: one line per failed verification run
+/// group of `runs`, then one per entry of `commands` (the lines of failed task commands), and the
+/// sentence that nothing failed only when both are empty.
+fn repair_history_text(
+    runs: &BTreeMap<(String, String), (usize, String)>,
+    commands: &[String],
+) -> String {
+    if runs.is_empty() && commands.is_empty() {
+        return "No failed runs before the final passing run.\n".to_owned();
+    }
+    let mut out = String::new();
+    for ((profile, stage), (count, pass)) in runs {
+        let word = if *count == 1 { "run" } else { "runs" };
+        out.push_str(&format!(
+            "- profile {profile}, stage {stage}: {count} failed {word} before the final passing run {pass}\n"
+        ));
+    }
+    for line in commands {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 /// Differences between the approved plan and the work done, in the order the events happened;
@@ -504,4 +526,25 @@ fn stamp_seconds(stamp: &str) -> Option<i64> {
             + number(11..13)? * 60
             + number(13..15)?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repair_history_lists_failed_task_commands() {
+        let line = "- task command task-red: 4 failed, later succeeded";
+        let text = repair_history_text(&BTreeMap::new(), &[line.to_owned()]);
+        assert!(text.contains(line), "failed command line missing: {text}");
+        assert!(
+            !text.contains("No failed runs before the final passing run."),
+            "failed command line missing: {text}"
+        );
+        let none = repair_history_text(&BTreeMap::new(), &[]);
+        assert!(
+            none.contains("No failed runs before the final passing run."),
+            "failed command line missing: {none}"
+        );
+    }
 }

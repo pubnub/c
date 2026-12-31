@@ -524,6 +524,26 @@ pub fn turns(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
     })
 }
 
+/// Tokens and agent time of the rows inside one window: `{"tokens": totals or null,
+/// "agent_seconds": number or null}`, where each is null when no row of its kind lies inside.
+pub fn window(start_ms: u64, end_ms: u64, rows: &[Entry]) -> Value {
+    let interval = Interval {
+        start: start_ms,
+        end: end_ms.max(start_ms),
+        stage: "window".to_owned(),
+    };
+    let used = usage(std::slice::from_ref(&interval), &["window"], rows);
+    let worked = turns(std::slice::from_ref(&interval), &["window"], rows);
+    json!({
+        "tokens": if used["available"] == true { used["totals"].clone() } else { Value::Null },
+        "agent_seconds": if worked["available"] == true {
+            worked["agent_seconds"].clone()
+        } else {
+            Value::Null
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,6 +691,49 @@ mod tests {
                 &parse(&usage_text("s", "x", 9_000, MAIN, "a", 1))
             ),
             json!({"available":false,"reason":"no usage rows inside the task's time window"})
+        );
+    }
+
+    #[test]
+    fn window_sums_what_the_stage_functions_sum() {
+        let rows = parse(
+            &[
+                usage_text("s", "before", 500, MAIN, "a", 100),
+                usage_text("s", "m1", 2_000, MAIN, "a", 5),
+                usage_text("s", "m2", 6_000, "explorer", "b", 7),
+                usage_text("s", "after", 9_500, MAIN, "a", 100),
+                moment("turn-start", "s", 1_500),
+                moment("turn-end", "s", 3_500),
+                moment("turn-start", "s", 5_500),
+                moment("turn-end", "s", 7_000),
+            ]
+            .join("\n"),
+        );
+        let interval = Interval {
+            start: 1_000,
+            end: 9_000,
+            stage: "window".to_owned(),
+        };
+        let usage = usage(std::slice::from_ref(&interval), &["window"], &rows);
+        let turns = turns(std::slice::from_ref(&interval), &["window"], &rows);
+        let value = window(1_000, 9_000, &rows);
+        assert_eq!(
+            value["tokens"], usage["totals"],
+            "window tokens missing: {value}"
+        );
+        assert_eq!(
+            value["agent_seconds"], turns["agent_seconds"],
+            "window tokens missing: {value}"
+        );
+        assert!(
+            value["tokens"].is_object() && value["agent_seconds"].is_number(),
+            "window tokens missing: {value}"
+        );
+        // No row inside the window: both are null.
+        assert_eq!(
+            window(30_000, 40_000, &rows),
+            json!({"tokens": null, "agent_seconds": null}),
+            "window tokens missing"
         );
     }
 

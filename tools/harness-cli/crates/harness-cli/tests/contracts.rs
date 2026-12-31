@@ -25879,6 +25879,57 @@ fn archive_stores_timeline_and_stats_and_task_stats_reads_the_entry() {
     assert!(outcome.contains("idle time"), "{outcome}");
 }
 
+/// Run one `task-red` that the harness refuses (no such run) for the draft in `dir`.
+fn refused_task_red(r: &Repo, dir: &std::path::Path) {
+    let input = dir.join("task.json");
+    let red = r.call(&[
+        "task-red",
+        "--input",
+        input.to_str().unwrap(),
+        "--run",
+        "iteration-none",
+    ]);
+    assert!(!red.status.success(), "{}", printed(&red));
+}
+
+#[test]
+fn task_stats_json_holds_episodes_and_validates() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "ep");
+    refused_task_red(&r, &dir);
+    let o = r.call(&["task-stats", "--id", "ep", "--json"]);
+    assert!(o.status.success(), "{}", printed(&o));
+    let stats = json_out(&o);
+    let episodes = stats["episodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("episodes missing: {stats}"));
+    assert_eq!(episodes.len(), 1, "episodes missing: {stats}");
+    assert_eq!(episodes[0]["kind"], "command", "episodes missing: {stats}");
+    assert_eq!(
+        episodes[0]["event"], "task-red",
+        "episodes missing: {stats}"
+    );
+    assert_matches_schema(&r, "task-stats", &stats);
+}
+
+#[test]
+fn archive_entry_stats_hold_the_episodes() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "fixture");
+    refused_task_red(&r, &dir);
+    let o = complete_and_archive(&r, "fixture");
+    let record = history_entry(&r, json_out(&o)["entry"].as_str().unwrap());
+    let stored = record["stats"]["episodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("archived episodes missing: {record}"));
+    assert_eq!(stored.len(), 1, "archived episodes missing: {record}");
+    let stats = json_out(&r.call(&["task-stats", "--id", "fixture", "--json"]));
+    assert_eq!(
+        record["stats"]["episodes"], stats["episodes"],
+        "archived episodes missing: {stats}"
+    );
+}
+
 /// Parsed rows of the measurement ledger `<runtime>/measure/ledger.jsonl`; empty without a file.
 fn ledger_rows(r: &Repo) -> Vec<Value> {
     fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl"))

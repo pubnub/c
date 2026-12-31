@@ -129,6 +129,14 @@
       "$ref": "#/$defs/usage",
       "description": "Token usage from the usage rows of client hooks inside the task's time window."
     },
+    "episodes": {
+      "type": "array",
+      "description": "Failure episodes of the task, sorted by started_at_ms, then kind, then event: one per run of failed rows of a task command up to its next success, and one per deviation entry from its first row to its end. Optional: an entry archived before this field existed has none.",
+      "items": {
+        "$ref": "#/$defs/episode",
+        "description": "One failure episode."
+      }
+    },
     "overlapping_tasks": {
       "type": "array",
       "description": "Ids of the other tasks of this checkout, live or archived with a timeline, whose time window intersects this one; empty when none. A ledger row inside the window of two tasks counts for both.",
@@ -170,7 +178,7 @@
         },
         "detail": {
           "type": "object",
-          "description": "Only the keys that apply: stage (task-approve), entry (task-deviation), loop, item and attempt_result (task-attempt), scope and status (task-review). Absent when empty.",
+          "description": "Only the keys that apply: stage (task-approve), entry and action (task-deviation; action is judge, apply or revoke), loop, item and attempt_result (task-attempt), scope and status (task-review), and reason (a failed row; one of refused, exit-1, exit-2 and exit-other). Absent when empty.",
           "additionalProperties": {
             "type": "string",
             "description": "The option value as given."
@@ -189,6 +197,92 @@
             "null"
           ],
           "description": "Client named by the environment variable that carried the session id; null when unknown."
+        }
+      }
+    },
+    "episode": {
+      "type": "object",
+      "description": "One failure episode. The tokens and the agent seconds are those of the ledger rows inside its window and are null when none lies inside. It holds names, counts, seconds and token counters only.",
+      "required": [
+        "kind",
+        "event",
+        "state",
+        "failures",
+        "reasons",
+        "started_at_ms",
+        "ended_at_ms",
+        "wall_seconds"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "command",
+            "deviation"
+          ],
+          "description": "A failed task command, or a deviation entry."
+        },
+        "event": {
+          "type": "string",
+          "description": "The task command, such as task-red; task-deviation for a deviation."
+        },
+        "entry": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The deviation entry id, such as D-1; null for a command episode."
+        },
+        "state": {
+          "enum": [
+            "resolved",
+            "open",
+            "applied",
+            "revoked",
+            "judged"
+          ],
+          "description": "resolved or open for a command; applied, revoked, judged or open for a deviation."
+        },
+        "failures": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Failed rows of the command inside the episode; 0 for a deviation."
+        },
+        "reasons": {
+          "type": "array",
+          "description": "The reason of each failed row in order: refused, exit-1, exit-2, exit-other, or unknown for a row stored without one.",
+          "items": {
+            "type": "string",
+            "description": "One reason id."
+          }
+        },
+        "started_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Time of the first failed row, or of the first row of the deviation entry, in Unix milliseconds."
+        },
+        "ended_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Time of the row that ends the episode, or of the last row of the task, in Unix milliseconds."
+        },
+        "wall_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Seconds from started_at_ms to ended_at_ms."
+        },
+        "tokens": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The four token counters of the ledger rows inside the window; null when none lies inside."
+        },
+        "agent_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Agent-working seconds inside the window; null when no turn row lies inside."
         }
       }
     },

@@ -195,17 +195,25 @@ pub(crate) fn record(root: &Path, command: &str, args: &[String], outcome: &Resu
         return;
     }
     if let Some(input) = input_of(root, args) {
-        let _ = store(root, &input, command, args, ok);
+        let _ = store(root, &input, command, args, ok, reason_of(outcome));
     }
 }
 
 /// Store the first row of the task that `task-init` created at `input`, also when the command
 /// chose the id itself. A `task-init` that creates no task stores nothing. Never fails.
 pub(super) fn opened(root: &Path, input: &str, args: &[String]) {
-    let _ = store(root, input, "task-init", args, true);
+    let _ = store(root, input, "task-init", args, true, None);
 }
 
-fn store(root: &Path, input: &str, command: &str, args: &[String], ok: bool) -> Option<()> {
+/// Store one row; `reason` is the closed reason of a failed row, none for an `ok` one.
+fn store(
+    root: &Path,
+    input: &str,
+    command: &str,
+    args: &[String],
+    ok: bool,
+    reason: Option<&str>,
+) -> Option<()> {
     documents::task_directory(root, input)?;
     let mut rows = match load(root, input) {
         Loaded::Absent => Vec::new(),
@@ -223,7 +231,7 @@ fn store(root: &Path, input: &str, command: &str, args: &[String], ok: bool) -> 
         .ok()?,
         event: command.to_owned(),
         result: if ok { "ok" } else { "failed" }.to_owned(),
-        detail: detail(command, args),
+        detail: row_detail(command, args, ok, reason),
         session,
         client,
     });
@@ -233,6 +241,278 @@ fn store(root: &Path, input: &str, command: &str, args: &[String], ok: bool) -> 
     })
     .ok()?;
     contract::write_record(root, input, KIND, &record).ok()
+}
+
+/// The `detail` of a stored row: the keys of [`detail`], the `reason` of a failed row and the
+/// `action` of a `task-deviation` row.
+fn row_detail(
+    command: &str,
+    args: &[String],
+    ok: bool,
+    reason: Option<&str>,
+) -> Option<Map<String, Value>> {
+    let mut map = detail(command, args).unwrap_or_default();
+    if let Some(reason) = reason.filter(|_| !ok) {
+        map.insert("reason".to_owned(), json!(reason));
+    }
+    if command == "task-deviation" {
+        map.insert("action".to_owned(), json!(action_of(args)));
+    }
+    (!map.is_empty()).then_some(map)
+}
+
+/// Closed reason of a failed task command, from its result only; the error text is never read.
+fn reason_of(outcome: &Result<i32>) -> Option<&'static str> {
+    match outcome {
+        Err(_) => Some("refused"),
+        Ok(0) => None,
+        Ok(1) => Some("exit-1"),
+        Ok(2) => Some("exit-2"),
+        Ok(_) => Some("exit-other"),
+    }
+}
+
+/// Action of a `task-deviation` call: `apply`, `revoke` or `judge`.
+fn action_of(args: &[String]) -> &'static str {
+    if args.iter().any(|arg| arg == "--apply") {
+        "apply"
+    } else if args.iter().any(|arg| arg == "--revoke") {
+        "revoke"
+    } else {
+        "judge"
+    }
+}
+
+/// Episodes of the rows: failed task commands up to their next success, and deviations from their
+/// first row to their end, each with the tokens and agent time of its window in `ledger`.
+///
+/// A command episode starts at the first failed row of an event after its last `ok` row and ends at
+/// the next `ok` row of that event (`resolved`), else at the last row (`open`). A deviation
+/// episode starts at the first row of its entry and ends by its `action` rows: `revoked` at a
+/// `revoke` after an `apply`, else `applied` at the first `apply`; with neither it is `judged`
+/// at its last row when a later row of another event exists, else `open` at the last row. The
+/// list is sorted by start, kind, event and entry.
+pub(super) fn episodes(rows: &[Row], ledger: &[Entry]) -> Vec<Value> {
+    let Some(last) = rows.last().map(|row| row.time_unix_ms) else {
+        return Vec::new();
+    };
+    // (kind, event, entry, state, failures, reasons, start, end)
+    #[allow(clippy::type_complexity)]
+    let mut found: Vec<(&str, &str, Option<&str>, &str, usize, Vec<&str>, u64, u64)> = Vec::new();
+    let mut events: Vec<&str> = Vec::new();
+    for row in rows {
+        if !events.contains(&row.event.as_str()) {
+            events.push(&row.event);
+        }
+    }
+    for event in events {
+        // (start, reasons) of the episode in progress.
+        let mut open: Option<(u64, Vec<&str>)> = None;
+        for row in rows.iter().filter(|row| row.event == event) {
+            if row.result == "ok" {
+                if let Some((start, reasons)) = open.take() {
+                    let tries = reasons.len();
+                    found.push((
+                        "command",
+                        event,
+                        None,
+                        "resolved",
+                        tries,
+                        reasons,
+                        start,
+                        row.time_unix_ms,
+                    ));
+                }
+            } else {
+                let reason = row
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail.get("reason"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                open.get_or_insert((row.time_unix_ms, Vec::new()))
+                    .1
+                    .push(reason);
+            }
+        }
+        if let Some((start, reasons)) = open {
+            let tries = reasons.len();
+            found.push(("command", event, None, "open", tries, reasons, start, last));
+        }
+    }
+    let mut entries: Vec<&str> = Vec::new();
+    for row in rows.iter().filter(|row| row.event == "task-deviation") {
+        let entry = row
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.get("entry"))
+            .and_then(Value::as_str);
+        if let Some(entry) = entry.filter(|entry| !entries.contains(entry)) {
+            entries.push(entry);
+        }
+    }
+    for entry in entries {
+        let own: Vec<(usize, &Row)> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.event == "task-deviation"
+                    && row
+                        .detail
+                        .as_ref()
+                        .and_then(|detail| detail.get("entry"))
+                        .and_then(Value::as_str)
+                        == Some(entry)
+            })
+            .collect();
+        fn action(row: &Row) -> Option<&str> {
+            row.detail
+                .as_ref()
+                .and_then(|detail| detail.get("action"))
+                .and_then(Value::as_str)
+        }
+        let applied = own.iter().position(|(_, row)| action(row) == Some("apply"));
+        let revoked = applied.and_then(|applied| {
+            own[applied..]
+                .iter()
+                .find(|(_, row)| action(row) == Some("revoke"))
+        });
+        let (state, end) = match (applied, revoked) {
+            (_, Some((_, row))) => ("revoked", row.time_unix_ms),
+            (Some(applied), None) => ("applied", own[applied].1.time_unix_ms),
+            (None, None) => {
+                let (last_index, last_own) = own[own.len() - 1];
+                if rows[last_index + 1..]
+                    .iter()
+                    .any(|row| row.event != "task-deviation")
+                {
+                    ("judged", last_own.time_unix_ms)
+                } else {
+                    ("open", last)
+                }
+            }
+        };
+        found.push((
+            "deviation",
+            "task-deviation",
+            Some(entry),
+            state,
+            0,
+            Vec::new(),
+            own[0].1.time_unix_ms,
+            end,
+        ));
+    }
+    found.sort_by(|a, b| (a.6, a.0, a.1, a.2).cmp(&(b.6, b.0, b.1, b.2)));
+    found
+        .into_iter()
+        .map(
+            |(kind, event, entry, state, failures, reasons, start, end)| {
+                let end = end.max(start);
+                let window = measure::window(start, end, ledger);
+                json!({
+                    "kind": kind,
+                    "event": event,
+                    "entry": entry,
+                    "state": state,
+                    "failures": failures,
+                    "reasons": reasons,
+                    "started_at_ms": start,
+                    "ended_at_ms": end,
+                    "wall_seconds": (end - start) as f64 / 1000.0,
+                    "tokens": window["tokens"],
+                    "agent_seconds": window["agent_seconds"],
+                })
+            },
+        )
+        .collect()
+}
+
+/// Lines of `## Repair history` for the failed task commands of the task at `input`: one per event
+/// with a failed row, sorted by event name, with the count of its failed rows and whether an `ok`
+/// row of the event follows the last failed one. Empty without a timeline.
+pub(super) fn failed_command_lines(root: &Path, input: &str) -> Vec<String> {
+    let Some(rows) = rows(root, input) else {
+        return Vec::new();
+    };
+    let mut events: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.result != "ok")
+        .map(|row| row.event.as_str())
+        .collect();
+    events.sort_unstable();
+    events.dedup();
+    events
+        .into_iter()
+        .map(|event| {
+            let own: Vec<&Row> = rows.iter().filter(|row| row.event == event).collect();
+            let failed = own.iter().filter(|row| row.result != "ok").count();
+            let last_failed = own.iter().rposition(|row| row.result != "ok").unwrap_or(0);
+            let resolved = own[last_failed..].iter().any(|row| row.result == "ok");
+            let end = if resolved {
+                "later succeeded"
+            } else {
+                "still failing at the end"
+            };
+            format!("- task command {event}: {failed} failed, {end}")
+        })
+        .collect()
+}
+
+/// Section `## Failures and resolutions` of the outcome: one line per episode of `stats`, or
+/// `None recorded.`.
+pub(super) fn failures_section(stats: &Value) -> String {
+    let mut out = String::from("\n## Failures and resolutions\n\n");
+    let list = stats["episodes"].as_array().map_or(&[][..], Vec::as_slice);
+    if list.is_empty() {
+        out.push_str("None recorded.\n");
+    }
+    for episode in list {
+        let state = episode["state"].as_str().unwrap_or("?");
+        let event = episode["event"].as_str().unwrap_or("?");
+        let head = if episode["kind"] == "deviation" {
+            format!(
+                "{event} {} — {state}",
+                episode["entry"].as_str().unwrap_or("?")
+            )
+        } else {
+            let reasons: Vec<&str> = episode["reasons"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let tries = episode["failures"].as_u64().unwrap_or(0);
+            let lead = if state == "resolved" {
+                format!("resolved after {tries} failed tries")
+            } else {
+                format!("{state}, {tries} failed tries")
+            };
+            format!("{event} — {lead} ({})", reasons.join(", "))
+        };
+        let agent = episode["agent_seconds"]
+            .as_f64()
+            .map_or_else(String::new, |seconds| {
+                format!(", agent {}", duration_text(seconds))
+            });
+        let tokens = if episode["tokens"].is_object() {
+            let count = |name: &str| episode["tokens"][name].as_u64().unwrap_or(0);
+            format!(
+                "tokens: input {}, output {}, cache read {}, cache write {}",
+                count("input_tokens"),
+                count("output_tokens"),
+                count("cache_read_input_tokens"),
+                count("cache_creation_input_tokens")
+            )
+        } else {
+            "tokens not recorded".to_owned()
+        };
+        out.push_str(&format!(
+            "- {head}; {}{agent}; {tokens}\n",
+            duration_text(episode["wall_seconds"].as_f64().unwrap_or(0.0))
+        ));
+    }
+    out
 }
 
 /// Stage that the time before `row` counts for: the work before a command belongs to that
@@ -327,6 +607,7 @@ pub(super) fn stats(
         "wall_seconds": seconds(ended.unwrap_or(0).saturating_sub(started.unwrap_or(0))),
         "stages": stages,
         "events": rows,
+        "episodes": episodes(rows, ledger),
         "sessions": sessions,
         "clients": clients,
         "turns": measure::turns(&intervals, &order, ledger),
@@ -440,7 +721,8 @@ fn duration_text(seconds: f64) -> String {
 /// it is wall time. None without a timeline.
 pub(super) fn outcome_section(root: &Path, input: &str, task_id: &str) -> Option<String> {
     let rows = rows(root, input)?;
-    Some(section(&measured(root, task_id, &rows, None)))
+    let stats = measured(root, task_id, &rows, None);
+    Some(format!("{}{}", section(&stats), failures_section(&stats)))
 }
 
 fn section(stats: &Value) -> String {
@@ -760,6 +1042,274 @@ mod tests {
         assert!(
             !plain.contains("agent") && !plain.contains("Tokens"),
             "{plain}"
+        );
+    }
+
+    /// A failed row of `event`, with `reason` in its detail when one is given.
+    fn failed_row(time: u64, event: &str, reason: Option<&str>) -> Row {
+        Row {
+            time_unix_ms: time,
+            event: event.to_owned(),
+            result: "failed".to_owned(),
+            detail: reason.map(|reason| {
+                let mut map = Map::new();
+                map.insert("reason".into(), json!(reason));
+                map
+            }),
+            session: None,
+            client: None,
+        }
+    }
+
+    /// A `task-deviation` row of `entry` with its `action`.
+    fn deviation_row(time: u64, entry: &str, action: &str) -> Row {
+        let mut map = Map::new();
+        map.insert("entry".into(), json!(entry));
+        map.insert("action".into(), json!(action));
+        Row {
+            time_unix_ms: time,
+            event: "task-deviation".to_owned(),
+            result: "ok".to_owned(),
+            detail: Some(map),
+            session: None,
+            client: None,
+        }
+    }
+
+    /// The episode of `entry` among the episodes of `rows`, with an empty ledger.
+    fn deviation_episode_of(rows: &[Row], entry: &str) -> Option<Value> {
+        episodes(rows, &[])
+            .into_iter()
+            .find(|episode| episode["kind"] == "deviation" && episode["entry"] == entry)
+    }
+
+    #[test]
+    fn failed_row_stores_a_closed_reason() {
+        let cases: Vec<(Result<i32>, Option<&str>)> = vec![
+            (Err("a refusal".into()), Some("refused")),
+            (Ok(1), Some("exit-1")),
+            (Ok(2), Some("exit-2")),
+            (Ok(7), Some("exit-other")),
+        ];
+        for (outcome, want) in &cases {
+            assert_eq!(reason_of(outcome), *want, "reason missing: {outcome:?}");
+        }
+    }
+
+    #[test]
+    fn ok_row_has_no_reason_and_row_holds_no_message_text() {
+        assert_eq!(reason_of(&Ok(0)), None, "ok row holds a reason");
+        // A refusal with a long message stores only the closed value.
+        let message = "refused: the long message text that no row may hold".to_owned();
+        assert_eq!(
+            reason_of(&Err(message.clone().into())),
+            Some("refused"),
+            "failed row holds no reason"
+        );
+        let row = failed_row(1_000, "task-red", reason_of(&Err(message.into())));
+        let stored = serde_json::to_value(&row).unwrap();
+        let allowed = [
+            "time_unix_ms",
+            "event",
+            "result",
+            "detail",
+            "session",
+            "client",
+        ];
+        for key in stored.as_object().unwrap().keys() {
+            assert!(allowed.contains(&key.as_str()), "unexpected row key {key}");
+        }
+        let detail_keys = [
+            "reason",
+            "action",
+            "entry",
+            "stage",
+            "loop",
+            "item",
+            "attempt_result",
+            "scope",
+            "status",
+        ];
+        for key in stored["detail"].as_object().into_iter().flat_map(Map::keys) {
+            assert!(detail_keys.contains(&key.as_str()), "unexpected key {key}");
+        }
+        assert_eq!(
+            stored["detail"]["reason"], "refused",
+            "failed row holds no reason: {stored}"
+        );
+    }
+
+    #[test]
+    fn deviation_row_stores_its_action() {
+        let args =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|s| (*s).to_owned()).collect() };
+        assert_eq!(
+            action_of(&args(&["--entry", "D-1", "--apply"])),
+            "apply",
+            "action missing"
+        );
+        assert_eq!(
+            action_of(&args(&["--entry", "D-1", "--revoke"])),
+            "revoke",
+            "action missing"
+        );
+        assert_eq!(
+            action_of(&args(&["--entry", "D-1"])),
+            "judge",
+            "action missing"
+        );
+    }
+
+    #[test]
+    fn rows_without_the_new_keys_still_load() {
+        let text = r#"[
+            {"time_unix_ms":1000,"event":"task-red","result":"failed"},
+            {"time_unix_ms":2000,"event":"task-red","result":"ok"}
+        ]"#;
+        let rows: Vec<Row> = serde_json::from_str(text).unwrap();
+        let found = episodes(&rows, &[]);
+        assert_eq!(found.len(), 1, "old row episode missing: {found:?}");
+        assert_eq!(found[0]["state"], "resolved", "old row episode missing");
+        assert_eq!(
+            found[0]["reasons"],
+            json!(["unknown"]),
+            "old row episode missing"
+        );
+        let stats = json!({"episodes": found});
+        assert!(
+            failures_section(&stats).contains("task-red"),
+            "old row episode missing"
+        );
+    }
+
+    #[test]
+    fn command_episode_resolves_at_the_next_success() {
+        let rows = vec![
+            failed_row(1_000, "task-red", Some("exit-1")),
+            failed_row(2_000, "task-red", Some("refused")),
+            row(3_000, "task-red", "ok", None),
+            failed_row(4_000, "task-red", Some("exit-2")),
+        ];
+        let found = episodes(&rows, &[]);
+        assert_eq!(found.len(), 2, "resolved episode missing: {found:?}");
+        let first = &found[0];
+        assert_eq!(first["kind"], "command", "resolved episode missing");
+        assert_eq!(first["event"], "task-red", "resolved episode missing");
+        assert_eq!(first["state"], "resolved", "resolved episode missing");
+        assert_eq!(first["failures"], 2, "resolved episode missing");
+        assert_eq!(
+            first["reasons"],
+            json!(["exit-1", "refused"]),
+            "resolved episode missing"
+        );
+        assert_eq!(first["started_at_ms"], 1_000, "resolved episode missing");
+        assert_eq!(first["ended_at_ms"], 3_000, "resolved episode missing");
+        assert_eq!(first["wall_seconds"], 2.0, "resolved episode missing");
+        // A later failure of the same event starts a new episode.
+        assert_eq!(found[1]["state"], "open", "open episode missing");
+        assert_eq!(found[1]["started_at_ms"], 4_000, "open episode missing");
+    }
+
+    #[test]
+    fn command_episode_without_success_is_open() {
+        let rows = vec![
+            failed_row(1_000, "task-red", Some("exit-1")),
+            row(2_500, "task-approve", "ok", Some("plan")),
+        ];
+        let found = episodes(&rows, &[]);
+        assert_eq!(found.len(), 1, "open episode missing: {found:?}");
+        assert_eq!(found[0]["event"], "task-red", "open episode missing");
+        assert_eq!(found[0]["state"], "open", "open episode missing");
+        assert_eq!(found[0]["failures"], 1, "open episode missing");
+        assert_eq!(found[0]["started_at_ms"], 1_000, "open episode missing");
+        assert_eq!(found[0]["ended_at_ms"], 2_500, "open episode missing");
+    }
+
+    #[test]
+    fn deviation_episode_ends_at_apply() {
+        let rows = vec![
+            deviation_row(1_000, "D-1", "judge"),
+            deviation_row(2_000, "D-1", "judge"),
+            deviation_row(3_000, "D-1", "apply"),
+            row(4_000, "task-red", "ok", None),
+        ];
+        let episode = deviation_episode_of(&rows, "D-1");
+        let episode = episode.expect("applied episode missing: no deviation episode");
+        assert_eq!(
+            episode["event"], "task-deviation",
+            "applied episode missing"
+        );
+        assert_eq!(episode["state"], "applied", "applied episode missing");
+        assert_eq!(episode["failures"], 0, "applied episode missing");
+        assert_eq!(episode["reasons"], json!([]), "applied episode missing");
+        assert_eq!(episode["started_at_ms"], 1_000, "applied episode missing");
+        assert_eq!(episode["ended_at_ms"], 3_000, "applied episode missing");
+    }
+
+    #[test]
+    fn deviation_episode_without_apply_is_judged_or_open() {
+        let judged = vec![
+            deviation_row(1_000, "D-2", "judge"),
+            deviation_row(1_500, "D-2", "judge"),
+            row(2_000, "task-red", "ok", None),
+        ];
+        let episode = deviation_episode_of(&judged, "D-2");
+        let episode = episode.expect("judged or open episode missing: no episode");
+        assert_eq!(episode["state"], "judged", "judged or open episode missing");
+        assert_eq!(
+            episode["ended_at_ms"], 1_500,
+            "judged or open episode missing"
+        );
+        let open = vec![
+            deviation_row(1_000, "D-2", "judge"),
+            deviation_row(1_500, "D-2", "judge"),
+        ];
+        let episode = deviation_episode_of(&open, "D-2");
+        let episode = episode.expect("judged or open episode missing: no episode");
+        assert_eq!(episode["state"], "open", "judged or open episode missing");
+        assert_eq!(
+            episode["ended_at_ms"], 1_500,
+            "judged or open episode missing"
+        );
+    }
+
+    #[test]
+    fn failures_section_lists_each_episode_or_none() {
+        let tokens = json!({
+            "input_tokens": 1,
+            "output_tokens": 2,
+            "cache_read_input_tokens": 3,
+            "cache_creation_input_tokens": 4,
+        });
+        let stats = json!({"episodes": [
+            {"kind": "command", "event": "task-red", "entry": null, "state": "resolved",
+             "failures": 2, "reasons": ["exit-1", "refused"], "started_at_ms": 1_000,
+             "ended_at_ms": 721_000, "wall_seconds": 720.0, "tokens": tokens,
+             "agent_seconds": 180.0},
+            {"kind": "command", "event": "complete", "entry": null, "state": "open",
+             "failures": 3, "reasons": ["exit-1", "exit-1", "refused"], "started_at_ms": 2_000,
+             "ended_at_ms": 42_000, "wall_seconds": 40.0, "tokens": null,
+             "agent_seconds": null},
+            {"kind": "deviation", "event": "task-deviation", "entry": "D-1", "state": "applied",
+             "failures": 0, "reasons": [], "started_at_ms": 3_000, "ended_at_ms": 63_000,
+             "wall_seconds": 60.0, "tokens": tokens, "agent_seconds": 30.0},
+        ]});
+        let text = failures_section(&stats);
+        assert!(
+            text.starts_with("\n## Failures and resolutions\n\n"),
+            "section line missing: {text}"
+        );
+        for line in [
+            "- task-red — resolved after 2 failed tries (exit-1, refused); 12 min, agent 3 min; tokens: input 1, output 2, cache read 3, cache write 4\n",
+            "- complete — open, 3 failed tries (exit-1, exit-1, refused); 40 s; tokens not recorded\n",
+            "- task-deviation D-1 — applied; 1 min, agent 30 s; tokens: input 1, output 2, cache read 3, cache write 4\n",
+        ] {
+            assert!(text.contains(line), "section line missing: {line:?} in {text}");
+        }
+        let none = failures_section(&json!({"episodes": []}));
+        assert!(
+            none.contains("None recorded."),
+            "section line missing: {none}"
         );
     }
 }
