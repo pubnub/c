@@ -57,7 +57,9 @@ them from the published `.sha256` files. The installer runs with
 `~/.rustup`, leaves the shell profile unchanged, and the first build installs the pinned toolchain.
 A platform without a pin, a refused approval, a failed download or a wrong checksum prints
 instructions for the platform and the command that resumes the setup. The command never installs
-`jq`, bash or the Windows build tools, which need administrator rights.
+`jq`, bash or the Windows build tools, which need administrator rights. In a new shell the launcher
+finds Rust in `$HOME/.cargo/bin` (`cargo` or `cargo.exe`) when it is not on the search path, so the
+setup chain continues without a profile edit; `CARGO_HOME` is not read.
 
 The install needs the engineer's approval. Claude Code asks through a shared rule in every
 permission mode. Codex asks through `.codex/rules/harness.rules` where its approval mode prompts; a

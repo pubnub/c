@@ -3443,7 +3443,11 @@ fn names_protected_target(text: &str) -> bool {
     }
     if GUARD_VARIABLES
         .iter()
-        .chain(LAUNCHER_GUARD_VARIABLES.iter().filter(|v| **v != "PATH"))
+        .chain(
+            LAUNCHER_GUARD_VARIABLES
+                .iter()
+                .filter(|v| !matches!(**v, "PATH" | "HOME")),
+        )
         .chain([RATCHET_ACK_NAME].iter())
         .any(|name| text.contains(name))
     {
@@ -5797,13 +5801,15 @@ fn word_forms(root: &Path, word: &str, dirs: &[String]) -> (Vec<String>, bool) {
 }
 
 const HARNESS_OVERRIDE: &str = "Harness commands run against this repository's policy and installed binary. --config, --client, HARNESS_CONFIG, HARNESS_BIN, HARNESS_CLIENT and the tool selections HARNESS_PRETTIER and HARNESS_CLANG_TIDY are for the engineer's own terminal and for test fixtures.";
-const LAUNCHER_OVERRIDE: &str = "Harness commands run against this repository's policy and installed binary. PATH and PRE_COMMIT_HOME in front of a harness command choose the programs that the launcher and every stage run, and HARNESS_BASE, HARNESS_TASK_JOB_ID, HARNESS_DETACHED_RUN and HARNESS_VERIFY_LOCK_FD are set by the harness itself: run the harness command without them.";
+const LAUNCHER_OVERRIDE: &str = "Harness commands run against this repository's policy and installed binary. PATH, HOME and PRE_COMMIT_HOME in front of a harness command choose the programs that the launcher and every stage run, and HARNESS_BASE, HARNESS_TASK_JOB_ID, HARNESS_DETACHED_RUN and HARNESS_VERIFY_LOCK_FD are set by the harness itself: run the harness command without them.";
 /// Variables that steer a harness command only when it runs on the same line: `PATH` chooses the
-/// `jq`, `git`, `cargo` and `python3` that the launcher and every stage run, `PRE_COMMIT_HOME` the
+/// `jq`, `git`, `cargo` and `python3` that the launcher and every stage run, `HOME` the folder
+/// where the launcher looks for `cargo` when the search path has none, `PRE_COMMIT_HOME` the
 /// cache where the launcher looks for Prettier, and the other four are set by the harness for its
 /// own detached child and stages (in the process environment, never on a command line).
-const LAUNCHER_GUARD_VARIABLES: [&str; 6] = [
+const LAUNCHER_GUARD_VARIABLES: [&str; 7] = [
     "PATH",
+    "HOME",
     "PRE_COMMIT_HOME",
     "HARNESS_BASE",
     "HARNESS_TASK_JOB_ID",

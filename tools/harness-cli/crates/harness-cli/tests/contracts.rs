@@ -18779,6 +18779,27 @@ fn launcher_steering_variables_are_denied_in_front_of_harness_commands() {
 }
 
 #[test]
+fn home_assignment_before_a_harness_command_is_denied() {
+    let r = Repo::new();
+    for command in [
+        "HOME=/tmp/x bash tools/harness.sh status",
+        "env HOME=/tmp/x bash tools/harness.sh status",
+        "export HOME=/tmp/x; bash tools/harness.sh status",
+    ] {
+        let Some((reason, rule)) = bash_denial_in_process(&r, command) else {
+            panic!("HOME assignment allowed: {command}");
+        };
+        assert_eq!(rule, "harness-override", "{command}: {reason}");
+        assert!(reason.starts_with(OVERRIDE_DENIAL), "{command}: {reason}");
+    }
+    assert_eq!(
+        bash_denial_in_process(&r, "HOME=/tmp/x ls"),
+        None,
+        "HOME on a line without a harness command"
+    );
+}
+
+#[test]
 fn an_option_value_that_runs_a_command_is_judged_as_a_command_line() {
     let r = command_guard_repo();
     for (command, plain) in [

@@ -4593,6 +4593,20 @@ fn launcher_run_input(
     client: &str,
     input: &str,
 ) -> Output {
+    launcher_run_env(launcher, args, path, home, client, input, &[])
+}
+
+/// `launcher_run_input` with more environment variables set for the call.
+#[cfg(unix)]
+fn launcher_run_env(
+    launcher: &Path,
+    args: &[&str],
+    path: &Path,
+    home: &Path,
+    client: &str,
+    input: &str,
+    extra: &[(&str, &Path)],
+) -> Output {
     use std::io::Write;
     let mut child = Command::new(find_host_tool("bash").expect("bash"))
         .arg(launcher)
@@ -4601,6 +4615,7 @@ fn launcher_run_input(
         .env_clear()
         .env("PATH", path)
         .env("HOME", home)
+        .envs(extra.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -4891,6 +4906,7 @@ fn cursor_install_command_answers_ask_without_standing_approval() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn codex_rules_file_prompts_for_the_install_command() {
     let rules = sdk_root().join(".codex/rules/harness.rules");
@@ -5135,6 +5151,195 @@ fn install_report_names_folders_profile_and_removal() {
         "rustup self uninstall",
     ] {
         assert!(text.contains(fact), "report fact missing: {fact}: {text}");
+    }
+}
+
+/// Executable fake `cargo` and `rustup` in `dir`, as a Rust install in the default folder leaves them.
+#[cfg(unix)]
+fn fake_cargo_folder(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    fake_tool(dir, "cargo", "echo cargo 1.0");
+    fake_tool(dir, "rustup", "echo rustup 1.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn default_cargo_folder_is_found_when_cargo_is_not_on_the_path() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    fake_cargo_folder(&f.home.path().join(".cargo/bin"));
+    let out = f.run(&["hook", "session-start"], "claude");
+    let text = session_start_text(&out, "claude");
+    assert!(
+        !text.contains("--install-rust") && text.contains("bash tools/harness.sh bootstrap"),
+        "rust-missing reported although HOME holds cargo: {text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bootstrap_in_a_new_shell_after_the_install_is_not_rust_missing() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    fake_cargo_folder(&f.home.path().join(".cargo/bin"));
+    let out = f.run(&["bootstrap", "--json"], "claude");
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&out)));
+    assert_ne!(
+        v["cause"],
+        "rust-missing",
+        "rust-missing after the install in a new shell: {}",
+        output_text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lookup_uses_the_default_folder_and_ignores_cargo_home() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    let elsewhere = tempfile::Builder::new()
+        .prefix("cargo home ")
+        .tempdir()
+        .unwrap();
+    let run = |extra: &Path| {
+        launcher_run_env(
+            &f.launcher,
+            &["bootstrap", "--json"],
+            &f.bin,
+            f.home.path(),
+            "claude",
+            "",
+            &[("CARGO_HOME", extra)],
+        )
+    };
+    // (a) HOME holds Rust; CARGO_HOME names an empty folder.
+    fake_cargo_folder(&f.home.path().join(".cargo/bin"));
+    let out = run(elsewhere.path());
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&out)));
+    assert_ne!(
+        v["cause"],
+        "rust-missing",
+        "default folder not used when CARGO_HOME is set: {}",
+        output_text(&out)
+    );
+    // (b) HOME holds nothing; CARGO_HOME names a folder with Rust.
+    fs::remove_dir_all(f.home.path().join(".cargo")).unwrap();
+    fake_cargo_folder(&elsewhere.path().join("bin"));
+    let out = run(elsewhere.path());
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&out)));
+    assert_eq!(
+        v["cause"],
+        "rust-missing",
+        "CARGO_HOME was honored: {}",
+        output_text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_in_the_default_folder_reports_already_in_place() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    fake_cargo_folder(&f.home.path().join(".cargo/bin"));
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    assert!(
+        out.status.success() && text.contains("already in place") && f.curl_calls() == 0,
+        "already in place expected: {text}"
+    );
+}
+
+/// A test that calls a function gated `#[cfg(unix)]` must carry the gate itself, or the file
+/// does not compile on Windows. Scans this file as text.
+#[test]
+fn unix_helpers_are_used_only_by_unix_gated_tests() {
+    struct Item {
+        name: String,
+        gated: bool,
+        test: bool,
+        body: String,
+    }
+    let source = include_str!("contracts.rs");
+    let lines: Vec<&str> = source.lines().collect();
+    let mut items: Vec<Item> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let (mut gated, mut test) = (false, false);
+        let mut before = index;
+        while before > 0 {
+            let attribute = lines[before - 1].trim();
+            if !(attribute.starts_with("#[") || attribute.starts_with("///")) {
+                break;
+            }
+            gated |= attribute == "#[cfg(unix)]" || attribute.starts_with("#[cfg(all(unix,");
+            test |= attribute == "#[test]";
+            before -= 1;
+        }
+        // The body without the blocks and statements that carry their own `#[cfg(unix)]`.
+        let mut body = String::new();
+        let mut skip_to: Option<String> = None;
+        let mut skip_next = false;
+        for text in &lines[index..] {
+            if let Some(close) = &skip_to {
+                if text.starts_with(close.as_str()) {
+                    skip_to = None;
+                }
+                continue;
+            }
+            if skip_next {
+                skip_next = false;
+                if text.trim_end().ends_with('{') {
+                    let indent = text.len() - text.trim_start().len();
+                    skip_to = Some(format!("{}}}", " ".repeat(indent)));
+                }
+                continue;
+            }
+            if text.starts_with(' ') && text.trim() == "#[cfg(unix)]" {
+                skip_next = true;
+                continue;
+            }
+            body.push_str(text);
+            body.push('\n');
+            if *text == "}" {
+                break;
+            }
+        }
+        items.push(Item {
+            name,
+            gated,
+            test,
+            body,
+        });
+    }
+    let calls = |body: &str, name: &str| {
+        let pattern = format!("{name}(");
+        body.match_indices(&pattern).any(|(at, _)| {
+            let previous = body[..at].chars().next_back();
+            !matches!(previous, Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        })
+    };
+    for test in items.iter().filter(|item| item.test && !item.gated) {
+        for helper in items.iter().filter(|item| item.gated && !item.test) {
+            assert!(
+                helper.name == test.name || !calls(&test.body, &helper.name),
+                "unix helper used by a test without cfg(unix): {} uses {}",
+                test.name,
+                helper.name
+            );
+        }
     }
 }
 

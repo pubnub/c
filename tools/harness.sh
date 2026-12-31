@@ -32,6 +32,14 @@ if [ -z "${RUSTUP_TOOLCHAIN:-}" ] && [ -f "$ROOT/tools/harness-cli/rust-toolchai
         if [[ "$line" =~ ^channel\ *=\ *\"([^\"]+)\" ]]; then export RUSTUP_TOOLCHAIN="${BASH_REMATCH[1]}"; break; fi
     done <"$ROOT/tools/harness-cli/rust-toolchain.toml"
 fi
+# The Rust install runs with --no-modify-path, so a new shell lacks the install folder on its search
+# path. Look in the rustup default folder, and only there (CARGO_HOME, RUSTUP_HOME and XDG_* are not
+# read), so the setup chain continues in that shell without a profile edit.
+if ! command -v cargo >/dev/null 2>&1 && [ -n "${HOME:-}" ] \
+    && { [ -x "$HOME/.cargo/bin/cargo" ] || [ -x "$HOME/.cargo/bin/cargo.exe" ]; }; then
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+fi
 EXE_SUFFIX=""
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE_SUFFIX=".exe";; esac
 BIN="$ROOT/tools/harness-cli/target/release/harness$EXE_SUFFIX"
