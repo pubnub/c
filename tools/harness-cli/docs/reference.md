@@ -170,8 +170,14 @@ it prints the stored `cost`. The ledger keeps four counters per model request. T
 reader also stores how many cache-write tokens the client reported as kept for 5 minutes and for 1
 hour (`cache_creation_5m_input_tokens` and `cache_creation_1h_input_tokens`), and `task-stats` shows
 them when they are not both 0; those tokens are priced exactly and the rest of the cache writes stay
-a range. Codex and Cursor report no lifetime. The ledger has no tool, skill or instruction file
-(owner: docs/development/task-workflow.md § Task cost report).
+a range. Codex and Cursor report no lifetime. The ledger also keeps one `tool` row per tool call
+(tool name, request or turn id, result size in bytes, error flag and duration where the client
+reports them, the harness command word of a shell call, the skill of a `Skill` call and an
+allowlisted instruction path or `other`) and one `instruction` row per loaded rule file, never any
+text. `task-stats` holds `usage.splits`, the tokens split by tool, harness command, skill and
+instruction file, and the outcome has `## Where tokens went` with the method of every row. The rows
+add up to the totals; Cursor tokens are `not attributed`, and a client without the data reads
+`not recorded` (owner: docs/development/task-workflow.md § Task cost report).
 
 `compare` runs both commands of each case, one after the other, and exits 1 when a case misses its
 exit code or a required string. With `cmp.json`:

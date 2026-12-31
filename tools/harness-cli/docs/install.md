@@ -170,17 +170,17 @@ cannot show whether the hooks are trusted, and its `ready` does not depend on th
 
 What each hook does:
 
-| Event              | Word             | Effect                                                                                          |
-| ------------------ | ---------------- | ----------------------------------------------------------------------------------------------- |
-| `SessionStart`     | `session-start`  | Gives the session context and the shell rules of the policy                                     |
-| `UserPromptSubmit` | `prompt-start`   | Gives the stage line of the open task; stores the start of a turn                               |
-| `PreToolUse`       | `pre-tool`       | Judges a `Bash` command, every file of an `apply_patch` call and a `spawn_agent` call; may deny |
-| `PostToolUse`      | `post-edit`      | Runs the edit checks of the policy on every file a patch wrote and reports them in one answer   |
-| `PostModelRequest` | `model-request`  | Stores the token counters of one model response; prints nothing                                 |
-| `Stop`             | `stop`           | Reminds once of missing completion evidence; stores the end of a turn                           |
-| `SubagentStart`    | `subagent-start` | Gives a subagent the shell rules; stores its start                                              |
-| `SubagentStop`     | `subagent-stop`  | Stores the reviewer receipt and the end of the subagent                                         |
-| `SessionEnd`       | `session-end`    | Stores the session telemetry record                                                             |
+| Event              | Word             | Effect                                                                                                                          |
+| ------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `SessionStart`     | `session-start`  | Gives the session context and the shell rules of the policy                                                                     |
+| `UserPromptSubmit` | `prompt-start`   | Gives the stage line of the open task; stores the start of a turn                                                               |
+| `PreToolUse`       | `pre-tool`       | Judges a `Bash` command, every file of an `apply_patch` call and a `spawn_agent` call; may deny                                 |
+| `PostToolUse`      | `post-edit`      | Runs the edit checks of the policy on every file a patch wrote and reports them in one answer; stores a tool row for every tool |
+| `PostModelRequest` | `model-request`  | Stores the token counters of one model response; prints nothing                                                                 |
+| `Stop`             | `stop`           | Reminds once of missing completion evidence; stores the end of a turn                                                           |
+| `SubagentStart`    | `subagent-start` | Gives a subagent the shell rules; stores its start                                                                              |
+| `SubagentStop`     | `subagent-stop`  | Stores the reviewer receipt and the end of the subagent                                                                         |
+| `SessionEnd`       | `session-end`    | Stores the session telemetry record                                                                                             |
 
 Codex sends a file change as one `apply_patch` call. The hook reads the files from the headers
 `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` of the patch and judges
@@ -189,8 +189,11 @@ folder of the call. The first denied file denies the whole patch. A patch withou
 denied with the rule `patch-unread`, because its files cannot be checked. A `spawn_agent` call is
 judged as the start of a subagent of the type its `agent_type`, else `agent`, else `name` gives; a
 live session names that tool `collaborationspawn_agent`, and every tool name that ends in
-`spawn_agent` is read this way. Matchers are regular expressions; the template's matcher names the
-judged tools. With another client the word `model-request` does nothing.
+`spawn_agent` is read this way. Matchers are regular expressions; the template's matcher of
+`PreToolUse` names the judged tools. `PostToolUse` has the matcher `*`, so that a tool row is stored
+for every tool; the edit checks still run only for the tools that they ran for before, and a tool
+outside them gets no answer. Codex asks you to trust the changed hook again with `/hooks`. With
+another client the word `model-request` does nothing.
 
 The write gates need roles: an edit of a protected file by the main conversation is denied with the
 rule `protected-route`, in Codex as in Claude Code. Define the Codex agents of the editing roles
@@ -235,7 +238,8 @@ What each hook does:
 | `sessionStart`       | `session-start`  | Gives the session context and the shell rules of the policy                                  |
 | `beforeSubmitPrompt` | `prompt-start`   | Gives the stage line of the open task; stores the start of a turn                            |
 | `preToolUse`         | `pre-tool`       | Judges a `Shell` command, a `Write`, a `Delete` and a `Task` call; allows or denies          |
-| `postToolUse`        | `post-edit`      | Runs the edit checks of the policy on the written file and reports them                      |
+| `postToolUse`        | `post-edit`      | Runs the edit checks of the policy on the written file and reports them; stores a tool row   |
+| `postToolUseFailure` | `tool-failure`   | Stores a tool row with the error flag and the duration of the failed call; decides nothing   |
 | `stop`               | `stop`           | Reminds once of missing completion evidence; stores the end of a turn and its token counters |
 | `subagentStart`      | `subagent-start` | Stores the type of the subagent and its start                                                |
 | `subagentStop`       | `subagent-stop`  | Stores the reviewer receipt and the end of the subagent                                      |

@@ -11326,8 +11326,10 @@ fn doctor_fix_leaves_unreadable_hooks_files_and_creates_absent_ones() {
             ),
             "timeout": timeout,
         }]});
-        if event == "PreToolUse" || event == "PostToolUse" {
+        if event == "PreToolUse" {
             entry["matcher"] = json!("Bash|apply_patch|spawn_agent|collaborationspawn_agent");
+        } else if event == "PostToolUse" {
+            entry["matcher"] = json!("*");
         }
         assert_eq!(codex["hooks"][event], json!([entry]), "{event}");
     }
@@ -26170,9 +26172,10 @@ fn task_stats_with_cache_lifetime_validates_against_the_schema() {
 
 #[test]
 fn task_workflow_documents_the_front_matter_edit_rule() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../docs/development/task-workflow.md");
-    let text = fs::read_to_string(&path).unwrap_or_default();
+    // The document is not part of the `tools/harness-cli` export; the check runs in a checkout.
+    let Some(text) = repo_file("docs/development/task-workflow.md") else {
+        return;
+    };
     let section = text
         .split_once("### Authoring skills")
         .map(|(_, rest)| rest)
@@ -26185,9 +26188,17 @@ fn task_workflow_documents_the_front_matter_edit_rule() {
     });
     assert!(
         found,
-        "front matter rule missing: no paragraph of `### Authoring skills` in {} holds the three phrases",
-        path.display()
+        "front matter rule missing: no paragraph of `### Authoring skills` in docs/development/task-workflow.md holds the three phrases"
     );
+}
+
+/// The text of `relative`, a file of the repository root, read at run time; `None` when it cannot
+/// be read, as in the export of `tools/harness-cli` alone.
+fn repo_file(relative: &str) -> Option<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../..")
+        .join(relative);
+    fs::read_to_string(path).ok()
 }
 
 #[test]
@@ -27093,6 +27104,10 @@ fn codex_hooks_template_names_every_hook_word() {
     );
     for event in ["PreToolUse", "PostToolUse"] {
         let matcher = template["hooks"][event][0]["matcher"].as_str().unwrap();
+        // `*` matches every tool, the four judged ones included.
+        if matcher == "*" && event == "PostToolUse" {
+            continue;
+        }
         for tool in [
             "Bash",
             "apply_patch",
@@ -27610,11 +27625,12 @@ fn claude_adapter_does_not_judge_cursor_input() {
 }
 
 /// The hook words a Cursor installation registers.
-const CURSOR_HOOK_WORDS: [(&str, &str); 8] = [
+const CURSOR_HOOK_WORDS: [(&str, &str); 9] = [
     ("sessionStart", "session-start"),
     ("beforeSubmitPrompt", "prompt-start"),
     ("preToolUse", "pre-tool"),
     ("postToolUse", "post-edit"),
+    ("postToolUseFailure", "tool-failure"),
     ("stop", "stop"),
     ("subagentStart", "subagent-start"),
     ("subagentStop", "subagent-stop"),
@@ -28359,4 +28375,502 @@ fn old_entry_without_cost_still_renders_and_schema_lists_cost() {
         schema["$defs"]["usage"]["properties"]["by_model_client"].is_object(),
         "schema lacks cost: no by_model_client in the usage definition"
     );
+}
+
+/// An assistant transcript line of the request `id`, with usage and the content `blocks`.
+fn assistant_with_tools(id: &str, blocks: Value) -> String {
+    let line = json!({"type":"assistant","sessionId":"s1","message":{"id":id,"model":"model-a","role":"assistant","content":blocks,"usage":{"input_tokens":3,"output_tokens":40,"cache_read_input_tokens":100,"cache_creation_input_tokens":7,"service_tier":"standard"}}});
+    format!("{line}\n")
+}
+
+/// A user transcript line that holds the `tool_result` blocks `blocks`.
+fn user_with_results(blocks: Value) -> String {
+    let line = json!({"type":"user","sessionId":"s1","message":{"role":"user","content":blocks}});
+    format!("{line}\n")
+}
+
+/// An `attachment` transcript line of type `nested_memory`.
+fn nested_memory_line(path: &Value, content: &str) -> String {
+    let line = json!({"type":"attachment","sessionId":"s1","attachment":{"type":"nested_memory","path":path,"content":content}});
+    format!("{line}\n")
+}
+
+/// The `tool` rows of the ledger with the tool-use id `id`, merged into one object.
+fn tool_call_rows(r: &Repo, id: &str) -> Value {
+    let mut merged = serde_json::Map::new();
+    for row in ledger_kind(r, "tool") {
+        if row["tool_use_id"] == id {
+            for (key, value) in row.as_object().into_iter().flatten() {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Value::Object(merged)
+}
+
+#[test]
+fn stop_hook_stores_tool_rows_without_any_text() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let result = format!("SECRETRESULT{}", "z".repeat(1988));
+    let mut text = assistant_with_tools(
+        "m1",
+        json!([
+            {"type":"tool_use","id":"u1","name":"Bash","input":{"command":"cat /etc/zzsecretfile"}},
+            {"type":"tool_use","id":"u2","name":"Skill","input":{"skill":"intent-authoring"}},
+            {"type":"tool_use","id":"u3","name":"Read","input":{"file_path":r.root.join("AGENTS.md")}},
+            {"type":"tool_use","id":"u4","name":"Read","input":{"file_path":"/tmp/zzdir/x"}},
+            {"type":"tool_use","id":"u5","name":"Bash","input":{"command":"bash tools/harness.sh verify --profile zzprofile"}},
+            {"type":"tool_use","id":"u6","name":"Bash","input":{"command":"ls zzlisting"}},
+        ]),
+    );
+    text.push_str(&user_with_results(json!([
+        {"type":"tool_result","tool_use_id":"u1","is_error":true,"content":result},
+        {"type":"tool_result","tool_use_id":"u2","content":"ok"},
+        {"type":"tool_result","tool_use_id":"u3","content":[{"type":"text","text":"abc"},{"type":"text","text":"de"}]},
+    ])));
+    fs::write(&transcript, text).unwrap();
+    let o = r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    assert_eq!(o.status.code(), Some(0));
+
+    let call = |id: &str| tool_call_rows(&r, id);
+    let bash = call("u1");
+    assert!(
+        bash["tool"] == "Bash"
+            && bash["message_id"] == "m1"
+            && bash["result_bytes"] == 2000
+            && bash["error"] == true
+            && bash.get("harness_command").is_none()
+            && bash["client"] == "claude-code"
+            && bash["session"] == "s1",
+        "tool rows missing: {bash}"
+    );
+    let skill = call("u2");
+    assert!(
+        skill["tool"] == "Skill"
+            && skill["skill"] == "intent-authoring"
+            && skill["result_bytes"] == 2
+            && skill["error"] == false,
+        "tool rows missing: {skill}"
+    );
+    let read = call("u3");
+    assert!(
+        read["tool"] == "Read" && read["path"] == "AGENTS.md" && read["result_bytes"] == 5,
+        "tool rows missing: {read}"
+    );
+    assert_eq!(call("u4")["path"], "other", "tool rows missing: u4");
+    assert_eq!(
+        call("u5")["harness_command"],
+        "verify",
+        "tool rows missing: u5"
+    );
+    let shell = call("u6");
+    assert!(
+        shell["tool"] == "Bash" && shell.get("harness_command").is_none(),
+        "tool rows missing: {shell}"
+    );
+    let ledger = fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl")).unwrap();
+    for text in [
+        "zzsecretfile",
+        "SECRETRESULT",
+        "zzprofile",
+        "zzlisting",
+        "zzdir",
+        "/tmp",
+        r.root.to_str().unwrap(),
+    ] {
+        assert!(
+            !ledger.contains(text),
+            "tool rows missing: the ledger holds text `{text}`:\n{ledger}"
+        );
+    }
+}
+
+#[test]
+fn stop_hook_stores_instruction_rows_for_nested_memory() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let mut text = nested_memory_line(
+        &json!(r.root.join(".claude/rules/40-instruction-files.md")),
+        "hello",
+    );
+    text.push_str(&nested_memory_line(
+        &json!("/tmp/zzdir/x.md"),
+        "secret text!",
+    ));
+    // A nested memory without a path gives no row.
+    text.push_str(&nested_memory_line(&Value::Null, "no path"));
+    fs::write(&transcript, text).unwrap();
+    r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    let rows = ledger_kind(&r, "instruction");
+    let found: Vec<(Value, Value)> = rows
+        .iter()
+        .map(|row| (row["path"].clone(), row["result_bytes"].clone()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (json!(".claude/rules/40-instruction-files.md"), json!(5)),
+            (json!("other"), json!(12))
+        ],
+        "instruction rows missing: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row["client"] == "claude-code" && row["session"] == "s1"),
+        "instruction rows missing: {rows:?}"
+    );
+    let ledger = fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl")).unwrap();
+    assert!(
+        !ledger.contains("secret text") && !ledger.contains("zzdir"),
+        "instruction rows missing: the ledger holds text:\n{ledger}"
+    );
+}
+
+#[test]
+fn stop_hook_ignores_hostile_tool_blocks_and_keeps_its_answer() {
+    let run = |hostile: bool| {
+        let r = Repo::new();
+        let folder = tempfile::tempdir().unwrap();
+        let transcript = folder.path().join("s1.jsonl");
+        let text = if hostile {
+            let mut text = assistant_with_tools(
+                "msg_1",
+                json!([
+                    {"type":"tool_use","name":"Bash","input":{"command":"ls"}},
+                    {"type":"tool_use","id":"n1","name":7,"input":{}},
+                    {"type":"tool_use","id":9,"name":"Read","input":{}},
+                    "not a block",
+                    {"type":"tool_use","id":"ok1","name":"Read","input":{"file_path":"AGENTS.md"}},
+                ]),
+            );
+            text.push_str(&user_with_results(json!([
+                {"type":"tool_result"},
+                {"type":"tool_result","tool_use_id":7,"content":"x"},
+            ])));
+            text.push_str("{{ not json\n");
+            text
+        } else {
+            usage_line("msg_1", None, 40, "answer")
+        };
+        fs::write(&transcript, text).unwrap();
+        let o = r.hook(
+            "stop",
+            json!({"session_id":"s1","transcript_path":transcript}),
+        );
+        let tools = ledger_kind(&r, "tool");
+        (o.status.code(), o.stdout, tools, ledger_kind(&r, "usage"))
+    };
+    let (clean_code, clean_out, clean_tools, clean_usage) = run(false);
+    let (code, out, tools, usage) = run(true);
+    assert!(
+        clean_tools.is_empty()
+            && (code, &out) == (clean_code, &clean_out)
+            && usage.len() == clean_usage.len(),
+        "hostile block not ignored: code {code:?} stdout {} versus {clean_code:?} {}",
+        String::from_utf8_lossy(&out),
+        String::from_utf8_lossy(&clean_out)
+    );
+    let ids: Vec<&str> = tools
+        .iter()
+        .filter_map(|row| row["tool_use_id"].as_str())
+        .collect();
+    // Only the valid call gives a row.
+    assert_eq!(ids, ["ok1"], "hostile block not ignored: rows {tools:?}");
+    assert_eq!(tools.len(), 1, "hostile block not ignored: rows {tools:?}");
+}
+
+#[test]
+fn codex_post_tool_use_records_every_tool_and_judges_only_the_old_ones() {
+    let mut r = Repo::new();
+    r.config["hooks"]["edit_actions"] = json!([{"suffixes":[".txt"],"argv":["git","rev-parse","--verify","refs/heads/absent-branch"]}]);
+    r.save();
+    fs::write(r.root.join("one.txt"), "1\n").unwrap();
+    // A tool that the edit checks never ran for: a row, no answer, even with a file path.
+    let plan = codex_hook(
+        &r,
+        "post-edit",
+        json!({"hook_event_name":"PostToolUse","tool_name":"update_plan","tool_use_id":"p1","tool_input":{"file_path":r.root.join("one.txt")},"tool_response":"Done"}),
+    );
+    let patch = codex_hook(
+        &r,
+        "post-edit",
+        json!({"hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_use_id":"a1","tool_input":{"command":"*** Begin Patch\n*** Update File: one.txt\n@@\n-1\n+3\n*** End Patch\n"},"tool_response":"Done"}),
+    );
+    let shell = codex_hook(
+        &r,
+        "post-edit",
+        json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"b1","tool_input":{"command":"bash tools/harness.sh verify --profile zzprofile"},"tool_response":"ok"}),
+    );
+    let rows = ledger_kind(&r, "tool");
+    let names: Vec<&str> = rows.iter().filter_map(|row| row["tool"].as_str()).collect();
+    assert_eq!(
+        names,
+        ["update_plan", "apply_patch", "Bash"],
+        "codex post tool use wrong: rows {rows:?}"
+    );
+    assert!(
+        rows[0]["tool_use_id"] == "p1"
+            && rows[0]["turn_id"] == "t1"
+            && rows[0]["result_bytes"] == 4
+            && rows[0]["client"] == "codex"
+            && rows[2]["harness_command"] == "verify",
+        "codex post tool use wrong: rows {rows:?}"
+    );
+    assert!(
+        !fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl"))
+            .unwrap()
+            .contains("zzprofile"),
+        "codex post tool use wrong: command text stored"
+    );
+    for (name, o) in [("update_plan", &plan), ("Bash", &shell)] {
+        assert!(
+            o.status.success() && o.stdout.is_empty(),
+            "codex post tool use wrong: {name} answered: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+    }
+    // The patch is judged as before.
+    assert!(patch.status.success());
+    let values = stdout_values(&patch);
+    assert_eq!(
+        values.len(),
+        1,
+        "codex post tool use wrong: patch answer {}",
+        String::from_utf8_lossy(&patch.stdout)
+    );
+    assert!(
+        values[0]["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|context| context.contains("Edit check 0")),
+        "codex post tool use wrong: patch answer {}",
+        values[0]
+    );
+}
+
+/// The matchers of a Codex hooks document: the `matcher` of the first entry of `event`.
+fn codex_matcher(document: &Value, event: &str) -> Option<String> {
+    document["hooks"][event][0]["matcher"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+#[test]
+fn codex_hook_files_register_post_tool_use_for_every_tool() {
+    const TOOLS: &str = "Bash|apply_patch|spawn_agent|collaborationspawn_agent";
+    let mut files = vec![(
+        "codex-hooks.example.json",
+        include_str!("../../../docs/codex-hooks.example.json").to_owned(),
+    )];
+    // The repository file is not part of the `tools/harness-cli` export.
+    if let Some(text) = repo_file(".codex/hooks.json") {
+        files.push((".codex/hooks.json", text));
+    }
+    for (name, text) in files {
+        let document: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            codex_matcher(&document, "PostToolUse").as_deref(),
+            Some("*"),
+            "post tool use matcher wrong: {name}"
+        );
+        assert_eq!(
+            codex_matcher(&document, "PreToolUse").as_deref(),
+            Some(TOOLS),
+            "post tool use matcher wrong: {name}"
+        );
+    }
+    // The installation writes the same: `doctor --fix` of an empty checkout is covered by the
+    // repair test; here the file of this repository must be reported as fully registered.
+    let r = Repo::new();
+    fs::create_dir_all(r.root.join(".codex")).unwrap();
+    fs::write(
+        r.root.join(".codex/hooks.json"),
+        include_str!("../../../docs/codex-hooks.example.json")
+            .replace("<launcher>", "tools/harness.sh"),
+    )
+    .unwrap();
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "codex")
+        .output()
+        .unwrap();
+    let report = json_out(&o);
+    for (event, _) in CODEX_HOOK_WORDS {
+        assert_eq!(
+            report["hooks"][event]["configured"], true,
+            "post tool use matcher wrong: {event}: {report}"
+        );
+    }
+}
+
+#[test]
+fn cursor_registers_the_failure_event_and_it_decides_nothing() {
+    // The repository file is not part of the `tools/harness-cli` export.
+    if let Some(repo_text) = repo_file(".cursor/hooks.json") {
+        let document: Value = serde_json::from_str(&repo_text).unwrap();
+        assert_eq!(
+            document["hooks"]["postToolUseFailure"],
+            json!([{"command": "bash \"tools/harness.sh\" --client cursor hook event"}]),
+            "failure event wrong: .cursor/hooks.json registers no failure event"
+        );
+    }
+    let text = include_str!("../../../docs/cursor-hooks.example.json")
+        .replace("<launcher>", "tools/harness.sh");
+    let r = Repo::new();
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    fs::write(r.root.join(".cursor/hooks.json"), &text).unwrap();
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "cursor")
+        .output()
+        .unwrap();
+    let report = json_out(&o);
+    assert_eq!(
+        report["hooks"]["postToolUseFailure"]["configured"], true,
+        "failure event wrong: self-check does not know the event: {report}"
+    );
+    // The event stores a row with the error flag and makes no decision.
+    let o = cursor_hook(
+        &r,
+        "event",
+        json!({"hook_event_name":"postToolUseFailure","conversation_id":"c1","tool_name":"Shell","tool_use_id":"u1","failure_type":"error","duration":15,"tool_input":{"command":"bash tools/harness.sh verify --profile zzprofile"}}),
+    );
+    assert!(
+        o.status.code() == Some(0) && o.stdout.is_empty(),
+        "failure event wrong: code {:?} stdout {}",
+        o.status.code(),
+        String::from_utf8_lossy(&o.stdout)
+    );
+    let rows = ledger_kind(&r, "tool");
+    assert!(
+        rows.len() == 1
+            && rows[0]["tool"] == "Shell"
+            && rows[0]["tool_use_id"] == "u1"
+            && rows[0]["error"] == true
+            && rows[0]["duration_ms"] == 15
+            && rows[0]["harness_command"] == "verify"
+            && rows[0]["client"] == "cursor",
+        "failure event wrong: rows {rows:?}"
+    );
+    // The word of the event gives the same silent result.
+    let o = cursor_hook(
+        &r,
+        "tool-failure",
+        json!({"hook_event_name":"postToolUseFailure","tool_name":"Shell","tool_use_id":"u2","duration":3}),
+    );
+    assert!(
+        o.status.code() == Some(0) && o.stdout.is_empty(),
+        "failure event wrong: the word `tool-failure`"
+    );
+}
+
+#[test]
+fn task_stats_reports_the_token_splits_and_an_old_ledger_says_not_recorded() {
+    let r = Repo::new();
+    opened_draft(&r, "sp");
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let mut text = assistant_with_tools(
+        "m1",
+        json!([
+            {"type":"tool_use","id":"u1","name":"Bash","input":{"command":"bash tools/harness.sh verify --profile x"}},
+            {"type":"tool_use","id":"u2","name":"Read","input":{"file_path":r.root.join("AGENTS.md")}},
+            {"type":"tool_use","id":"u3","name":"Skill","input":{"skill":"intent-authoring"}},
+        ]),
+    );
+    text.push_str(&user_with_results(json!([
+        {"type":"tool_result","tool_use_id":"u1","content":"abc"},
+        {"type":"tool_result","tool_use_id":"u2","content":"defgh"},
+        {"type":"tool_result","tool_use_id":"u3","content":"ok"},
+    ])));
+    text.push_str(&usage_line("m2", None, 9, "next"));
+    fs::write(&transcript, text).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+
+    let stats = json_out(&r.call(&["task-stats", "--id", "sp"]));
+    let splits = &stats["usage"]["splits"];
+    assert_eq!(splits["available"], true, "splits missing: {stats}");
+    for name in [
+        "by_tool",
+        "by_harness_command",
+        "by_skill",
+        "by_instruction",
+    ] {
+        assert!(
+            splits[name]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
+            "splits missing: {name}: {stats}"
+        );
+    }
+    for counter in [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ] {
+        let sum: u64 = splits["by_tool"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|element| element[counter].as_u64())
+            .sum();
+        assert_eq!(
+            Some(sum),
+            stats["usage"]["totals"][counter].as_u64(),
+            "splits missing: {counter} does not add up: {stats}"
+        );
+    }
+    assert_matches_schema(&r, "task-stats", &stats);
+
+    // A ledger of only usage rows: the splits are not available, and the usage is as before.
+    let r = Repo::new();
+    opened_draft(&r, "old");
+    let transcript = folder.path().join("old.jsonl");
+    fs::write(&transcript, usage_line("m1", None, 5, "one")).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+    let stats = json_out(&r.call(&["task-stats", "--id", "old"]));
+    assert_eq!(stats["usage"]["available"], true, "splits missing: {stats}");
+    assert_eq!(
+        stats["usage"]["splits"],
+        json!({"available":false,"reason":"no tool rows inside the task's time window"}),
+        "splits missing: {stats}"
+    );
+    assert_matches_schema(&r, "task-stats", &stats);
+}
+
+#[test]
+fn workflow_and_install_notes_describe_the_token_splits() {
+    let install = include_str!("../../../docs/install.md");
+    // The workflow document is not part of the `tools/harness-cli` export.
+    if let Some(workflow) = repo_file("docs/development/task-workflow.md") {
+        assert!(
+            workflow.contains("Where tokens went"),
+            "notes lack the splits: task-workflow.md does not name `Where tokens went`"
+        );
+        assert!(
+            !workflow.contains("no tokens per skill, tool, instruction file"),
+            "notes lack the splits: task-workflow.md still says that no tokens per tool, skill or instruction file are recorded"
+        );
+    }
+    for needle in ["postToolUseFailure", "matcher `*`"] {
+        assert!(
+            install.contains(needle),
+            "notes lack the splits: install.md lacks `{needle}`"
+        );
+    }
 }

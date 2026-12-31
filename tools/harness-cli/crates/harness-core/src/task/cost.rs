@@ -216,7 +216,7 @@ fn iso_utc(ms: u64) -> String {
 }
 
 /// Two amounts in USD as one number when they read the same, else as `A to B`.
-fn range(low: f64, high: f64) -> String {
+pub(super) fn range(low: f64, high: f64) -> String {
     let (low, high) = (format!("${low:.2}"), format!("${high:.2}"));
     if low == high {
         low
@@ -236,6 +236,22 @@ fn rates_for(cost: &Value, client: &str, model: &str) -> Option<Rates> {
                 && text_of(m, "model") == model
         })
         .map(|m| rates_of(&m["rates"]))
+}
+
+/// The cost range `(low, high)` in USD of the four counters of a split `element`, with every
+/// cache-write token priced as a range between the short and the long rate.
+pub(super) fn split_cost(element: &Value, rates: &Rates) -> (f64, f64) {
+    let cost = cost_of(&counters_of(element), rates);
+    (cost.total_low, cost.total_high)
+}
+
+/// The rates of the one priced model of one client that `usage` holds, when its tokens belong to
+/// exactly one model of one client and the record `cost` prices it; else none.
+pub(super) fn single_rates(cost: &Value, usage: &Value) -> Option<Rates> {
+    match elements(usage) {
+        [only] => rates_for(cost, text_of(only, "client"), text_of(only, "model")),
+        _ => None,
+    }
 }
 
 /// The `## Cost` section for the cost record `cost` and the token usage `usage` it was made from.

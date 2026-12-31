@@ -14040,6 +14040,7 @@ fn shipped_hooks_files_register_bash_with_the_client_argument() {
         "beforeSubmitPrompt",
         "preToolUse",
         "postToolUse",
+        "postToolUseFailure",
         "stop",
         "subagentStart",
         "subagentStop",
@@ -14203,7 +14204,7 @@ fn cursor_hooks_file_is_the_shipped_template_with_the_launcher_path() {
     let root = sdk_root();
     let template =
         fs::read_to_string(root.join("tools/harness-cli/docs/cursor-hooks.example.json")).unwrap();
-    assert_eq!(template.matches("<launcher>").count(), 8, "{template}");
+    assert_eq!(template.matches("<launcher>").count(), 9, "{template}");
     let installed = fs::read_to_string(root.join(".cursor/hooks.json")).unwrap();
     assert_eq!(
         installed.replace("\r\n", "\n"),
@@ -14302,7 +14303,7 @@ fn cursor_self_check_reports_every_hook_of_the_repository_as_registered() {
         json!({"path": ".cursor/hooks.json", "exists": true, "valid": true})
     );
     let hooks = report["hooks"].as_object().unwrap();
-    assert_eq!(hooks.len(), 8, "{report}");
+    assert_eq!(hooks.len(), 9, "{report}");
     for (event, state) in hooks {
         assert_eq!(state["configured"], true, "{event}");
     }

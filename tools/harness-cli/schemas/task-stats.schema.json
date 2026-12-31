@@ -327,6 +327,82 @@
     }
   },
   "$defs": {
+    "split_element": {
+      "type": "object",
+      "description": "One row of a token split: a tool, a harness command word, a skill, an instruction path, or one of the rows no tool, context and not attributed. The token numbers are an estimate where the methods say so.",
+      "required": [
+        "name",
+        "calls",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "methods"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Tool name as the client reports it, harness command word, skill name, instruction path or other, or one of no tool, context and not attributed."
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of calls or loads in the row."
+        },
+        "errors": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Number of calls that the client reported as failed; null when no call of the row has a failure flag."
+        },
+        "result_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Sum of the result sizes in bytes; null when none is recorded."
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Sum of the call durations in milliseconds; null when none is recorded."
+        },
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens that were not read from or written to the cache."
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Output tokens."
+        },
+        "cache_read_input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens read from the cache."
+        },
+        "cache_creation_input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens written to the cache."
+        },
+        "methods": {
+          "type": "array",
+          "description": "How the numbers of the row were reached: exact, equal-split, by-size, by-order or counts-only.",
+          "items": {
+            "type": "string",
+            "description": "One method name."
+          }
+        }
+      }
+    },
     "row": {
       "type": "object",
       "description": "One task command. It holds no command text, no path and no document text.",
@@ -747,6 +823,55 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
+              }
+            }
+          }
+        },
+        "splits": {
+          "type": "object",
+          "description": "Tokens split by tool, harness command, skill and instruction file, from the tool and instruction rows of the ledger. Output is split equally among the calls of a request and the new input of a request by result size among the calls of the request before it; cached input read again and output without a call are rows of their own. Optional: statistics written before tool rows existed have none.",
+          "required": [
+            "available"
+          ],
+          "properties": {
+            "available": {
+              "type": "boolean",
+              "description": "False when the window holds no tool row."
+            },
+            "reason": {
+              "type": "string",
+              "description": "Why the splits are not available."
+            },
+            "by_tool": {
+              "type": "array",
+              "description": "Rows per tool name, with the rows no tool, context and not attributed.",
+              "items": {
+                "description": "One row of the split.",
+                "$ref": "#/$defs/split_element"
+              }
+            },
+            "by_harness_command": {
+              "type": "array",
+              "description": "Rows per harness command word of shell calls, and other shell for any other shell call.",
+              "items": {
+                "description": "One row of the split.",
+                "$ref": "#/$defs/split_element"
+              }
+            },
+            "by_skill": {
+              "type": "array",
+              "description": "Rows per skill name of Skill calls.",
+              "items": {
+                "description": "One row of the split.",
+                "$ref": "#/$defs/split_element"
+              }
+            },
+            "by_instruction": {
+              "type": "array",
+              "description": "Rows per allowlisted instruction path, and other, from loads and Read calls.",
+              "items": {
+                "description": "One row of the split.",
+                "$ref": "#/$defs/split_element"
               }
             }
           }

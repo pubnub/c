@@ -22,6 +22,11 @@
         "command": "bash \"tools/harness.sh\" --client cursor hook event"
       }
     ],
+    "postToolUseFailure": [
+      {
+        "command": "bash \"tools/harness.sh\" --client cursor hook event"
+      }
+    ],
     "stop": [
       {
         "command": "bash \"tools/harness.sh\" --client cursor hook event"

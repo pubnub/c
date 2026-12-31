@@ -48,6 +48,9 @@ impl extensions::ClientAdapter for Cursor {
         };
         // Measurement only: it returns nothing and prints nothing.
         usage::record(root, event, &data);
+        if event == TOOL_FAILURE {
+            return Ok(0);
+        }
         answer(root, event, &data, &|input| {
             harness_client_claude::hook_event(root, c, event, input, &|_, _, _| {})
         })
@@ -70,6 +73,9 @@ impl extensions::ClientAdapter for Cursor {
             return harness_core::cli::missing_policy_notice(root, event);
         }
         usage::record(root, event, &data);
+        if event == TOOL_FAILURE {
+            return Ok(0);
+        }
         answer(root, event, &data, &|input| {
             harness_client_claude::degraded_event(root, event, error, input)
         })
@@ -78,6 +84,9 @@ impl extensions::ClientAdapter for Cursor {
         installation::self_check(root, c)
     }
 }
+
+/// The word of `postToolUseFailure`: the call is measured and no decision or answer follows.
+const TOOL_FAILURE: &str = "tool-failure";
 
 /// The word that stands for "the input names the event". Cursor approves hook commands one by
 /// one and cannot ask for the approval of a command whose event fires after the turn ended, so a

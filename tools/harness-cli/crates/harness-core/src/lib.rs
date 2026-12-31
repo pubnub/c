@@ -26,6 +26,7 @@ pub mod process;
 pub mod repository_tool;
 pub mod retention;
 pub mod safeguard;
+pub mod splits;
 pub mod state;
 pub mod task;
 pub mod telemetry;

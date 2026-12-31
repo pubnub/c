@@ -22,6 +22,11 @@
         "command": "bash \"<launcher>\" --client cursor hook event"
       }
     ],
+    "postToolUseFailure": [
+      {
+        "command": "bash \"<launcher>\" --client cursor hook event"
+      }
+    ],
     "stop": [
       {
         "command": "bash \"<launcher>\" --client cursor hook event"

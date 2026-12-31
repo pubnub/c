@@ -4,13 +4,18 @@
 //! returns an error: a row that cannot be stored is dropped, a line that cannot be parsed is
 //! skipped, and the caller keeps its result, output and exit code.
 //!
-//! Numbers only. A row holds a time, counters and these strings: session id, agent id, agent type,
-//! model name, message id and client name. The offsets file also holds the path of each transcript
-//! that was read. No text of a message, tool input, prompt or repository path is stored.
+//! Numbers and names only. A row holds a time, counters and these strings: session id, agent id,
+//! agent type, model name, message id, client name and, on a `tool` or `instruction` row, a tool
+//! name, a tool-use id, a turn id, a harness command word, a skill name and a path that is an
+//! allowlisted instruction file or `other`, with a size, an error flag and a duration. The offsets
+//! file also holds the path of each transcript that was read. No text of a message, tool input,
+//! tool result, command, prompt or file and no other repository path is stored.
 //!
 //! Files, both under `<runtime>/measure/` and written under the lock file `lock` of that folder:
 //! - `ledger.jsonl`: append-only, one JSON object per line. Kind `usage` is one observation of a
-//!   model response; `turn-start`, `turn-end`, `agent-start` and `agent-end` are moments.
+//!   model response; `tool` is a part of one tool call (a call and its result merge by tool-use
+//!   id when read) and `instruction` one load of an instruction file; `turn-start`, `turn-end`,
+//!   `agent-start` and `agent-end` are moments.
 //! - `offsets.json`: resolved transcript path to the byte offset already read.
 //!
 //! The client-specific part, which lines of which file hold usage, lives in the client's crate.
@@ -68,6 +73,33 @@ pub struct Entry {
     /// Cache-write tokens of the 1-hour lifetime; 0 when the client did not say.
     #[serde(default)]
     pub cache_creation_1h_input_tokens: u64,
+    /// `tool` row: the tool name as the client reports it.
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// `tool` row: the id that ties the call of a tool to its result.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    /// `tool` row: the turn that made the call (Codex, Cursor).
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    /// `tool` row: the harness command word of a shell call that runs the harness.
+    #[serde(default)]
+    pub harness_command: Option<String>,
+    /// `tool` row: the skill name of a `Skill` call.
+    #[serde(default)]
+    pub skill: Option<String>,
+    /// `tool` and `instruction` rows: an allowlisted repository path, or `other`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// `tool` and `instruction` rows: the size of the result or of the file in bytes.
+    #[serde(default)]
+    pub result_bytes: Option<u64>,
+    /// `tool` row: whether the call failed, when the client says.
+    #[serde(default)]
+    pub error: Option<bool>,
+    /// `tool` row: the duration of the call in milliseconds, when it is known.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 impl Entry {
@@ -221,6 +253,91 @@ pub fn event_row(
     row
 }
 
+/// The keys of a `tool` row besides its kind, time, client, session and agent. A key that is
+/// `None` is not stored. Nothing here holds text of an input, a result or a command: names, ids,
+/// a harness command word, a skill name, an allowlisted path, sizes, a flag and a duration.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ToolKeys<'a> {
+    pub tool: Option<&'a str>,
+    pub tool_use_id: Option<&'a str>,
+    pub message_id: Option<&'a str>,
+    pub turn_id: Option<&'a str>,
+    pub harness_command: Option<&'a str>,
+    pub skill: Option<&'a str>,
+    pub path: Option<&'a str>,
+    pub result_bytes: Option<u64>,
+    pub error: Option<bool>,
+    pub duration_ms: Option<u64>,
+}
+
+/// A `tool` row: one part of one tool call. A call and its result may arrive as two rows with the
+/// same `tool_use_id`; [`parse`] merges them.
+pub fn tool_row(
+    time_unix_ms: u64,
+    client: &str,
+    session: &str,
+    agent: &str,
+    agent_id: Option<&str>,
+    keys: &ToolKeys,
+) -> Value {
+    let mut row = json!({
+        "kind": "tool",
+        "time_unix_ms": time_unix_ms,
+        "client": client,
+        "session": session,
+        "agent": agent,
+        "agent_id": agent_id,
+    });
+    let texts = [
+        ("tool", keys.tool),
+        ("tool_use_id", keys.tool_use_id),
+        ("message_id", keys.message_id),
+        ("turn_id", keys.turn_id),
+        ("harness_command", keys.harness_command),
+        ("skill", keys.skill),
+        ("path", keys.path),
+    ];
+    for (name, text) in texts {
+        if let Some(text) = text {
+            row[name] = json!(text);
+        }
+    }
+    if let Some(bytes) = keys.result_bytes {
+        row["result_bytes"] = json!(bytes);
+    }
+    if let Some(error) = keys.error {
+        row["error"] = json!(error);
+    }
+    if let Some(millis) = keys.duration_ms {
+        row["duration_ms"] = json!(millis);
+    }
+    row
+}
+
+/// An `instruction` row: one load of an instruction file into the context of a session. `path` is
+/// an allowlisted repository path or `other`; `result_bytes` is the size of the file's content.
+pub fn instruction_row(
+    time_unix_ms: u64,
+    client: &str,
+    session: &str,
+    agent: &str,
+    path: &str,
+    result_bytes: Option<u64>,
+) -> Value {
+    let mut row = json!({
+        "kind": "instruction",
+        "time_unix_ms": time_unix_ms,
+        "client": client,
+        "session": session,
+        "agent": agent,
+        "path": path,
+    });
+    if let Some(bytes) = result_bytes {
+        row["result_bytes"] = json!(bytes);
+    }
+    row
+}
+
 fn folder(root: &Path) -> PathBuf {
     crate::state::directory(root).join("measure")
 }
@@ -290,6 +407,13 @@ fn new_lines(path: &Path, offset: u64) -> Option<(Vec<u8>, u64)> {
 /// the row that `parse` makes of each line that is JSON. `parse` returns None for a line without
 /// usage. The offset moves only when the rows were stored. A failure is not reported.
 pub fn ingest(root: &Path, path: &Path, parse: &mut dyn FnMut(&Value) -> Option<Value>) {
+    ingest_rows(root, path, &mut |line| parse(line).into_iter().collect());
+}
+
+/// Like [`ingest`], with a parse function that returns every row of a line (none, one or several).
+/// All rows of the new lines are appended under one lock, and the offset moves only when they
+/// were stored. A failure is not reported.
+pub fn ingest_rows(root: &Path, path: &Path, parse: &mut dyn FnMut(&Value) -> Vec<Value>) {
     let _ = locked(root, |folder| {
         let file = folder.join("offsets.json");
         let mut offsets: Map<String, Value> = fs::read(&file)
@@ -307,7 +431,7 @@ pub fn ingest(root: &Path, path: &Path, parse: &mut dyn FnMut(&Value) -> Option<
         let rows: Vec<Value> = bytes
             .split(|byte| *byte == b'\n')
             .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .filter_map(|line| parse(&line))
+            .flat_map(|line| parse(&line))
             .collect();
         append_in(folder, &rows)?;
         offsets.insert(key, json!(next));
@@ -317,16 +441,78 @@ pub fn ingest(root: &Path, path: &Path, parse: &mut dyn FnMut(&Value) -> Option<
     });
 }
 
+/// What `parse` knows of the merged `tool` row of one `(session, tool-use id)`.
+struct ToolPart {
+    /// Index of the merged row in the rows that `parse` collects.
+    at: usize,
+    /// The latest time of the parts merged so far.
+    latest: u64,
+    /// Whether a part carried its own `duration_ms`; else the duration is the time spread.
+    own_duration: bool,
+}
+
+/// Add the `tool` row `row` to `rows`: into the row of the same `(session, tool-use id)` when one
+/// exists, else as a new row. A row without a tool-use id is never merged.
+///
+/// A key that the first row lacks is taken from the later row; `result_bytes`, `error` and
+/// `duration_ms` come from the later row when it has them; the time stays the earliest. When no
+/// part carries a duration, it is the time between the earliest and the latest part.
+fn merge_tool(rows: &mut Vec<Entry>, tools: &mut BTreeMap<(String, String), ToolPart>, row: Entry) {
+    let Some(id) = row.tool_use_id.clone().filter(|id| !id.is_empty()) else {
+        rows.push(row);
+        return;
+    };
+    let key = (row.session.clone(), id);
+    let Some(part) = tools.get_mut(&key) else {
+        tools.insert(
+            key,
+            ToolPart {
+                at: rows.len(),
+                latest: row.time_unix_ms,
+                own_duration: row.duration_ms.is_some(),
+            },
+        );
+        rows.push(row);
+        return;
+    };
+    let Some(first) = rows.get_mut(part.at) else {
+        return;
+    };
+    first.time_unix_ms = first.time_unix_ms.min(row.time_unix_ms);
+    part.latest = part.latest.max(row.time_unix_ms);
+    first.tool = first.tool.take().or(row.tool);
+    first.message_id = first.message_id.take().or(row.message_id);
+    first.turn_id = first.turn_id.take().or(row.turn_id);
+    first.harness_command = first.harness_command.take().or(row.harness_command);
+    first.skill = first.skill.take().or(row.skill);
+    first.path = first.path.take().or(row.path);
+    first.agent_id = first.agent_id.take().or(row.agent_id);
+    first.result_bytes = row.result_bytes.or(first.result_bytes);
+    first.error = row.error.or(first.error);
+    if row.duration_ms.is_some() {
+        first.duration_ms = row.duration_ms;
+        part.own_duration = true;
+    }
+    if !part.own_duration {
+        first.duration_ms = Some(part.latest.saturating_sub(first.time_unix_ms));
+    }
+}
+
 /// Rows of ledger text. Usage rows of one `(session, message id)` become one row with the largest
-/// value of each counter and the earliest time; a line that is not a row is skipped. Sorted by
-/// time.
+/// value of each counter and the earliest time; `tool` rows of one `(session, tool-use id)` become
+/// one row (see [`merge_tool`]); a line that is not a row is skipped. Sorted by time.
 pub fn parse(text: &str) -> Vec<Entry> {
     let mut rows: Vec<Entry> = Vec::new();
     let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut tools: BTreeMap<(String, String), ToolPart> = BTreeMap::new();
     for line in text.lines() {
         let Ok(row) = serde_json::from_str::<Entry>(line) else {
             continue;
         };
+        if row.kind == "tool" {
+            merge_tool(&mut rows, &mut tools, row);
+            continue;
+        }
         let id = row.message_id.clone().filter(|_| row.kind == "usage");
         let Some(id) = id else {
             rows.push(row);
@@ -381,7 +567,7 @@ pub fn agent_types(rows: &[Entry], session: &str) -> BTreeMap<String, String> {
 
 /// Stage of the interval that holds `time`. A time on the border of two intervals counts for the
 /// earlier one, as the command that closed it.
-fn stage_at(intervals: &[Interval], time: u64) -> Option<&str> {
+pub(crate) fn stage_at(intervals: &[Interval], time: u64) -> Option<&str> {
     intervals
         .iter()
         .find(|interval| interval.start <= time && time <= interval.end)
@@ -492,6 +678,7 @@ pub fn usage(intervals: &[Interval], order: &[&str], rows: &[Entry]) -> Value {
         "by_model": by_model,
         "by_model_client": by_model_client,
         "coverage": {"clients": clients, "sessions": sessions.len(), "subagents": subagents},
+        "splits": crate::splits::compute(intervals, rows),
     })
 }
 
@@ -672,6 +859,73 @@ mod tests {
         assert_eq!(rows[1].counters(), [1, 40, 10, 2]);
         assert_eq!(rows[2].session, "other");
         assert_eq!(rows[2].output_tokens, 3);
+    }
+
+    #[test]
+    fn tool_rows_of_one_call_merge_into_one_row() {
+        let text = [
+            // The call and its result: one row, with the call's name and id and the result's size,
+            // error flag and a duration from the two times.
+            json!({"kind":"tool","time_unix_ms":1000,"client":"claude-code","session":"s","agent":"main",
+                "tool":"Bash","tool_use_id":"u1","message_id":"m1"})
+            .to_string(),
+            json!({"kind":"tool","time_unix_ms":1900,"client":"claude-code","session":"s","agent":"main",
+                "tool_use_id":"u1","result_bytes":2000,"error":true})
+            .to_string(),
+            // A row without an id is never merged.
+            json!({"kind":"tool","time_unix_ms":1500,"client":"claude-code","session":"s","agent":"main",
+                "tool":"Read"})
+            .to_string(),
+            json!({"kind":"tool","time_unix_ms":1600,"client":"claude-code","session":"s","agent":"main",
+                "tool":"Read"})
+            .to_string(),
+            // The same id in another session is another call.
+            json!({"kind":"tool","time_unix_ms":1700,"client":"claude-code","session":"t","agent":"main",
+                "tool":"Grep","tool_use_id":"u1"})
+            .to_string(),
+            // A row of an older ledger has only the old keys.
+            usage_text("s", "m1", 1_200, MAIN, "a", 5),
+        ]
+        .join("\n");
+        let rows = parse(&text);
+        let tools: Vec<&Entry> = rows.iter().filter(|row| row.kind == "tool").collect();
+        assert_eq!(tools.len(), 4, "tool rows not merged: {rows:?}");
+        let merged: Vec<&&Entry> = tools
+            .iter()
+            .filter(|row| row.session == "s" && row.tool_use_id.as_deref() == Some("u1"))
+            .collect();
+        assert_eq!(merged.len(), 1, "tool rows not merged: {rows:?}");
+        let call = merged[0];
+        assert_eq!(
+            (
+                call.tool.as_deref(),
+                call.message_id.as_deref(),
+                call.result_bytes,
+                call.error,
+                call.duration_ms,
+                call.time_unix_ms
+            ),
+            (
+                Some("Bash"),
+                Some("m1"),
+                Some(2000),
+                Some(true),
+                Some(900),
+                1000
+            ),
+            "tool rows not merged: {call:?}"
+        );
+        let reads = tools
+            .iter()
+            .filter(|row| row.tool.as_deref() == Some("Read") && row.tool_use_id.is_none())
+            .count();
+        assert_eq!(reads, 2, "tool rows not merged: {rows:?}");
+        let old = rows.iter().find(|row| row.kind == "usage");
+        assert_eq!(
+            old.map(|row| (row.tool.clone(), row.result_bytes, row.error)),
+            Some((None, None, None)),
+            "tool rows not merged: the older row did not load: {rows:?}"
+        );
     }
 
     #[test]

@@ -240,9 +240,16 @@ pub(super) fn render_with_cost(
                     &|url| crate::price::fetch(url),
                 );
                 let text = super::cost::section(&record, &usage);
+                let tokens = super::tokens::section(&usage, &record);
                 if !text.is_empty() {
                     out.push('\n');
                     out.push_str(&text);
+                }
+                if !tokens.is_empty() {
+                    out.push('\n');
+                    out.push_str(&tokens);
+                }
+                if !text.is_empty() {
                     cost = record;
                 }
             }

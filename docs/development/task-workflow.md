@@ -662,8 +662,12 @@ append it by hand.
   short-context rate, and the section says so.
 - **Split.** The section has one line per model and, only when the task's tokens belong to one model
   of one client, one line per agent and per stage; otherwise those rows read `not split`. The
-  harness records no tokens per skill, tool, instruction file or failure: write `not recorded` for
-  those splits and never estimate them. `cost-report` sums supplied USD per strategy to compare
+  harness records tool calls, skill loads and instruction files by name and size, never text, and
+  the outcome shows them under `Where tokens went`: output is split equally among the calls of a
+  request, new input by result size, cached input read again and output without a call stay in rows
+  of their own, and every row names its method. These numbers are an estimate. A client without the
+  data reads `not recorded`; write `not recorded` for the tokens per failure, which the harness does
+  not record, and never estimate them. `cost-report` sums supplied USD per strategy to compare
   several tasks.
 
 ### Invalidation and worktrees

@@ -71,6 +71,9 @@ fn registered(command: &str, word: &str) -> bool {
 /// The tools of Codex whose calls the pre-tool and post-edit hooks judge.
 const TOOL_MATCHER: &str = "Bash|apply_patch|spawn_agent|collaborationspawn_agent";
 
+/// The matcher of `PostToolUse`: every tool, so that each call is measured.
+const EVERY_TOOL: &str = "*";
+
 /// The timeout in seconds of the hook of each Codex event.
 fn timeout(event: &str) -> u64 {
     match event {
@@ -195,8 +198,11 @@ impl HooksSetup for Hooks {
                 ),
                 "timeout": timeout(event),
             }]});
-            if event == "PreToolUse" || event == "PostToolUse" {
+            if event == "PreToolUse" {
                 entry["matcher"] = json!(TOOL_MATCHER);
+            } else if event == "PostToolUse" {
+                // Every tool call is measured; the hook judges only the tools of `TOOL_MATCHER`.
+                entry["matcher"] = json!(EVERY_TOOL);
             }
             hooks
                 .entry(event.clone())

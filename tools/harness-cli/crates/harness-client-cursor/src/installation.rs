@@ -9,11 +9,12 @@ use std::{fs, path::Path};
 const HOOKS_FILE: &str = ".cursor/hooks.json";
 
 /// Cursor hook events and the launcher word each one calls.
-pub(crate) const EVENTS: [(&str, &str); 8] = [
+pub(crate) const EVENTS: [(&str, &str); 9] = [
     ("sessionStart", "session-start"),
     ("beforeSubmitPrompt", "prompt-start"),
     ("preToolUse", "pre-tool"),
     ("postToolUse", "post-edit"),
+    ("postToolUseFailure", "tool-failure"),
     ("stop", "stop"),
     ("subagentStart", "subagent-start"),
     ("subagentStop", "subagent-stop"),
