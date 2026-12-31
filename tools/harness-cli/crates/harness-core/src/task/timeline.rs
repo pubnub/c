@@ -538,6 +538,16 @@ pub(super) fn failures_section(stats: &Value) -> String {
     {
         out.push_str(&format!("- {kind}: not recorded\n"));
     }
+    // Resolved single tool errors: only their number is kept.
+    match stats["routine_tool_errors"].as_u64() {
+        Some(1) => out.push_str("- tool-error: 1 single retry not listed\n"),
+        Some(count) if count > 1 => {
+            out.push_str(&format!(
+                "- tool-error: {count} single retries not listed\n"
+            ));
+        }
+        _ => {}
+    }
     if !list.is_empty() {
         out.push_str("\nThe numbers of episodes may overlap and are not summed.\n");
     }
@@ -667,6 +677,13 @@ pub(super) fn stats(
     if let (false, Some(object)) = (built.notes.is_empty(), stats.as_object_mut()) {
         object.insert("episode_notes".to_owned(), json!(built.notes));
     }
+    // Resolved single tool errors are counted, not listed; absent when there are none.
+    if let (true, Some(object)) = (built.routine_tool_errors > 0, stats.as_object_mut()) {
+        object.insert(
+            "routine_tool_errors".to_owned(),
+            json!(built.routine_tool_errors),
+        );
+    }
     stats
 }
 
@@ -743,26 +760,42 @@ fn overlapping(root: &Path, task_id: &str, start: u64, end: u64, now: u64) -> Ve
 /// matched against and its repair problems (None when the record cannot be read).
 struct Records {
     baseline: Option<String>,
+    /// The profiles of the task contract (None when they cannot be read).
+    profiles: Option<Vec<String>>,
     problems: Option<Vec<Problem>>,
 }
 
+/// The strings of the array `profiles` of `value`; None when it is not an array of strings.
+fn profiles_of(value: &Value) -> Option<Vec<String>> {
+    value["profiles"]
+        .as_array()?
+        .iter()
+        .map(|profile| profile.as_str().map(str::to_owned))
+        .collect()
+}
+
 impl Records {
-    /// The records of the draft task at `input`: its `task.json` baseline and attempt record.
+    /// The records of the draft task at `input`: its `task.json` baseline and profiles, and its
+    /// attempt record.
     fn of_draft(root: &Path, input: &str) -> Self {
-        let raw = fs::read(input)
+        let task = fs::read(input)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let raw = task
+            .as_ref()
             .and_then(|task| task["baseline"].as_str().map(str::to_owned));
         Self {
             baseline: resolved(root, raw.as_deref()),
+            profiles: task.as_ref().and_then(profiles_of),
             problems: super::attempt::problems(root, input),
         }
     }
 
-    /// The records of an archive entry: its baseline and stored attempt record.
+    /// The records of an archive entry: its baseline, profiles and stored attempt record.
     fn of_entry(root: &Path, entry: &Value) -> Self {
         Self {
             baseline: resolved(root, entry["baseline"].as_str()),
+            profiles: profiles_of(entry),
             problems: episodes::problems_of(&entry["attempts"]),
         }
     }
@@ -783,6 +816,7 @@ fn measured(root: &Path, task_id: &str, rows: &[Row], end: Option<u64>, records:
     let sources = Sources::collect(
         &runtime.join("runs"),
         records.baseline.as_deref(),
+        records.profiles,
         records.problems,
         &runtime.join("activity.jsonl"),
     );
@@ -1572,6 +1606,40 @@ mod tests {
             !old.contains("review: not recorded")
                 && old.contains("task-red — open, 1 failed tries"),
             "failures section wrong: {old}"
+        );
+    }
+
+    #[test]
+    fn the_failures_section_counts_routine_tool_errors() {
+        let listed = || episode_value("tool-error", "Read", "resolved", json!(["tool-error"]));
+        let many = failures_section(
+            &json!({"episodes": [listed()], "episode_notes": ["review"], "routine_tool_errors": 14}),
+        );
+        let line = "- tool-error: 14 single retries not listed\n";
+        let overlap = "\nThe numbers of episodes may overlap and are not summed.\n";
+        let at = |text: &str, piece: &str| text.find(piece);
+        assert!(
+            at(&many, "- tool-error Read").is_some()
+                && at(&many, "- review: not recorded").is_some()
+                && at(&many, "- tool-error Read") < at(&many, line)
+                && at(&many, "- review: not recorded") < at(&many, line)
+                && at(&many, line) < at(&many, overlap)
+                && many.ends_with(overlap),
+            "routine line wrong: {many}"
+        );
+        let one = failures_section(&json!({"episodes": [listed()], "routine_tool_errors": 1}));
+        assert!(
+            one.contains("- tool-error: 1 single retry not listed\n")
+                && !one.contains("1 single retries"),
+            "routine line wrong: {one}"
+        );
+        let none = failures_section(&json!({"episodes": [listed()]}));
+        assert!(!none.contains("not listed"), "routine line wrong: {none}");
+        let empty = failures_section(&json!({"episodes": [], "routine_tool_errors": 3}));
+        assert!(
+            empty.contains("- tool-error: 3 single retries not listed\n")
+                && !empty.contains("may overlap"),
+            "routine line wrong: {empty}"
         );
     }
 

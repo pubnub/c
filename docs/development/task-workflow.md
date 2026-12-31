@@ -762,11 +762,14 @@ success, one per deviation entry, one per failed verification run of a profile u
 (`verify`), one per repair problem (`repair`), one per review revision up to the next approval of
 the scope (`review`), one per denied tool call up to the next call of that tool (`denial`) and one
 per failed tool call of a client that reports failures (`tool-error`), each with its id, state,
-tries and the tokens and agent time of its window. The numbers of episodes may overlap and are not
-summed. Agent time counts only the sessions that ran the task's commands, and tool time is shown
-apart (it includes any wait for approval). Repeating the same task ID and verified plan preserves
-the original entry. Explain the result, why decisions changed, affected users, and any remaining
-limits in plain language. Omit local run IDs and raw log paths from the handoff.
+tries and the tokens and agent time of its window. A `verify` episode needs a profile of the task (a
+profile that the task contract lists), and a tool error is listed only when repeated or still open;
+the single ones that the next call fixed are counted in one line (`routine_tool_errors`). The
+numbers of episodes may overlap and are not summed. Agent time counts only the sessions that ran the
+task's commands, and tool time is shown apart (it includes any wait for approval). Repeating the
+same task ID and verified plan preserves the original entry. Explain the result, why decisions
+changed, affected users, and any remaining limits in plain language. Omit local run IDs and raw log
+paths from the handoff.
 
 `task-outcome` writes `outcome.md` from the records, with `## Deviations` (one line per
 `deviations.md` entry: what changed, its class, status and verdict, or `None recorded.`),

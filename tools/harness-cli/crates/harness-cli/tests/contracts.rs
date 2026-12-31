@@ -26265,6 +26265,169 @@ fn task_stats_lists_the_new_episode_kinds_and_validates() {
     }
 }
 
+/// Write a timeline for the draft `id` and tool rows of session `s1`: `calls` are
+/// `(time, tool, failed)`.
+fn routine_fixture(r: &Repo, id: &str, calls: &[(u64, &str, bool)]) {
+    let row = |time: u64, event: &str| {
+        json!({"time_unix_ms": time, "event": event, "result": "ok", "session": "s1",
+            "client": "claude-code"})
+    };
+    write_timeline(
+        r,
+        id,
+        json!([
+            row(1_000, "task-init"),
+            row(2_000, "task-open"),
+            row(100_000, "task-verify")
+        ]),
+    );
+    let rows: Vec<Value> = calls
+        .iter()
+        .map(|(time, tool, failed)| {
+            json!({"kind": "tool", "time_unix_ms": time, "client": "claude-code",
+                "session": "s1", "agent": "main", "tool": tool, "error": failed})
+        })
+        .collect();
+    append_ledger(r, &rows);
+}
+
+#[test]
+fn task_stats_and_task_retro_hold_no_routine_tool_error() {
+    let r = Repo::new();
+    opened_draft(&r, "routine");
+    routine_fixture(
+        &r,
+        "routine",
+        &[
+            (10_000, "Bash", true),
+            (11_000, "Bash", false),
+            (20_000, "Read", true),
+            (21_000, "Read", true),
+            (22_000, "Read", false),
+        ],
+    );
+    let o = r.call(&["task-stats", "--id", "routine", "--json"]);
+    assert!(o.status.success(), "{}", printed(&o));
+    let stats = json_out(&o);
+    let events: Vec<&str> = stats["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|episode| episode["kind"] == "tool-error")
+        .filter_map(|episode| episode["event"].as_str())
+        .collect();
+    assert!(
+        stats["routine_tool_errors"] == 1 && events == ["Read"],
+        "routine count wrong: {events:?} in {stats}"
+    );
+    assert_matches_schema(&r, "task-stats", &stats);
+    let listed = json_out(&r.call(&["task-retro", "--id", "routine", "--list", "--json"]));
+    let ids: Vec<&str> = listed["episodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("routine count wrong: {listed}"))
+        .iter()
+        .filter_map(|episode| episode["id"].as_str())
+        .collect();
+    assert!(
+        ids.iter().any(|id| id.starts_with("tool-error:Read:"))
+            && !ids.iter().any(|id| id.starts_with("tool-error:Bash:")),
+        "routine count wrong: {ids:?}"
+    );
+    let outcome = r.call(&["task-outcome", "--id", "routine"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    let text = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    assert!(
+        text.contains("- tool-error: 1 single retry not listed\n")
+            && !text.contains("tool-error Bash"),
+        "routine count wrong: {text}"
+    );
+}
+
+#[test]
+fn an_entry_without_the_routine_count_renders_and_one_with_it_shows_the_line() {
+    // A draft without a resolved single error: no key and no line.
+    let r = Repo::new();
+    opened_draft(&r, "none");
+    routine_fixture(&r, "none", &[(10_000, "Read", false)]);
+    let stats = json_out(&r.call(&["task-stats", "--id", "none", "--json"]));
+    let outcome = r.call(&["task-outcome", "--id", "none"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    assert!(
+        stats.get("routine_tool_errors").is_none()
+            && !String::from_utf8_lossy(&outcome.stdout).contains("not listed"),
+        "routine line missing: {stats}"
+    );
+    // A draft with three of them shows the line and archives the count.
+    let r = Repo::new();
+    opened_draft(&r, "fixture");
+    let calls: Vec<(u64, &str, bool)> = (0..3)
+        .flat_map(|n| {
+            [
+                (10_000 + n * 2_000, "Bash", true),
+                (11_000 + n * 2_000, "Bash", false),
+            ]
+        })
+        .collect();
+    routine_fixture(&r, "fixture", &calls);
+    let outcome = r.call(&["task-outcome", "--id", "fixture"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    assert!(
+        String::from_utf8_lossy(&outcome.stdout)
+            .contains("- tool-error: 3 single retries not listed\n"),
+        "routine line missing: {}",
+        printed(&outcome)
+    );
+    let o = complete_and_archive(&r, "fixture");
+    let entry = json_out(&o)["entry"].as_str().unwrap().to_owned();
+    let mut record = history_entry(&r, &entry);
+    assert_eq!(
+        record["stats"]["routine_tool_errors"], 3,
+        "routine line missing: {record}"
+    );
+    // The same entry as an older harness stored it: no key.
+    record["stats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("routine_tool_errors");
+    let shared = PathBuf::from(
+        json_out(&r.call(&["paths", "--json"]))["shared"]
+            .as_str()
+            .unwrap(),
+    );
+    fs::write(
+        shared.join("history").join(format!("{entry}.json")),
+        record.to_string(),
+    )
+    .unwrap();
+    let stats = r.call(&["task-stats", "--id", "fixture"]);
+    assert!(stats.status.success(), "{}", printed(&stats));
+    let retro = r.call(&["task-retro", "--id", "fixture", "--list", "--json"]);
+    assert!(retro.status.success(), "{}", printed(&retro));
+}
+
+#[test]
+fn schema_and_notes_describe_the_episode_filters() {
+    let schema = include_str!("../../../schemas/task-stats.schema.json");
+    assert!(
+        schema.contains("\"routine_tool_errors\""),
+        "filters not described: the schema lacks routine_tool_errors"
+    );
+    let reference = include_str!("../../../docs/reference.md");
+    let workflow = repo_file("docs/development/task-workflow.md");
+    let names = |text: &str| {
+        let flat = text.replace('\n', " ");
+        (flat.contains("routine_tool_errors") || flat.contains("single retries"))
+            && flat.contains("profile of the task")
+    };
+    assert!(names(reference), "filters not described: docs/reference.md");
+    if let Some(workflow) = workflow {
+        assert!(
+            names(&workflow),
+            "filters not described: docs/development/task-workflow.md"
+        );
+    }
+}
+
 #[test]
 fn old_records_render_with_not_recorded_for_the_new_kinds() {
     let r = Repo::new();

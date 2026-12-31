@@ -55,6 +55,8 @@ pub(super) struct Denial {
 #[derive(Default)]
 pub(super) struct Sources {
     pub(super) runs: Vec<Run>,
+    /// The profiles of the task contract; only their runs are kept in `runs`.
+    pub(super) profiles: Vec<String>,
     pub(super) problems: Vec<Problem>,
     pub(super) denials: Vec<Denial>,
     pub(super) unreadable: Vec<&'static str>,
@@ -64,6 +66,8 @@ pub(super) struct Sources {
 #[derive(Default)]
 pub(super) struct Built {
     pub(super) episodes: Vec<Value>,
+    /// Resolved tool errors of one failed call that are counted and not listed.
+    pub(super) routine_tool_errors: usize,
     /// Kinds with absent data, in the order `verify`, `repair`, `review`, `denial`, `tool-error`.
     pub(super) notes: Vec<&'static str>,
 }
@@ -77,16 +81,29 @@ const NOTED: [&str; 5] = ["verify", "repair", "review", "denial", "tool-error"];
 impl Sources {
     /// The sources of a task: the runs of `runs_folder` with the base commit `baseline`, the
     /// repair `problems` (None when the record cannot be read) and the denials of `activity`.
+    /// `profiles` are the profiles of the task contract (None when they cannot be read).
     pub(super) fn collect(
         runs_folder: &Path,
         baseline: Option<&str>,
+        profiles: Option<Vec<String>>,
         problems: Option<Vec<Problem>>,
         activity: &Path,
     ) -> Self {
         let mut sources = Self::default();
-        match baseline.and_then(|base| collect_runs(runs_folder, base)) {
-            Some(runs) => sources.runs = runs,
-            None => sources.unreadable.push("verify"),
+        // Only runs of the contract's profiles make a verify episode; without a readable list
+        // there is none.
+        let runs = baseline
+            .zip(profiles.as_ref())
+            .and_then(|(base, _)| collect_runs(runs_folder, base));
+        match (runs, profiles) {
+            (Some(runs), Some(profiles)) => {
+                sources.runs = runs
+                    .into_iter()
+                    .filter(|run| profiles.contains(&run.profile))
+                    .collect();
+                sources.profiles = profiles;
+            }
+            _ => sources.unreadable.push("verify"),
         }
         match problems {
             Some(problems) => sources.problems = problems,
@@ -530,6 +547,11 @@ pub(super) fn build(
                 let current = open.get_or_insert((time, 0));
                 current.1 = current.1.saturating_add(1);
             } else if let Some((start, tries)) = open.take() {
+                // One failed call fixed by the next call is routine: counted, not listed.
+                if tries == 1 {
+                    built.routine_tool_errors = built.routine_tool_errors.saturating_add(1);
+                    continue;
+                }
                 found.push(episode(
                     "tool-error",
                     tool,
@@ -759,6 +781,104 @@ mod tests {
                 Some(30_000)
             ),
             "verify episode wrong: {episode}"
+        );
+    }
+
+    /// A folder of runs: `harness-shared` fails at 10000 and 20000 and passes at 30000; the
+    /// focused profile `harness-shared-focused+tests-filter` fails at 12000 and 14000 and passes
+    /// at 16000. All are of the baseline `abc`.
+    fn filter_runs() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        for (profile, at, status) in [
+            ("harness-shared", 10_000, "failed"),
+            ("harness-shared", 20_000, "failed"),
+            ("harness-shared", 30_000, "passed"),
+            ("harness-shared-focused+tests-filter", 12_000, "failed"),
+            ("harness-shared-focused+tests-filter", 14_000, "failed"),
+            ("harness-shared-focused+tests-filter", 16_000, "passed"),
+        ] {
+            let failed: &[&str] = if status == "failed" { &["tests"] } else { &[] };
+            write_run(folder.path(), &run_id(at), profile, status, "abc", failed);
+        }
+        folder
+    }
+
+    #[test]
+    fn only_runs_of_the_tasks_profiles_make_verify_episodes() {
+        let folder = filter_runs();
+        let sources = Sources::collect(
+            folder.path(),
+            Some("abc"),
+            Some(vec!["harness".to_owned(), "harness-shared".to_owned()]),
+            Some(Vec::new()),
+            &folder.path().join("none.jsonl"),
+        );
+        let built = build_plain(&timeline(vec![]), &[], &sources);
+        let found = of_kind(&built, "verify");
+        let events: Vec<&str> = built
+            .episodes
+            .iter()
+            .filter_map(|episode| episode["event"].as_str())
+            .collect();
+        assert!(
+            found.len() == 1
+                && found[0]["event"] == "harness-shared"
+                && found[0]["failures"] == 2
+                && found[0]["state"] == "resolved"
+                && !events.contains(&"other"),
+            "verify filter wrong: {:?}",
+            built.episodes
+        );
+    }
+
+    #[test]
+    fn unreadable_profiles_give_the_verify_note_and_no_episode() {
+        let folder = filter_runs();
+        let sources = Sources::collect(
+            folder.path(),
+            Some("abc"),
+            None,
+            Some(Vec::new()),
+            &folder.path().join("none.jsonl"),
+        );
+        let built = build_plain(&timeline(vec![]), &[], &sources);
+        assert!(
+            of_kind(&built, "verify").is_empty() && built.notes.contains(&"verify"),
+            "verify note wrong: {:?} {:?}",
+            built.episodes,
+            built.notes
+        );
+    }
+
+    #[test]
+    fn a_single_resolved_tool_error_is_counted_and_not_listed() {
+        let ledger = tools(&[
+            (10_000, "claude-code", "s1", "Bash", Some(true)),
+            (11_000, "claude-code", "s1", "Bash", Some(false)),
+            (20_000, "claude-code", "s1", "Bash", Some(true)),
+            (21_000, "claude-code", "s1", "Bash", Some(false)),
+            (30_000, "claude-code", "s1", "Read", Some(true)),
+            (31_000, "claude-code", "s1", "Read", Some(true)),
+            (32_000, "claude-code", "s1", "Read", Some(false)),
+            (40_000, "claude-code", "s1", "Write", Some(true)),
+        ]);
+        let built = build_plain(&timeline(vec![]), &ledger, &Sources::default());
+        let found = of_kind(&built, "tool-error");
+        let summary: Vec<(&str, &str, u64)> = found
+            .iter()
+            .map(|e| {
+                (
+                    e["event"].as_str().unwrap_or("?"),
+                    e["state"].as_str().unwrap_or("?"),
+                    e["failures"].as_u64().unwrap_or(99),
+                )
+            })
+            .collect();
+        assert!(
+            summary == [("Read", "resolved", 2), ("Write", "open", 1)]
+                && built.routine_tool_errors == 2,
+            "tool error rule wrong: {summary:?} routine {}",
+            built.routine_tool_errors
         );
     }
 
@@ -998,6 +1118,7 @@ mod tests {
         );
         let sources = Sources {
             runs: collect_runs(folder.path(), "abc").unwrap(),
+            profiles: vec!["harness".to_owned()],
             problems: vec![Problem {
                 lp: "requirement".to_owned(),
                 item: "R1".to_owned(),

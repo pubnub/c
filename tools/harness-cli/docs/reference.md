@@ -166,15 +166,19 @@ These commands measure; none of them is verification evidence. Each reads only w
 deviations: `verify` (a failed run of a profile up to its next pass), `repair` (a repair problem
 from its first failed approach), `review` (a `REVISE` verdict up to the next `APPROVED` of the
 scope), `denial` (a denied tool call up to the next call of that tool in the session) and
-`tool-error` (a failed tool call up to the next success, for clients that report failures). Every
-episode has an `id`, fixed reason ids, tries, and the tokens and agent time of its window; the
-numbers of episodes may overlap and are not summed. A kind whose source is absent or unreadable is
-listed as `not recorded`. `turns` counts only the sessions that ran the task's commands, and holds
-`tool_seconds`, the time of tool calls with a recorded duration inside agent time; a wait for
-approval cannot be told from execution. `task-retro` stores a conclusion per episode in the task's
-record, `task-archive` moves them into the entry as `retro`, and the outcome renders
-`## Retrospective` and `## Policy changes` from them (owner: docs/development/task-workflow.md §
-Retrospective and policy repair).
+`tool-error` (a failed tool call up to the next success, for clients that report failures). A
+`verify` episode needs a profile of the task: only runs of the profiles that the task contract lists
+count, so a focused loop run is no episode. A `tool-error` episode is listed only when it holds two
+or more failed calls in a row or is still open; a failed call that the next call of the same tool
+fixed is counted in `routine_tool_errors` and shown in one outcome line,
+`N single retries not listed`. Every episode has an `id`, fixed reason ids, tries, and the tokens
+and agent time of its window; the numbers of episodes may overlap and are not summed. A kind whose
+source is absent or unreadable is listed as `not recorded`. `turns` counts only the sessions that
+ran the task's commands, and holds `tool_seconds`, the time of tool calls with a recorded duration
+inside agent time; a wait for approval cannot be told from execution. `task-retro` stores a
+conclusion per episode in the task's record, `task-archive` moves them into the entry as `retro`,
+and the outcome renders `## Retrospective` and `## Policy changes` from them (owner:
+docs/development/task-workflow.md § Retrospective and policy repair).
 
 `cost-report` sums the USD that the caller supplies and reads no price page. `task-outcome` and
 `task-archive` convert the tokens of a task into an estimated cost themselves: they read the price

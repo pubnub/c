@@ -313,6 +313,11 @@
         "description": "One failure episode."
       }
     },
+    "routine_tool_errors": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The number of tool errors that the next call of the same tool fixed at once (one failed call) and that are therefore not listed as episodes; the outcome counts them in one line. Present only when it is above 0."
+    },
     "episode_notes": {
       "type": "array",
       "description": "Kinds of episode whose source data is absent or unreadable for this task, each shown as not recorded in the outcome. Present only when there is one.",
