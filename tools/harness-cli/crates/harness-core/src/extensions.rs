@@ -100,9 +100,70 @@ pub trait ClientAdapter: Sync + Send {
         false
     }
 }
+/// What `doctor` observed in the project hooks file of one client.
+pub struct HooksReport {
+    /// `absent`, `unreadable` or `readable`.
+    pub state: &'static str,
+    /// Events with no registered harness command, in the order of the client's event table.
+    pub missing: Vec<String>,
+}
+/// The project hooks file of one client, which `doctor` reports and repairs.
+pub trait HooksSetup: Sync + Send {
+    /// `cursor` or `codex`.
+    fn client(&self) -> &'static str;
+    /// The hooks file, relative to the checkout root.
+    fn file(&self) -> &'static str;
+    fn report(&self, root: &Path) -> Result<HooksReport>;
+    /// Add a harness command for every missing event and return those events. Never changes
+    /// another entry; an absent file is created; a file that is not readable is left as it is
+    /// and an error is returned.
+    fn repair(&self, root: &Path) -> Result<Vec<String>>;
+}
+/// List prices of one model in USD per million tokens; `None` is a price the page does not give.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rates {
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write_short: Option<f64>,
+    pub cache_write_long: Option<f64>,
+}
+/// One model row of a price page. A row with a cell that is not a price is not `valid`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageRow {
+    /// The model cell as the page prints it.
+    pub name: String,
+    pub rates: Rates,
+    pub valid: bool,
+}
+/// What a page parser read: the rows, and whether the table had every column it needs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Page {
+    /// False when a header column is missing, so no row can be trusted.
+    pub readable: bool,
+    pub rows: Vec<PageRow>,
+}
+/// The public price page of one provider and the parser of its text.
+#[derive(Clone, Copy)]
+pub struct PriceSource {
+    /// Label printed in the outcome, such as `Anthropic platform list prices`.
+    pub provider: &'static str,
+    /// Address of the page; begins with `https://`.
+    pub url: &'static str,
+    pub parse: fn(&str) -> Page,
+}
+/// The price source of one client, which the cost section of an outcome reads.
+pub trait PriceSetup: Sync + Send {
+    /// The client name of the usage ledger: `claude-code`, `codex` or `cursor`.
+    fn client(&self) -> &'static str;
+    /// The page that prices this client's models, or none when it has no price page.
+    fn source(&self) -> Option<PriceSource>;
+}
 pub struct Services {
     pub languages: &'static dyn LanguageAdapter,
     pub client: &'static dyn ClientAdapter,
+    pub hooks: &'static [&'static dyn HooksSetup],
+    pub prices: &'static [&'static dyn PriceSetup],
 }
 static SERVICES: OnceLock<Services> = OnceLock::new();
 /// Install the shared application once. Repository checks are selected from runtime policy.
@@ -120,6 +181,14 @@ pub fn services() -> Result<&'static Services> {
 }
 pub fn client() -> &'static dyn ClientAdapter {
     SERVICES.get().map(|s| s.client).unwrap_or(&NONE)
+}
+/// The project hooks files that `doctor` reports and repairs, whatever the active client is.
+pub fn hooks_setups() -> &'static [&'static dyn HooksSetup] {
+    SERVICES.get().map(|s| s.hooks).unwrap_or(&[])
+}
+/// The price sources of every client, whatever the active client is.
+pub fn price_setups() -> &'static [&'static dyn PriceSetup] {
+    SERVICES.get().map(|s| s.prices).unwrap_or(&[])
 }
 pub fn repository() -> Option<&'static dyn RepositoryAdapter> {
     crate::repository_tool::active()

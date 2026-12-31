@@ -60,6 +60,11 @@ INTENT_ROLES = {"product_owner", "engineer"}
 BASE_RE = re.compile(r"<!-- BASE:BEGIN -->(.*?)<!-- BASE:END -->", re.S)
 ENG_RE = re.compile(r"<!-- ENGINEERING:BEGIN -->(.*?)<!-- ENGINEERING:END -->", re.S)
 OQ_RE = re.compile(r"^- \*\*(E?OQ-\d+)\*\* \[(OPEN|RESOLVED)\] .+", re.M)
+SEVERITY_RE = re.compile(r"<!-- SEVERITY:BEGIN -->(.*?)<!-- SEVERITY:END -->", re.S)
+SEVERITY_FACTORS = ("F1", "F2", "F3", "F4", "F5", "F6", "F7")
+SEVERITY_LEVELS = (("low", 5), ("medium", 10), ("high", 15), ("critical", 21))
+SEVERITY_ROW_RE = re.compile(
+    r"^\|\s*(F[1-7])\s*\|[^|]*\|\s*([0-9]*)\s*\|\s*([a-z_]*)\s*\|\s*$", re.M)
 
 SPEC_HEADINGS = [
     "S1. Context and inputs", "S2. Requirements", "S3. Behavior", "S4. Public interface",
@@ -578,6 +583,11 @@ def validate_intent(path, part):
             errors.append("front matter: base_checksum empty — Part A was never frozen")
         elif stored != part_a_checksum(text):
             errors.append("Part A changed after freeze (checksum mismatch) — Part A is read-only")
+        # A document without the block stays valid; `finalize` requires it for a new intent.
+        parse_severity(text, errors)
+    elif SEVERITY_RE.search(text):
+        # Base stage: the product owner may have scored only their own factors.
+        parse_severity(text, errors, complete=False)
     home, scope = {}, text
     base, eng = BASE_RE.search(text), ENG_RE.search(text)
     if base:
@@ -625,6 +635,112 @@ def cmd_freeze(a):
     with open(a.file, "w", encoding="utf-8") as fh:
         fh.write(set_key(text, "base_checksum", current))
     print("written %s" % current[:12])
+    return 0
+
+
+# ─── severity assessment ──────────────────────────────────────────────────
+# Language-agnostic change severity: seven factors scored 0-3 against the anchors in
+# references/sections.md. The level follows from the sum and two floors; the document states the
+# level and the sum, and this check recomputes both. The same block is used twice: `(initial)` in
+# intent.md and `(final)` in severity.md next to it. Nothing here says what a pipeline does with a
+# level.
+
+def severity_level(scores):
+    """Return (sum, level) for a dict of factor id to score."""
+    total = sum(scores.values())
+    order = [name for name, _ in SEVERITY_LEVELS]
+    level = next(name for name, top in SEVERITY_LEVELS if total <= top)
+    floor = 0
+    if scores.get("F3") == 3 or scores.get("F6") == 3:
+        floor = order.index("high")
+    elif scores.get("F5") == 3:
+        floor = order.index("medium")
+    return total, order[max(order.index(level), floor)]
+
+
+def parse_severity(text, errors, complete=True):
+    """Parse the SEVERITY block of `text`; append problems to `errors`.
+
+    Return a dict with scores, total, level and stage, or None when there is no block. With
+    `complete` False (a base intent filled by the product owner alone) missing factors are allowed
+    and the stated total and level are not compared.
+    """
+    block = SEVERITY_RE.search(text)
+    if not block:
+        return None
+    body = block.group(1)
+    scores, seen = {}, set()
+    for fid, score, who in SEVERITY_ROW_RE.findall(body):
+        if fid in seen:
+            errors.append("severity: factor %s appears twice" % fid)
+        seen.add(fid)
+        if who not in INTENT_ROLES:
+            errors.append("severity: %s needs 'Assessed by' product_owner or engineer" % fid)
+        if score == "":
+            if complete:
+                errors.append("severity: %s has no score" % fid)
+            continue
+        value = int(score)
+        if value > 3:
+            errors.append("severity: %s score %d is outside 0-3" % (fid, value))
+        else:
+            scores[fid] = value
+    missing = [f for f in SEVERITY_FACTORS if f not in seen]
+    if missing:
+        errors.append("severity: missing factor row(s) %s" % ", ".join(missing))
+    stage = re.search(r"^- Assessed: (\d{4}-\d{2}-\d{2}) \((initial|final)\)\s*$", body, re.M)
+    if not stage:
+        errors.append("severity: '- Assessed: YYYY-MM-DD (initial|final)' line missing")
+    result = {"scores": scores, "stage": stage.group(2) if stage else None,
+              "total": None, "level": None}
+    if not complete or len(scores) != len(SEVERITY_FACTORS):
+        return result
+    total, level = severity_level(scores)
+    result["total"], result["level"] = total, level
+    stated_total = re.search(r"^- Score: (\d+)/21\s*$", body, re.M)
+    stated_level = re.search(r"^- Level: (low|medium|high|critical)\s*$", body, re.M)
+    if not stated_total or int(stated_total.group(1)) != total:
+        errors.append("severity: '- Score: N/21' must read %d/21" % total)
+    if not stated_level or stated_level.group(1) != level:
+        errors.append("severity: '- Level:' must read %s" % level)
+    return result
+
+
+def severity_line(result):
+    return "severity: stage=%s level=%s score=%s/21" % (
+        result["stage"], result["level"], result["total"])
+
+
+def cmd_severity(args):
+    """Check one severity block and print its line; with --compare print the drift."""
+    errors = []
+    text = read(args.file)
+    block = parse_severity(text if SEVERITY_RE.search(text) else
+                           "<!-- SEVERITY:BEGIN -->%s<!-- SEVERITY:END -->" % text, errors)
+    if errors or not block or block["level"] is None:
+        return report(errors or ["severity: no complete assessment found"], "")
+    print(severity_line(block))
+    if args.what_if:
+        changed = dict(block["scores"])
+        for pair in args.what_if.split(","):
+            fid, _, value = pair.partition("=")
+            if fid not in SEVERITY_FACTORS or value not in ("0", "1", "2", "3"):
+                return report(["severity: --what-if wants pairs like F1=1,F6=0 (score 0-3), got '%s'"
+                               % pair], "")
+            changed[fid] = int(value)
+        total, level = severity_level(changed)
+        print("what-if: %s -> level=%s score=%d/21 (nothing was written)" % (
+            args.what_if, level, total))
+    if args.compare:
+        other_errors = []
+        other = parse_severity(read(args.compare), other_errors)
+        if other_errors or not other or other["level"] is None:
+            return report(other_errors or ["severity: no complete assessment in --compare file"], "")
+        order = [name for name, _ in SEVERITY_LEVELS]
+        print("drift: %s=%s %s=%s levels=%+d score=%+d" % (
+            other["stage"], other["level"], block["stage"], block["level"],
+            order.index(block["level"]) - order.index(other["level"]),
+            block["total"] - other["total"]))
     return 0
 
 
@@ -992,6 +1108,8 @@ def finalize_intent(args):
         raise ValueError("finalize requires a draft in the selected mode")
     if not is_base and not ENG_RE.search(text):
         raise ValueError("missing engineering block")
+    if not is_base and not SEVERITY_RE.search(text):
+        raise ValueError("missing severity assessment block (SEVERITY:BEGIN/SEVERITY:END)")
     check = part_a_checksum(text)
     if not check:
         raise ValueError("missing Part A delimiters")
@@ -1014,6 +1132,10 @@ def finalize_intent(args):
         if errors:
             return report(errors, "")
     publish_candidate(args.output, data)
+    found = parse_severity(text, [], complete=not is_base)
+    if found and found["level"]:
+        # The approval question quotes this line (SKILL.md Step 7).
+        print(severity_line(found))
     return 0
 
 
@@ -1089,6 +1211,54 @@ def cmd_reopen(args):
     return 0
 
 
+def count_open_items(kind, path):
+    """Open questions of a document, counted as validate counts them."""
+    text, fm, body, _ = load(path)
+    if kind == "intent":
+        r_ids, ac_ids, open_a = validate_intent_a(text, fm, [])
+        open_b = validate_intent_b(text, fm, r_ids, ac_ids, []) if ENG_RE.search(text) else 0
+        return open_a + open_b
+    _, b = sections(body)
+    if kind == "spec":
+        return check_questions(b.get("S16", ""), "SOQ", ["engineer", "intent-owner", "other-team"],
+                               [], "S16")
+    return check_questions(b.get("P9", ""), "POQ", ["engineer", "spec", "intent-owner"], [], "P9")
+
+
+def cmd_recount(args):
+    count = count_open_items(args.kind, args.file)
+    text = update_field(read(args.file), "open_questions", str(count))
+    replace_document(args.file, encoded_candidate(args.file, text))
+    print("open_questions: %d" % count)
+    return 0
+
+
+def cmd_restore(args):
+    path = Path(args.file)
+    pattern = re.compile(r"^%s-(.+)\.md$" % args.kind)
+    stamped = sorted(
+        (m.group(1), p)
+        for p in (path.parent / "superseded").glob("*.md")
+        for m in [pattern.match(p.name)] if m
+    )
+    if not stamped:
+        print("no superseded %s document" % args.kind, file=sys.stderr)
+        return 2
+    if path.exists() and path.stat().st_size > 0:
+        print("%s document exists; reopen or remove it first" % args.kind, file=sys.stderr)
+        return 2
+    path.write_bytes(stamped[-1][1].read_bytes())
+    heading, label = APPROVALS[args.kind]
+    text = update_field(read(path), "stage", "draft")
+    text = update_approval(text, heading, label)
+    path.write_bytes(encoded_candidate(path, text))
+    linked = cmd_link(argparse.Namespace(kind=args.kind, file=args.file, base_dir=None))
+    if linked:
+        return linked
+    print("restored")
+    return 0
+
+
 def cmd_publish(args):
     data = Path(args.file).read_bytes()
     if hashlib.sha256(data).hexdigest() != args.preview_digest:
@@ -1131,6 +1301,11 @@ def main():
     publish.add_argument("--output", required=True)
     publish.add_argument("--preview-digest", required=True)
     publish.add_argument("--expected-destination", required=True)
+    sv = sub.add_parser("severity")
+    sv.add_argument("file")
+    sv.add_argument("--compare", help="earlier assessment to report the drift against")
+    sv.add_argument("--what-if", dest="what_if",
+                    help="comma list such as F1=1,F6=0: print the level these scores would give")
     f = sub.add_parser("freeze")
     g = f.add_mutually_exclusive_group(required=True)
     for m in ("write", "verify", "print"):
@@ -1159,19 +1334,28 @@ def main():
             command.add_argument("--base-dir")
         else:
             command.add_argument("--part", choices=["A", "B"])
+    for name in ("recount", "restore"):
+        command = sub.add_parser(name)
+        command.add_argument("--kind", required=True,
+                             choices=["intent", "spec", "plan"] if name == "recount"
+                             else ["spec", "plan"])
+        command.add_argument("file")
     a = p.parse_args()
-    if a.cmd in ("finalize", "reopen", "digest", "publish"):
+    if a.cmd in ("finalize", "reopen", "digest", "publish", "recount", "restore"):
         try:
             if a.cmd == "digest":
                 print(document_digest(a.file))
                 return 0
-            return {"finalize": cmd_finalize, "reopen": cmd_reopen, "publish": cmd_publish}[a.cmd](a)
+            return {"finalize": cmd_finalize, "reopen": cmd_reopen, "publish": cmd_publish,
+                    "recount": cmd_recount, "restore": cmd_restore}[a.cmd](a)
         except (ValueError, OSError) as exc:
             print("error: %s" % exc, file=sys.stderr)
             return 1
     if a.cmd == "hash":
         print(body_hash(a.file))
         return 0
+    if a.cmd == "severity":
+        return cmd_severity(a)
     if a.cmd == "gate":
         errors = []
         if a.kind == "spec":

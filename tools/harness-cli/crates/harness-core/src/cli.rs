@@ -89,6 +89,17 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
             "--decision",
             "--reviewer-report",
         ],
+        "task-retro" => &[
+            "--id",
+            "--episode",
+            "--failed",
+            "--should-have-been",
+            "--category",
+            "--target",
+            "--change-class",
+            "--change-file",
+            "--replay",
+        ],
         "restore" => &["--apply", "--checkpoint"],
         "checkpoint" => &["--id"],
         "task-verify" => &["--jobs"],
@@ -133,6 +144,7 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
             "-y",
             "--allow-root",
             "--allow-modified-script",
+            "--with-optional",
         ],
         "restore" => &["--list", "--json"],
         "checkpoint" => &["--list", "--dirty", "--json"],
@@ -142,6 +154,7 @@ pub fn argument_spec(command: &str) -> (&'static [&'static str], &'static [&'sta
         "task-outcome" => &["--json"],
         "task-deviation" => &["--apply", "--revoke", "--json"],
         "task-attempt" => &["--diagnosis", "--extend", "--list", "--json"],
+        "task-retro" => &["--list", "--json"],
         "version" | "iterate" | "run" | "check" | "adapter" | "hook" => &["--json"],
         "timings" => &["--steps", "--json"],
         "prune" => &["--apply", "--json"],
@@ -578,6 +591,7 @@ pub fn main_inner() -> Result<i32> {
             | "task-red"
             | "task-deviation"
             | "task-attempt"
+            | "task-retro"
             | "task-verify"
             | "task-brief"
             | "task-review"
@@ -603,13 +617,16 @@ pub fn main_inner() -> Result<i32> {
             let has = |f: &str| args.iter().any(|s| s == f);
             if has("--tools") || has("--fix") {
                 // The shared CLI's own tools are reported for every repository; a missing one
-                // makes the verdict 2 unless the run is an install attempt (nothing here installs).
-                let shared = tool_checks::statuses();
+                // makes the verdict 2 unless the run is an install attempt (the repository recipe installs; the
+                // shared CLI only reports).
+                let shared = tool_checks::statuses(&root);
                 let shared_missing = !has("--fix") && shared.iter().any(|t| !t.ok);
                 let combine = |code: i32| if code == 0 && shared_missing { 2 } else { code };
                 let json = has("--json");
+                let hooks = hooks_reports(&root);
                 if !json {
                     tool_checks::print_report(&shared);
+                    print_hooks(&hooks);
                 }
                 if let Some(repo) =
                     extensions::repository().filter(|repo| repo.handles("doctor", &args[pos + 1..]))
@@ -617,7 +634,7 @@ pub fn main_inner() -> Result<i32> {
                     if json {
                         let (code, report) = repo.doctor_report(&root, &args[pos + 1..])?;
                         let Some(mut report) = report else {
-                            return Ok(combine(code));
+                            return hooks_exit(&root, &args, &hooks, json, combine(code));
                         };
                         if let Some(tools) = report["tools"].as_array_mut() {
                             tools.extend(tool_checks::json_entries(&shared));
@@ -625,16 +642,19 @@ pub fn main_inner() -> Result<i32> {
                         if shared_missing {
                             report["ready"] = json!(false);
                         }
+                        report["hooks"] = json!(hooks.iter().map(hooks_json).collect::<Vec<_>>());
                         println!("{}", serde_json::to_string(&report)?);
-                        return Ok(combine(code));
+                        return hooks_exit(&root, &args, &hooks, json, combine(code));
                     }
-                    return Ok(combine(repo.doctor_tools(&root, &args[pos + 1..])?));
+                    let code = repo.doctor_tools(&root, &args[pos + 1..])?;
+                    return hooks_exit(&root, &args, &hooks, json, combine(code));
                 }
                 if has("--fix") {
                     return Err("Tool installation requires an explicit repository recipe; doctor --tools reports selected prerequisites.".into());
                 }
                 let code = doctor(&root, &c, &profile)?;
-                return Ok(if json { code } else { combine(code) });
+                let code = if json { code } else { combine(code) };
+                return hooks_exit(&root, &args, &hooks, json, code);
             }
             return doctor(&root, &c, &profile);
         }
@@ -657,12 +677,16 @@ pub fn main_inner() -> Result<i32> {
                         "tools" => {
                             json!({"schema_version":1,"kind":"tool_policy","aliases":c.adapter_tools,"fingerprint_tools":c.fingerprint_tools,"repository":extensions::repository().map(|r|r.capabilities())})
                         }
+                        "roles" => {
+                            let h = &c.hooks;
+                            json!({"schema_version":1,"kind":"role_policy","control_paths":h.control_paths,"control_editing_roles":h.control_editing_roles,"editing_roles":h.editing_roles,"test_editing_roles":h.test_editing_roles,"read_only_roles":h.read_only_roles,"protected_prefixes":h.protected_prefixes,"protected_suffixes":h.protected_suffixes,"protected_names":h.protected_names,"unprotected_prefixes":h.unprotected_prefixes,"note":"An empty role is the main conversation. A path under control_paths is edited only by control_editing_roles. Other protected SDK paths are edited by editing_roles; test_editing_roles add test files. read_only_roles edit nothing."})
+                        }
                         "profiles" => {
                             discovery::plan(&c, &profile, args.iter().any(|s| s == "--all"), false)?
                         }
                         _ => {
                             return Err(
-                                "unknown inspect section; choose profiles, tasks, reviews or tools"
+                                "unknown inspect section; choose profiles, tasks, reviews, tools or roles"
                                     .into(),
                             )
                         }
@@ -952,6 +976,109 @@ pub fn main_inner() -> Result<i32> {
         _ => return Err(format!("unknown command {command}").into()),
     }
     Ok(0)
+}
+
+/// One client's hooks file as `doctor` sees it: client, file, report.
+type HookItem = (&'static str, &'static str, extensions::HooksReport);
+
+/// The report of every project hooks file, sorted by client name, whatever the active client is.
+fn hooks_reports(root: &Path) -> Vec<HookItem> {
+    let mut items: Vec<HookItem> = extensions::hooks_setups()
+        .iter()
+        .map(|setup| {
+            let report = setup.report(root).unwrap_or(extensions::HooksReport {
+                state: "unreadable",
+                missing: vec![],
+            });
+            (setup.client(), setup.file(), report)
+        })
+        .collect();
+    items.sort_by_key(|item| item.0);
+    items
+}
+
+fn hooks_json(item: &HookItem) -> Value {
+    json!({"client": item.0, "path": item.1, "state": item.2.state, "missing": item.2.missing})
+}
+
+fn print_hooks(hooks: &[HookItem]) {
+    for (client, file, report) in hooks {
+        if report.missing.is_empty() {
+            println!(
+                "hooks: {client} {file} {}, all events registered",
+                report.state
+            );
+        } else {
+            println!(
+                "hooks: {client} {file} {}, missing: {}",
+                report.state,
+                report.missing.join(", ")
+            );
+        }
+    }
+}
+
+/// With `--fix`, add the missing hook events to the project hooks files after the same
+/// confirmation as the tool installation; return the exit code that includes the outcome.
+fn hooks_exit(
+    root: &Path,
+    args: &[String],
+    hooks: &[HookItem],
+    json: bool,
+    code: i32,
+) -> Result<i32> {
+    if !args.iter().any(|a| a == "--fix") {
+        return Ok(code);
+    }
+    let todo: Vec<&HookItem> = hooks
+        .iter()
+        .filter(|(_, _, report)| report.state != "readable" || !report.missing.is_empty())
+        .collect();
+    if todo.is_empty() {
+        return Ok(code);
+    }
+    if !args.iter().any(|a| a == "--yes" || a == "-y") {
+        use std::io::{BufRead, IsTerminal, Write};
+        if !std::io::stdin().is_terminal() {
+            println!("doctor --fix: refusing in a non-interactive session without --yes.");
+            return Ok(code.max(1));
+        }
+        print!("Add the missing hook entries to the project hooks files? [y/N] ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("doctor --fix: cancelled.");
+            return Ok(code.max(1));
+        }
+    }
+    let mut result = code;
+    for setup in extensions::hooks_setups() {
+        if !todo.iter().any(|(client, _, _)| *client == setup.client()) {
+            continue;
+        }
+        let lines: Vec<String> = match setup.repair(root) {
+            Ok(added) => added
+                .iter()
+                .map(|event| format!("doctor --fix: added {event} to {}", setup.file()))
+                .collect(),
+            Err(error) => {
+                result = result.max(1);
+                vec![format!(
+                    "doctor --fix: {} is not readable; left unchanged ({error})",
+                    setup.file()
+                )]
+            }
+        };
+        for line in lines {
+            if json {
+                eprintln!("{line}");
+            } else {
+                println!("{line}");
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Display the repository wrapper when it explicitly identifies itself; otherwise use `harness`.

@@ -52,7 +52,9 @@ with a slash (`src/core/`); without the slash the entry names one file. Test str
 ### P3 Agents and skills
 
 **[V]** Every Owner in P6 is listed here. Questions: does each agent/skill exist (path)? Does its
-tool set allow the files it must edit (harness roles)?
+tool set allow the files it must edit (harness roles)? Is every Owner allowed by the project's
+policy to edit each file of its steps, in particular control paths (P2 Protected paths)? A step
+whose files need two kinds of role is split into two steps.
 
 ### P4 Traceability
 
@@ -83,7 +85,10 @@ steps come after it. Step sizing:
 - One step = one verifiable change. Usually 1–3 files.
 - Every step has a command in Verify. `human-gate` and `review` steps use a check the executor can
   run after the human/reviewer (for example `git diff --stat <path>` or a review verdict line).
-- Protected paths are changed only in `human-gate` steps (or by the role the harness allows).
+- Protected paths are changed only by the role the harness allows (P2 Protected paths). A
+  `human-gate` step states in its first `Do` item the reason that only the engineer can act: a
+  missing value or secret, another machine, or a decision the spec leaves to the engineer. A gate
+  that confirms checked evidence, or that only asks to go on, is not allowed.
 - `Do` lists numbered, exact instructions. No "update accordingly".
 - `On failure` gives one bounded action (re-read X and retry once / revert file Y) and then "stop
   per P2".

@@ -19,6 +19,8 @@ description: Resolve ordinary PubNub C SDK requests to analyze a GitHub issue, G
    engineer its questions. Before drafting: MUST read docs/development/task-workflow.md § Before
    editing. Invoke `intent-authoring` with the exact path in the task directory. The coordinator
    owns the handoff and CLI approvals for intent, spec, and plan (see § Authoring skills).
-4. For implementation, apply the three engineer approvals in order. When reporting an investigation,
-   keep it read-only unless the engineer requests implementation.
+4. For implementation, apply the three engineer approvals in order. After each recorded approval
+   continue in the same turn with the next artifact, and after the plan approval with the plan's
+   steps (`plan-authoring` Step 9); stop only where that skill lists a stop. When reporting an
+   investigation, keep it read-only unless the engineer requests implementation.
 5. Before resuming a review: MUST read docs/development/task-workflow.md § Resume from intent.

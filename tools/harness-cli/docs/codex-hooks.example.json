@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook session-start",
+            "command": "bash \"<launcher>\" --client codex hook session-start",
             "timeout": 15
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook prompt-start",
+            "command": "bash \"<launcher>\" --client codex hook prompt-start",
             "timeout": 15
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook pre-tool",
+            "command": "bash \"<launcher>\" --client codex hook pre-tool",
             "timeout": 15
           }
         ]
@@ -36,11 +36,11 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|apply_patch|spawn_agent|collaborationspawn_agent",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook post-edit",
+            "command": "bash \"<launcher>\" --client codex hook post-edit",
             "timeout": 30
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook model-request",
+            "command": "bash \"<launcher>\" --client codex hook model-request",
             "timeout": 10
           }
         ]
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook stop",
+            "command": "bash \"<launcher>\" --client codex hook stop",
             "timeout": 20
           }
         ]
@@ -73,7 +73,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook subagent-start",
+            "command": "bash \"<launcher>\" --client codex hook subagent-start",
             "timeout": 10
           }
         ]
@@ -84,7 +84,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook subagent-stop",
+            "command": "bash \"<launcher>\" --client codex hook subagent-stop",
             "timeout": 10
           }
         ]
@@ -95,7 +95,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"<launcher>\" hook session-end",
+            "command": "bash \"<launcher>\" --client codex hook session-end",
             "timeout": 10
           }
         ]

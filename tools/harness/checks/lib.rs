@@ -36,7 +36,7 @@ impl extensions::RepositoryAdapter for Pubnub {
         "pubnub"
     }
     fn help(&self) -> &str {
-        "\nPubNub repository extension:\n  check format|lint|cmake-format [--file F ...]\n  check test --build DIR --report FILE [--tests REGEX]\n  check tidy|ast|c99|effective|comment-only|cpp-drift|cpp-tidy\n  check abi-layout [--report FILE] [--fail-on-break] [--current-version V] [--from-task]  (blocking only with --fail-on-break)\n  check coverage --report FILE (--requirement ID=REGEX --build DIR | --lcov ID=FILE | --from-task --build DIR) [--base REF]  (advisory)\n  doctor --tools; doctor --fix (explicit SDK package recipe)\n  iterate --profile P --target TARGET --tests REGEX\n  SDK profiles/task kinds/review roles are declared by the repository, not the core.\n"
+        "\nPubNub repository extension:\n  check format|lint|cmake-format [--file F ...]\n  check test --build DIR --report FILE [--tests REGEX]\n  check tidy|ast|c99|effective|comment-only|cpp-drift|cpp-tidy\n  check abi-layout [--report FILE] [--fail-on-break] [--current-version V] [--from-task]  (blocking only with --fail-on-break)\n  check coverage --report FILE (--requirement ID=REGEX --build DIR | --lcov ID=FILE | --from-task --build DIR) [--base REF]  (advisory)\n  doctor --tools; doctor --fix [--yes] [--allow-root] [--allow-modified-script] [--with-optional] (explicit SDK package recipe)\n  iterate --profile P --target TARGET --tests REGEX\n  SDK profiles/task kinds/review roles are declared by the repository, not the core.\n"
     }
 
     fn check(&self, r: &Path, a: &[String], s: &[String]) -> Result<i32> {
@@ -51,6 +51,7 @@ impl extensions::RepositoryAdapter for Pubnub {
                 yes: has("--yes") || has("-y"),
                 allow_root: has("--allow-root"),
                 allow_modified_script: has("--allow-modified-script"),
+                with_optional: has("--with-optional"),
             },
         )
     }

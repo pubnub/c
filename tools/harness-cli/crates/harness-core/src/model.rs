@@ -184,6 +184,9 @@ pub struct Record {
     /// (`HARNESS_STALE_OK` in the commit hook). Such evidence is never current for completion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale_binary: bool,
+    /// Name of the client adapter that produced the record; informational, never compared.
+    #[serde(default)]
+    pub client: String,
 }
 
 #[derive(Debug, Deserialize)]

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook session-start",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook session-start",
             "timeout": 15
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook prompt-start",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook prompt-start",
             "timeout": 15
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook pre-tool",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook pre-tool",
             "timeout": 15
           }
         ]
@@ -36,11 +36,11 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|apply_patch|spawn_agent|collaborationspawn_agent",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook post-edit",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook post-edit",
             "timeout": 30
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook model-request",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook model-request",
             "timeout": 10
           }
         ]
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook stop",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook stop",
             "timeout": 20
           }
         ]
@@ -73,7 +73,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook subagent-start",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook subagent-start",
             "timeout": 10
           }
         ]
@@ -84,7 +84,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook subagent-stop",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook subagent-stop",
             "timeout": 10
           }
         ]
@@ -95,7 +95,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "HARNESS_CLIENT=codex bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" hook session-end",
+            "command": "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook session-end",
             "timeout": 10
           }
         ]

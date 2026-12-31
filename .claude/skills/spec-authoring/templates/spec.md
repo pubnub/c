@@ -95,6 +95,8 @@ diagnostics, accessibility (apps). Each with a measurable limit or "no change â€
 Existing files: | path | area/symbol | change kind (edit/delete/regenerate) | SR |
 New files:      | path | purpose | SR |
 Protected paths touched (control paths, generated code, vendored code): | path | why | who may edit |
+Test hosts (required when the paths belong to more than one build or test unit):
+| suite or workspace | test file | profile | coverage label | T ids |
 Docs and samples to update. Every existing path was opened in this session. -->
 
 ## S12. Verification design
@@ -104,6 +106,8 @@ execution. Table: | T | SR | Purpose | Level (unit|integration|contract|e2e|manu
 Location/target (test file, CTest/Gradle/Xcode target, script) | Fixture/data | Pass condition |.
 Purpose = the behavior the test protects and the regression it catches, written for the
 test-writing agent.
+Location/target names a file that exists or that S11 creates, and the suite that hosts it. Before
+choosing a location, open the fixture or helper the test uses: it must run the code the SR changes.
 List fixtures, mocks and test doubles with location. Say how tests run in the project harness.
 Items that only review can prove: | SR | Reviewer (agent or role) | Checklist |. -->
 

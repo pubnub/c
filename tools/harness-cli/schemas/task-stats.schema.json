@@ -129,6 +129,259 @@
       "$ref": "#/$defs/usage",
       "description": "Token usage from the usage rows of client hooks inside the task's time window."
     },
+    "cost": {
+      "type": "object",
+      "description": "Estimated cost of the tokens of an archived task, as the archive stored it: the price pages that were read and the rates that were used. Optional: an entry archived before this field existed, or without usage, has none. task-stats never fetches a price page.",
+      "required": [
+        "computed_at_ms",
+        "sources",
+        "models"
+      ],
+      "properties": {
+        "computed_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "When the cost was computed, in Unix milliseconds."
+        },
+        "sources": {
+          "type": "array",
+          "description": "One element per client that has a price source and usage in the task.",
+          "items": {
+            "type": "object",
+            "description": "One price page and the outcome of reading it.",
+            "required": [
+              "client",
+              "provider",
+              "url",
+              "status"
+            ],
+            "properties": {
+              "client": {
+                "type": "string",
+                "description": "Client name whose usage the page prices."
+              },
+              "provider": {
+                "type": "string",
+                "description": "Label of the price list, such as Anthropic platform list prices."
+              },
+              "url": {
+                "type": "string",
+                "description": "Address of the page that was read."
+              },
+              "read_at_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "When the page was read, in Unix milliseconds; null when it was not read."
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Size of the page text; null when it was not read."
+              },
+              "sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "SHA-256 digest of the page text; null when it was not read."
+              },
+              "status": {
+                "type": "string",
+                "description": "read, or a reason id: no-network, page-unreadable or internal."
+              }
+            }
+          }
+        },
+        "models": {
+          "type": "array",
+          "description": "One element per client and model of the task's usage.",
+          "items": {
+            "type": "object",
+            "description": "The price of one model of one client.",
+            "required": [
+              "client",
+              "model",
+              "status"
+            ],
+            "properties": {
+              "client": {
+                "type": "string",
+                "description": "Client name of the usage."
+              },
+              "model": {
+                "type": "string",
+                "description": "Model name that the client recorded."
+              },
+              "matched_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Name of the page row that matched; null when none did."
+              },
+              "tier": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Rate tier that was used, such as standard-short; null when not priced."
+              },
+              "rates": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Rates in USD per million tokens; null when not priced. Each key is a number or null.",
+                "additionalProperties": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "One rate: input, output, cache_read, cache_write_short or cache_write_long."
+                }
+              },
+              "cache_write": {
+                "type": "object",
+                "description": "Cache-write cost of a priced model, with the part priced by the lifetime that the client reported kept apart from the part priced as a range between the short and the long price. Absent from a record written before the lifetime was stored and from an unpriced model.",
+                "properties": {
+                  "exact_tokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Cache-write tokens priced by their reported lifetime."
+                  },
+                  "exact_usd": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Cost in USD of those tokens, one number."
+                  },
+                  "range_tokens": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Cache-write tokens whose lifetime is unknown."
+                  },
+                  "range_low_usd": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Lowest cost in USD of those tokens, at the lower of the two cache-write prices."
+                  },
+                  "range_high_usd": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Highest cost in USD of those tokens, at the higher of the two cache-write prices."
+                  }
+                }
+              },
+              "status": {
+                "type": "string",
+                "description": "priced, or a reason id: no-price-source, no-network, page-unreadable, model-not-listed, price-out-of-bounds or internal."
+              }
+            }
+          }
+        },
+        "totals": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Lowest and highest total in USD over the priced models; null when none is priced.",
+          "properties": {
+            "low_usd": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Total with the short cache-write rate."
+            },
+            "high_usd": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Total with the long cache-write rate."
+            }
+          }
+        }
+      }
+    },
+    "episodes": {
+      "type": "array",
+      "description": "Failure episodes of the task, sorted by started_at_ms, then kind, then event: one per run of failed rows of a task command up to its next success, and one per deviation entry from its first row to its end. Optional: an entry archived before this field existed has none.",
+      "items": {
+        "$ref": "#/$defs/episode",
+        "description": "One failure episode."
+      }
+    },
+    "routine_tool_errors": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The number of tool errors that the next call of the same tool fixed at once (one failed call) and that are therefore not listed as episodes; the outcome counts them in one line. Present only when it is above 0."
+    },
+    "episode_notes": {
+      "type": "array",
+      "description": "Kinds of episode whose source data is absent or unreadable for this task, each shown as not recorded in the outcome. Present only when there is one.",
+      "items": {
+        "type": "string",
+        "description": "One kind: verify, repair, review, denial or tool-error."
+      }
+    },
+    "retro": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "description": "The conclusions that task-retro stored for the episodes of an archived task; null when the entry holds none. Absent from a live task and from an entry written before this field existed.",
+      "items": {
+        "type": "object",
+        "description": "The conclusion of one episode, in the engineer's own words. It holds no log text.",
+        "properties": {
+          "episode": {
+            "type": "string",
+            "description": "Id of the episode."
+          },
+          "failed": {
+            "type": "string",
+            "description": "What failed, in one sentence."
+          },
+          "should_have_been": {
+            "type": "string",
+            "description": "How the step should have gone."
+          },
+          "category": {
+            "type": "string",
+            "description": "One of stale-binary, test-run-setup, test-defect, agent-deviation, enforcement-gap, cli-gap, wrong-instruction, missing-instruction and unclear-instruction."
+          },
+          "target": {
+            "type": "string",
+            "description": "The improvement target as a document path and heading, or none."
+          },
+          "change_class": {
+            "type": "string",
+            "description": "none, applied or weakening."
+          },
+          "change_file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The changed file of a policy change; null without one."
+          },
+          "replay": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The replay that showed the change; null without a change."
+          },
+          "recorded_at_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time of the record in Unix milliseconds."
+          }
+        }
+      }
+    },
     "overlapping_tasks": {
       "type": "array",
       "description": "Ids of the other tasks of this checkout, live or archived with a timeline, whose time window intersects this one; empty when none. A ledger row inside the window of two tasks counts for both.",
@@ -143,6 +396,82 @@
     }
   },
   "$defs": {
+    "split_element": {
+      "type": "object",
+      "description": "One row of a token split: a tool, a harness command word, a skill, an instruction path, or one of the rows no tool, context and not attributed. The token numbers are an estimate where the methods say so.",
+      "required": [
+        "name",
+        "calls",
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "methods"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Tool name as the client reports it, harness command word, skill name, instruction path or other, or one of no tool, context and not attributed."
+        },
+        "calls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of calls or loads in the row."
+        },
+        "errors": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Number of calls that the client reported as failed; null when no call of the row has a failure flag."
+        },
+        "result_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Sum of the result sizes in bytes; null when none is recorded."
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Sum of the call durations in milliseconds; null when none is recorded."
+        },
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens that were not read from or written to the cache."
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Output tokens."
+        },
+        "cache_read_input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens read from the cache."
+        },
+        "cache_creation_input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens written to the cache."
+        },
+        "methods": {
+          "type": "array",
+          "description": "How the numbers of the row were reached: exact, equal-split, by-size, by-order or counts-only.",
+          "items": {
+            "type": "string",
+            "description": "One method name."
+          }
+        }
+      }
+    },
     "row": {
       "type": "object",
       "description": "One task command. It holds no command text, no path and no document text.",
@@ -170,7 +499,7 @@
         },
         "detail": {
           "type": "object",
-          "description": "Only the keys that apply: stage (task-approve), entry (task-deviation), loop, item and attempt_result (task-attempt), scope and status (task-review). Absent when empty.",
+          "description": "Only the keys that apply: stage (task-approve), entry and action (task-deviation; action is judge, apply or revoke), loop, item and attempt_result (task-attempt), scope and status (task-review), and reason (a failed row; one of refused, exit-1, exit-2 and exit-other). Absent when empty.",
           "additionalProperties": {
             "type": "string",
             "description": "The option value as given."
@@ -189,6 +518,102 @@
             "null"
           ],
           "description": "Client named by the environment variable that carried the session id; null when unknown."
+        }
+      }
+    },
+    "episode": {
+      "type": "object",
+      "description": "One failure episode. The tokens and the agent seconds are those of the ledger rows inside its window and are null when none lies inside. It holds names, counts, seconds and token counters only.",
+      "required": [
+        "kind",
+        "event",
+        "state",
+        "failures",
+        "reasons",
+        "started_at_ms",
+        "ended_at_ms",
+        "wall_seconds"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable id of the episode: its kind, its event (and entry for a deviation) and its start in Unix milliseconds, separated by colons. A conclusion of task-retro names an episode by it."
+        },
+        "kind": {
+          "enum": [
+            "command",
+            "deviation",
+            "verify",
+            "repair",
+            "review",
+            "denial",
+            "tool-error"
+          ],
+          "description": "A failed task command, a deviation entry, a failed verification run of a profile, a repair problem, a review revision, a denied tool call, or a failed tool call."
+        },
+        "event": {
+          "type": "string",
+          "description": "The task command, such as task-red; task-deviation for a deviation."
+        },
+        "entry": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The deviation entry id, such as D-1; null for a command episode."
+        },
+        "state": {
+          "enum": [
+            "resolved",
+            "open",
+            "applied",
+            "revoked",
+            "judged",
+            "blocked"
+          ],
+          "description": "resolved or open for a command, verify, review, denial or tool-error episode; resolved, blocked or open for a repair problem; applied, revoked, judged or open for a deviation."
+        },
+        "failures": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Failed rows of the command inside the episode; 0 for a deviation."
+        },
+        "reasons": {
+          "type": "array",
+          "description": "The reason of each failure in order: refused, exit-1, exit-2, exit-other, or unknown for a command row stored without one; the failed stage ids of a verify episode; the results of the failed approaches of a repair episode; revise for a review episode; the rule ids of a denial episode; tool-error for a tool-error episode.",
+          "items": {
+            "type": "string",
+            "description": "One reason id."
+          }
+        },
+        "started_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Time of the first failed row, or of the first row of the deviation entry, in Unix milliseconds."
+        },
+        "ended_at_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Time of the row that ends the episode, or of the last row of the task, in Unix milliseconds."
+        },
+        "wall_seconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Seconds from started_at_ms to ended_at_ms."
+        },
+        "tokens": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The four token counters of the ledger rows inside the window; null when none lies inside."
+        },
+        "agent_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Agent-working seconds inside the window; null when no turn row lies inside."
         }
       }
     },
@@ -248,6 +673,16 @@
               "type": "integer",
               "minimum": 0,
               "description": "Input tokens written to the cache."
+            },
+            "cache_creation_5m_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+            },
+            "cache_creation_1h_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
             }
           }
         },
@@ -299,6 +734,16 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Input tokens written to the cache."
+              },
+              "cache_creation_5m_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+              },
+              "cache_creation_1h_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
               }
             }
           }
@@ -340,6 +785,16 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Input tokens written to the cache."
+              },
+              "cache_creation_5m_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+              },
+              "cache_creation_1h_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
               }
             }
           }
@@ -381,6 +836,121 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Input tokens written to the cache."
+              },
+              "cache_creation_5m_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+              },
+              "cache_creation_1h_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
+              }
+            }
+          }
+        },
+        "by_model_client": {
+          "type": "array",
+          "description": "Sums per client and model, so that a model is priced under its own client. Optional: statistics written before this field existed have none.",
+          "items": {
+            "type": "object",
+            "description": "Sum of one model of one client.",
+            "required": [
+              "client",
+              "model",
+              "input_tokens",
+              "output_tokens",
+              "cache_read_input_tokens",
+              "cache_creation_input_tokens"
+            ],
+            "properties": {
+              "client": {
+                "type": "string",
+                "description": "Client name of the rows, such as claude-code, codex or cursor."
+              },
+              "model": {
+                "type": "string",
+                "description": "Model name of the responses, or unknown."
+              },
+              "input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens that were not read from or written to the cache."
+              },
+              "output_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Output tokens."
+              },
+              "cache_read_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens read from the cache."
+              },
+              "cache_creation_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Input tokens written to the cache."
+              },
+              "cache_creation_5m_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 5 minutes. Present only when this and the 1-hour count are not both 0; never more than the cache-write tokens."
+              },
+              "cache_creation_1h_input_tokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Cache-write tokens that the client reported as kept for 1 hour. Present only when this and the 5-minute count are not both 0; never more than the cache-write tokens left after the 5-minute part."
+              }
+            }
+          }
+        },
+        "splits": {
+          "type": "object",
+          "description": "Tokens split by tool, harness command, skill and instruction file, from the tool and instruction rows of the ledger. Output is split equally among the calls of a request and the new input of a request by result size among the calls of the request before it; cached input read again and output without a call are rows of their own. Optional: statistics written before tool rows existed have none.",
+          "required": [
+            "available"
+          ],
+          "properties": {
+            "available": {
+              "type": "boolean",
+              "description": "False when the window holds no tool row."
+            },
+            "reason": {
+              "type": "string",
+              "description": "Why the splits are not available."
+            },
+            "by_tool": {
+              "type": "array",
+              "description": "Rows per tool name, with the rows no tool, context and not attributed.",
+              "items": {
+                "description": "One row of the split.",
+                "$ref": "#/$defs/split_element"
+              }
+            },
+            "by_harness_command": {
+              "type": "array",
+              "description": "Rows per harness command word of shell calls, and other shell for any other shell call.",
+              "items": {
+                "description": "One row of the split.",
+                "$ref": "#/$defs/split_element"
+              }
+            },
+            "by_skill": {
+              "type": "array",
+              "description": "Rows per skill name of Skill calls.",
+              "items": {
+                "description": "One row of the split.",
+                "$ref": "#/$defs/split_element"
+              }
+            },
+            "by_instruction": {
+              "type": "array",
+              "description": "Rows per allowlisted instruction path, and other, from loads and Read calls.",
+              "items": {
+                "description": "One row of the split.",
+                "$ref": "#/$defs/split_element"
               }
             }
           }
@@ -423,8 +993,16 @@
         }
       ],
       "type": "object",
-      "description": "Agent-working time. A turn runs from a prompt to the last end of turn before the next prompt of that session; a turn without an end runs to the last usage row of its session. Turns of several sessions at the same time are counted once.",
+      "description": "Agent-working time. A turn runs from a prompt to the last end of turn before the next prompt of that session; a turn without an end runs to the last usage row of its session. Only the sessions that ran the task's commands count when the timeline names them, else every session; turns of several counted sessions at the same time are counted once. Tool time is the part of agent time spent in tool calls that have a recorded duration; it includes any wait for approval.",
       "properties": {
+        "tool_seconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Seconds of tool calls with a recorded duration inside the agent time of the task's window, parallel calls counted once; null when no tool row has a duration."
+        },
         "agent_seconds": {
           "type": "number",
           "minimum": 0,
@@ -471,6 +1049,14 @@
                 "type": "number",
                 "minimum": 0,
                 "description": "The rest of the stage's intervals."
+              },
+              "tool_seconds": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Seconds of tool calls with a recorded duration inside the agent time of the stage; null when no tool row has a duration."
               }
             }
           }

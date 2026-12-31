@@ -17,12 +17,16 @@ use std::{
     path::Path,
 };
 mod installation;
+mod price;
+pub use price::PRICES;
 mod translate;
 mod usage;
 use translate::Translation;
 
 pub struct Codex;
 pub static CODEX: Codex = Codex;
+/// The project hooks file of Codex, which `doctor` reports and repairs.
+pub static HOOKS: installation::Hooks = installation::Hooks;
 
 /// Rule of the denial of a patch in which no file header was found.
 const PATCH_UNREAD: &str = "patch-unread";
@@ -50,6 +54,9 @@ impl extensions::ClientAdapter for Codex {
         let data = harness_client_claude::input()?;
         // Measurement only: it returns nothing and prints nothing.
         usage::record(root, event, &data);
+        if unjudged(event, &data) {
+            return Ok(0);
+        }
         answer(
             event,
             &data,
@@ -72,7 +79,7 @@ impl extensions::ClientAdapter for Codex {
         }
         let data = lenient_input();
         usage::record(root, event, &data);
-        if matches!(event, "plan-approved" | "model-request") {
+        if matches!(event, "plan-approved" | "model-request") || unjudged(event, &data) {
             return Ok(0);
         }
         answer(
@@ -93,6 +100,24 @@ impl extensions::ClientAdapter for Codex {
     fn self_check(&self, root: &Path, c: &Config) -> Result<Value> {
         installation::self_check(root, c)
     }
+}
+
+/// The tools of Codex whose calls the `pre-tool` and `post-edit` hooks judge.
+const JUDGED_TOOLS: [&str; 4] = [
+    "Bash",
+    "apply_patch",
+    "spawn_agent",
+    "collaborationspawn_agent",
+];
+
+/// Whether `event` is a `post-edit` of a tool that the edit checks never ran for. `PostToolUse`
+/// is registered for every tool so that each call is measured; such a call is not judged and
+/// gets no answer. An input without a tool name is judged as before.
+fn unjudged(event: &str, data: &Value) -> bool {
+    event == "post-edit"
+        && data["tool_name"]
+            .as_str()
+            .is_some_and(|name| !JUDGED_TOOLS.contains(&name))
 }
 
 /// The hook input on standard input; null when it is missing or not JSON.

@@ -25,9 +25,14 @@
           "type": "array",
           "description": "Top-level fields that differ between saved and current execution plans.",
           "items": {"type": "string", "description": "One differing execution plan field name."}
+        },
+        "fingerprint_parts": {
+          "type": "array",
+          "description": "Names of the fingerprint parts that differ",
+          "items": {"type": "string", "description": "One differing fingerprint part name."}
         }
       },
-      "required": ["saved_hash", "current_hash", "changed_fields"],
+      "required": ["saved_hash", "current_hash", "changed_fields", "fingerprint_parts"],
       "additionalProperties": false
     },
     "requirements": {

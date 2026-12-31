@@ -25,11 +25,48 @@ names them for its own lanes and reviewers; a host writes its own.
 - cargo-nextest for the test stages: `verify.sh` runs the suite through it, and the stages collect
   `target/nextest/ci/junit.xml`. Each suite has its own Nextest configuration file; in the SDK they
   are `tools/harness-cli/.config/nextest.toml` and `tools/harness/nextest.toml`.
+  `bash tools/harness.sh doctor --fix` installs cargo-nextest at the pinned version.
 - `jq` for the launcher: the SDK's launcher reads the hook input with it and blocks a tool call with
   "jq is missing or the hook input is invalid" when it cannot.
 - The tools each stage runs. Nothing is installed implicitly. A repository check that needs a fixed
   tool version takes it from `repository_tool.options` in the policy; the SDK pins
   `prettier_version`, `gersemi_version` and `tidy_major` there.
+
+## Guided setup
+
+While the executable is missing, the launcher of the SDK names the real cause and the next command,
+in the session-start text and in the refusal of every other call. It checks in this order:
+
+| Cause            | Meaning                            | Next command                                     |
+| ---------------- | ---------------------------------- | ------------------------------------------------ |
+| `jq-missing`     | no `jq` on the search path         | install `jq` for your platform (instructions)    |
+| `rust-missing`   | no `cargo`                         | `bash tools/harness.sh bootstrap --install-rust` |
+| `rustup-missing` | `cargo` without `rustup`           | install Rust through rustup (instructions)       |
+| `binary-missing` | Rust present, executable not built | `bash tools/harness.sh bootstrap`                |
+
+Every setup command ends with a `next:` line. The chain is `bootstrap --install-rust`, `bootstrap`,
+`doctor --tools`, `doctor --fix --yes`, `bash tools/install-hooks.sh`. `bootstrap --json` carries
+the fields `cause` and `next`. While the executable is missing, the launcher allows only reads and
+`bash tools/harness.sh bootstrap` and `bootstrap --install-rust`, each with or without `--json`.
+
+`bootstrap --install-rust` downloads the official `rustup-init` from `static.rust-lang.org` over
+HTTPS and runs it only when its SHA-256 equals the pin for the platform. The pins (`rustup_version`
+and `rustup_sha256_TARGET`) are in `repository_tool.options` of the policy; a maintainer refreshes
+them from the published `.sha256` files. The installer runs with
+`-y --no-modify-path --profile minimal --default-toolchain none`: it writes `~/.cargo` and
+`~/.rustup`, leaves the shell profile unchanged, and the first build installs the pinned toolchain.
+A platform without a pin, a refused approval, a failed download or a wrong checksum prints
+instructions for the platform and the command that resumes the setup. The command never installs
+`jq`, bash or the Windows build tools, which need administrator rights. In a new shell the launcher
+finds Rust in `$HOME/.cargo/bin` (`cargo` or `cargo.exe`) when it is not on the search path, so the
+setup chain continues without a profile edit; `CARGO_HOME` is not read.
+
+The install needs the engineer's approval. Claude Code asks through a shared rule in every
+permission mode. Codex asks through `.codex/rules/harness.rules` where its approval mode prompts; a
+mode that approves for the engineer shows no prompt. Cursor asks through the launcher hook unless
+the engineer keeps a standing approval: a file `$HOME/.config/FOLDER/approvals` holding the line
+`install-rust`, where FOLDER is the policy key `approvals_folder`. The launcher reads only `HOME`,
+and the hook refuses an agent write to that file.
 
 ## Build or pin the executable
 
@@ -80,9 +117,9 @@ binary is stale, `session-start` still runs and adds a notice to the session con
 with a system message that the binary is stale and runs no check, and `subagent-start`,
 `subagent-stop`, `plan-approved` and `model-request` exit 0 silently without calling the binary.
 When the binary is missing, `pre-tool` denies the tools that change files or start an agent, those
-of Codex (`apply_patch`, `spawn_agent`) included. With `HARNESS_CLIENT=cursor` it denies `Shell`
-(the two `bootstrap` commands excepted), `Write`, `Delete` and `Task` in the answer shape of Cursor.
-No stale check happens at all when `HARNESS_BIN` is set.
+of Codex (`apply_patch`, `spawn_agent`) included. With `--client cursor` it denies `Shell` (the two
+`bootstrap` commands excepted), `Write`, `Delete` and `Task` in the answer shape of Cursor. No stale
+check happens at all when `HARNESS_BIN` is set.
 
 ## Client hooks
 
@@ -120,29 +157,30 @@ events come from the host.
 The same hook rules judge a Codex session. The template
 [codex-hooks.example.json](codex-hooks.example.json) is a project hooks file for Codex: replace
 `<launcher>` with the host's launcher path and save it as `.codex/hooks.json` in the repository.
-Every command starts with `HARNESS_CLIENT=codex`, which makes the `hook` command read Codex input.
+Every command names its client with `--client codex`, which makes the `hook` command read Codex
+input.
 
 Codex reads the project's `.codex` folder only in a trusted project (it asks at the first start
 there; `codex exec --trust` does the same without a prompt), and runs a project hook only after the
 user trusted that hook. Open `/hooks` in Codex and trust the hooks of the repository, and do it
 again after every change of `.codex/hooks.json`: an edited hook does not run until it is trusted
-again. `HARNESS_CLIENT=codex bash "<launcher>" self-check` reports under `hooks_file` whether the
-file exists and reads as JSON, and under `hooks` which events name a command that ends in
-`hook WORD`. It cannot show whether the hooks are trusted, and its `ready` does not depend on them.
+again. `bash "<launcher>" --client codex self-check` reports under `hooks_file` whether the file
+exists and reads as JSON, and under `hooks` which events name a command that ends in `hook WORD`. It
+cannot show whether the hooks are trusted, and its `ready` does not depend on them.
 
 What each hook does:
 
-| Event              | Word             | Effect                                                                                          |
-| ------------------ | ---------------- | ----------------------------------------------------------------------------------------------- |
-| `SessionStart`     | `session-start`  | Gives the session context and the shell rules of the policy                                     |
-| `UserPromptSubmit` | `prompt-start`   | Gives the stage line of the open task; stores the start of a turn                               |
-| `PreToolUse`       | `pre-tool`       | Judges a `Bash` command, every file of an `apply_patch` call and a `spawn_agent` call; may deny |
-| `PostToolUse`      | `post-edit`      | Runs the edit checks of the policy on every file a patch wrote and reports them in one answer   |
-| `PostModelRequest` | `model-request`  | Stores the token counters of one model response; prints nothing                                 |
-| `Stop`             | `stop`           | Reminds once of missing completion evidence; stores the end of a turn                           |
-| `SubagentStart`    | `subagent-start` | Gives a subagent the shell rules; stores its start                                              |
-| `SubagentStop`     | `subagent-stop`  | Stores the reviewer receipt and the end of the subagent                                         |
-| `SessionEnd`       | `session-end`    | Stores the session telemetry record                                                             |
+| Event              | Word             | Effect                                                                                                                          |
+| ------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `SessionStart`     | `session-start`  | Gives the session context and the shell rules of the policy                                                                     |
+| `UserPromptSubmit` | `prompt-start`   | Gives the stage line of the open task; stores the start of a turn                                                               |
+| `PreToolUse`       | `pre-tool`       | Judges a `Bash` command, every file of an `apply_patch` call and a `spawn_agent` call; may deny                                 |
+| `PostToolUse`      | `post-edit`      | Runs the edit checks of the policy on every file a patch wrote and reports them in one answer; stores a tool row for every tool |
+| `PostModelRequest` | `model-request`  | Stores the token counters of one model response; prints nothing                                                                 |
+| `Stop`             | `stop`           | Reminds once of missing completion evidence; stores the end of a turn                                                           |
+| `SubagentStart`    | `subagent-start` | Gives a subagent the shell rules; stores its start                                                                              |
+| `SubagentStop`     | `subagent-stop`  | Stores the reviewer receipt and the end of the subagent                                                                         |
+| `SessionEnd`       | `session-end`    | Stores the session telemetry record                                                                                             |
 
 Codex sends a file change as one `apply_patch` call. The hook reads the files from the headers
 `*** Add File:`, `*** Update File:`, `*** Delete File:` and `*** Move to:` of the patch and judges
@@ -151,8 +189,11 @@ folder of the call. The first denied file denies the whole patch. A patch withou
 denied with the rule `patch-unread`, because its files cannot be checked. A `spawn_agent` call is
 judged as the start of a subagent of the type its `agent_type`, else `agent`, else `name` gives; a
 live session names that tool `collaborationspawn_agent`, and every tool name that ends in
-`spawn_agent` is read this way. Matchers are regular expressions; the template's matcher names the
-judged tools. With another client the word `model-request` does nothing.
+`spawn_agent` is read this way. Matchers are regular expressions; the template's matcher of
+`PreToolUse` names the judged tools. `PostToolUse` has the matcher `*`, so that a tool row is stored
+for every tool; the edit checks still run only for the tools that they ran for before, and a tool
+outside them gets no answer. Codex asks you to trust the changed hook again with `/hooks`. With
+another client the word `model-request` does nothing.
 
 The write gates need roles: an edit of a protected file by the main conversation is denied with the
 rule `protected-route`, in Codex as in Claude Code. Define the Codex agents of the editing roles
@@ -174,19 +215,19 @@ The same hook rules judge a Cursor session. The template
 [cursor-hooks.example.json](cursor-hooks.example.json) is a project hooks file for Cursor: replace
 `<launcher>` with the host's launcher path and save it as `.cursor/hooks.json` in the repository. A
 hook process starts in the project root, so a launcher path relative to that root works. Every
-command starts with `env HARNESS_CLIENT=cursor`, which makes the `hook` command read Cursor input
+command names its client with `--client cursor`, which makes the `hook` command read Cursor input
 and answer in the shape Cursor reads. The `preToolUse` entry has `"failClosed": true`.
-`HARNESS_CLIENT=cursor bash "<launcher>" self-check` reports under `hooks_file` whether the file
-exists and reads as JSON, and under `hooks` which events name a command that ends in `hook event` or
-in `hook WORD` with the word of that event. It cannot show whether Cursor loaded the file, and its
+`bash "<launcher>" --client cursor self-check` reports under `hooks_file` whether the file exists
+and reads as JSON, and under `hooks` which events name a command that ends in `hook event` or in
+`hook WORD` with the word of that event. It cannot show whether Cursor loaded the file, and its
 `ready` does not depend on the hooks.
 
-Every event has the same command text: `env HARNESS_CLIENT=cursor bash "<launcher>" hook event`. The
-word `event` means that the input names the event: the hook reads `hook_event_name` and goes on as
-for the word of the table below. A name that is missing or that the table does not hold gets no
-answer and exit code 0; with the binary it is stored as the activity row `hook:event` with the
-status `unknown-cursor-event`. With another client the word `event` does nothing. The launcher reads
-the name with `jq` before it starts the binary, because a missing or stale binary is answered by the
+Every event has the same command text: `bash "<launcher>" --client cursor hook event`. The word
+`event` means that the input names the event: the hook reads `hook_event_name` and goes on as for
+the word of the table below. A name that is missing or that the table does not hold gets no answer
+and exit code 0; with the binary it is stored as the activity row `hook:event` with the status
+`unknown-cursor-event`. With another client the word `event` does nothing. The launcher reads the
+name with `jq` before it starts the binary, because a missing or stale binary is answered by the
 word, and hands the same input on. The command with the word of an event (`hook pre-tool`, for
 example) keeps working for Cursor.
 
@@ -197,7 +238,8 @@ What each hook does:
 | `sessionStart`       | `session-start`  | Gives the session context and the shell rules of the policy                                  |
 | `beforeSubmitPrompt` | `prompt-start`   | Gives the stage line of the open task; stores the start of a turn                            |
 | `preToolUse`         | `pre-tool`       | Judges a `Shell` command, a `Write`, a `Delete` and a `Task` call; allows or denies          |
-| `postToolUse`        | `post-edit`      | Runs the edit checks of the policy on the written file and reports them                      |
+| `postToolUse`        | `post-edit`      | Runs the edit checks of the policy on the written file and reports them; stores a tool row   |
+| `postToolUseFailure` | `tool-failure`   | Stores a tool row with the error flag and the duration of the failed call; decides nothing   |
 | `stop`               | `stop`           | Reminds once of missing completion evidence; stores the end of a turn and its token counters |
 | `subagentStart`      | `subagent-start` | Stores the type of the subagent and its start                                                |
 | `subagentStop`       | `subagent-stop`  | Stores the reviewer receipt and the end of the subagent                                      |
@@ -282,6 +324,27 @@ place named above. Open points, not seen in a live session:
   the next;
 - whether Cursor has an editing tool other than `Write` and `Delete`.
 
+### Windows
+
+On Windows, bash and jq must be on the search path of the shell that the client uses for hooks.
+Start the first run with the full path to bash when bash is not on the search path.
+
+The hook commands hold no syntax of a single shell: every command begins with `bash` and names its
+client with `--client`. The Cursor commands run in PowerShell, `cmd` and POSIX shells. The Codex
+commands find the launcher with `$(git rev-parse --show-toplevel)`, which PowerShell and POSIX
+shells expand and `cmd` does not.
+
+A hooks file that holds the earlier form (an `env` prefix or an inline `HARNESS_CLIENT=` assignment
+before `bash`) keeps working on macOS and Linux and is not rewritten by any harness command.
+`bash tools/harness.sh doctor --tools` lists the hook events that a project hooks file lacks, and
+`bash tools/harness.sh doctor --fix` adds them without changing another entry. `doctor --fix` also
+installs the pinned Markdown formatter and, after a second question or with `--with-optional`, the
+compiler cache. `--with-optional` installs the compiler cache also on a host where every required
+tool is present: "every tool present" counts the required tools, not the optional compiler cache.
+
+Cursor asks for approval of a changed hook command again, and Codex needs the hooks trusted again
+with `/hooks` after the file changed.
+
 ## Permissions the host repository needs
 
 Write three groups into the project's own client settings (`.claude/settings.json` § `permissions`
@@ -295,7 +358,9 @@ for Claude Code), not into anyone's local settings:
 
 A `deny` rule refuses the call before any hook runs. An `ask` rule prompts in every interactive
 mode, accept-edits and auto included; a local allow rule does not silence it, and with no person
-present the call is refused.
+present the call is refused. Only Claude Code has these rules in the PubNub C SDK; the prompts of
+each client are listed in the table in `docs/development/enforcement.md` § Approval prompts by
+client.
 
 The rules every host needs, with `<launcher>` for the launcher path (as the hooks template uses it)
 and `<policy>` for the policy file path, both relative to the repository root:
@@ -367,12 +432,12 @@ The host defines them in the policy. A profile is a named set of stages; `comple
 profile `complete` requires, globally or per task kind in `task_types`. In a task kind,
 `required_approvals` lists the stages (`intent`, `spec`, `plan`) that need a human approval record,
 and `required_reviews` the review roles that must approve before `complete` exits 0. The task
-commands are the same in every host: `task-init`, `task-approve`, `task-plan`, `task-open` (which
-refuses to replace another open task without `--replace`), `task-red`, `task-deviation`,
-`task-attempt`, `task-verify`, `task-review`, `task-assess` (its JSON has a `transition` object with
-the next action), `complete` and `task-archive` (its entry stores the approved documents, approvals,
-deviations, amendments, Red, attempts, breaking changes, reviews and the commit). Run
-`harness help --json --command ID` for each.
+commands are the same in every host: `task-init`, `task-approve`, `task-plan`, `task-open` (a
+refresh of the open task needs no flag; it refuses to switch to another task without `--replace`),
+`task-red`, `task-deviation`, `task-attempt`, `task-verify`, `task-review`, `task-assess` (its JSON
+has a `transition` object with the next action), `complete` and `task-archive` (its entry stores the
+approved documents, approvals, deviations, amendments, Red, attempts, breaking changes, reviews and
+the commit). Run `harness help --json --command ID` for each.
 
 ## Runtime files
 

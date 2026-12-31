@@ -8,8 +8,11 @@
 //! - `stop`: a `turn-end` row, also for a Stop that follows a blocked one.
 //! - `subagent-start`: an `agent-start` row; `subagent-stop`: an `agent-end` row.
 //! - `model-request`: one `usage` row when `token_usage` is an object.
+//! - `post-edit` (`PostToolUse`, registered for every tool): one `tool` row with the tool name, its
+//!   id, the turn, the size of the response and the harness command word of a `Bash` call. No
+//!   text of an input, a command or a response is stored.
 
-use harness_core::measure;
+use harness_core::{measure, splits};
 use serde_json::Value;
 use std::path::Path;
 
@@ -41,6 +44,11 @@ pub(crate) fn record(root: &Path, event: &str, data: &Value) {
         "subagent-stop" => moment("agent-end", Some(agent)),
         "model-request" => {
             if let Some(row) = usage_row(data, session, now) {
+                measure::append(root, &[row]);
+            }
+        }
+        "post-edit" => {
+            if let Some(row) = tool_row(data, session, now) {
                 measure::append(root, &[row]);
             }
         }
@@ -90,6 +98,41 @@ fn usage_row(data: &Value, session: &str, now: u64) -> Option<Value> {
     ))
 }
 
+/// The `tool` row of one `PostToolUse` input; none without a `tool_name`.
+///
+/// Holds the tool name, the tool-use id, the turn id, the size of `tool_response` and, for a
+/// `Bash` call that runs the harness, the harness command word. Codex gives no error flag and no
+/// duration, so none is stored. No text of the input or of the response is kept.
+pub(crate) fn tool_row(data: &Value, session: &str, now: u64) -> Option<Value> {
+    let text = |key: &str| data[key].as_str().filter(|text| !text.is_empty());
+    let name = text("tool_name")?;
+    let response = &data["tool_response"];
+    let result_bytes = match response {
+        Value::Null => None,
+        Value::String(text) => u64::try_from(text.len()).ok(),
+        other => u64::try_from(other.to_string().len()).ok(),
+    };
+    let word = (name == "Bash")
+        .then(|| data["tool_input"]["command"].as_str())
+        .flatten()
+        .and_then(splits::harness_word);
+    Some(measure::tool_row(
+        now,
+        CLIENT,
+        session,
+        text("agent_type").unwrap_or(measure::MAIN),
+        text("agent_id"),
+        &measure::ToolKeys {
+            tool: Some(name),
+            tool_use_id: text("tool_use_id"),
+            turn_id: text("turn_id"),
+            harness_command: word,
+            result_bytes,
+            ..measure::ToolKeys::default()
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +154,76 @@ mod tests {
         assert_eq!(row["cache_read_input_tokens"], 100);
         assert_eq!(row["cache_creation_input_tokens"], 7);
         assert!(row.get("reasoning_output_tokens").is_none());
+    }
+
+    #[test]
+    fn codex_tool_rows_store_name_id_turn_and_size_without_error_or_duration() {
+        let row = tool_row(
+            &json!({"tool_name":"update_plan","tool_use_id":"u1","turn_id":"t1","tool_response":"Done"}),
+            "s1",
+            5,
+        )
+        .unwrap_or(Value::Null);
+        assert_eq!(
+            (
+                row["kind"].clone(),
+                row["client"].clone(),
+                row["session"].clone(),
+                row["time_unix_ms"].clone(),
+                row["tool"].clone(),
+                row["tool_use_id"].clone(),
+                row["turn_id"].clone(),
+                row["result_bytes"].clone()
+            ),
+            (
+                json!("tool"),
+                json!("codex"),
+                json!("s1"),
+                json!(5),
+                json!("update_plan"),
+                json!("u1"),
+                json!("t1"),
+                json!(4)
+            ),
+            "codex tool row wrong: {row}"
+        );
+        assert!(
+            row.get("error").is_none() && row.get("duration_ms").is_none(),
+            "codex tool row wrong: error or duration invented: {row}"
+        );
+        // An object response is measured by its compact JSON text.
+        let row = tool_row(
+            &json!({"tool_name":"update_plan","tool_response":{"ok":true}}),
+            "s1",
+            5,
+        )
+        .unwrap_or(Value::Null);
+        assert_eq!(row["result_bytes"], 11, "codex tool row wrong: {row}");
+        // No response: no size.
+        let row = tool_row(&json!({"tool_name":"update_plan"}), "s1", 5).unwrap_or(Value::Null);
+        assert!(
+            row["tool"] == "update_plan" && row.get("result_bytes").is_none(),
+            "codex tool row wrong: {row}"
+        );
+        // A shell call that runs the harness has the command word and none of its text.
+        let row = tool_row(
+            &json!({"tool_name":"Bash","tool_input":{"command":"bash tools/harness.sh verify --profile zzprofile"},"tool_response":"x"}),
+            "s1",
+            5,
+        )
+        .unwrap_or(Value::Null);
+        assert_eq!(
+            row["harness_command"], "verify",
+            "codex tool row wrong: {row}"
+        );
+        assert!(
+            !row.to_string().contains("zzprofile"),
+            "codex tool row wrong: command text stored: {row}"
+        );
+        assert!(
+            tool_row(&json!({"tool_use_id":"u1"}), "s1", 5).is_none(),
+            "codex tool row wrong: a row without a name"
+        );
     }
 
     #[test]

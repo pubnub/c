@@ -413,6 +413,7 @@ pub fn verify(root: &Path, c: &Config, profile: &str, options: VerifyOptions<'_>
         changed,
         stages: done.into_values().collect(),
         stale_binary: std::env::var("HARNESS_STALE_BINARY").as_deref() == Ok("1"),
+        client: crate::extensions::client().name().to_string(),
     };
     // Everything a reader of a finished run needs is written before the run reads as finished:
     // `progress --wait` returns on the final snapshot, and `task-brief` dates the run's end from

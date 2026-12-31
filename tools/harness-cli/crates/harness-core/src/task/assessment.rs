@@ -37,14 +37,17 @@ pub(super) fn assess_with_evidence(
     // because the plan embeds `assess`.
     let mut extra = red_run_gaps(root, c, task, input);
     extra.extend(deviation_gaps(root, task, input));
-    if let Some(entries) = plan_edit_paths(root, task, input) {
+    let planned = plan_edit_paths(root, task, input);
+    if let Some(entries) = &planned {
         if let Ok(files) = changed(root, Some(&task.baseline), false) {
-            let scope = outside_scope(root, &entries, &files, &task.preexisting);
+            let scope = outside_scope(root, entries, &files, &task.preexisting);
             extra.extend(scope.gaps);
             value["preexisting_unchanged"] = json!(scope.preexisting_unchanged);
         }
     }
-    // Paths changed according to the fresh records; with no record yet, nothing is required.
+    // Paths changed according to the fresh records, plus the Edit paths of the plan. The plan names
+    // its paths before any run exists, so a required profile is reported when the plan is written
+    // and before its approval binds the profile selection.
     let records: Vec<_> = task
         .profiles
         .iter()
@@ -54,7 +57,8 @@ pub(super) fn assess_with_evidence(
                 .flatten()
         })
         .collect();
-    let recorded: BTreeSet<&String> = records.iter().flat_map(|r| r.changed.iter()).collect();
+    let mut recorded: BTreeSet<&String> = records.iter().flat_map(|r| r.changed.iter()).collect();
+    recorded.extend(planned.iter().flatten());
     extra.extend(required_profile_gaps(c, task, &recorded));
     value["drafts_dir"] = json!(drafts_root(root));
     if !extra.is_empty() {
@@ -734,7 +738,10 @@ pub(super) fn assess(root: &Path, c: &Config, task: &Contract, input: &str) -> R
             Some("task.json"),
             "Resolve the remaining gaps in task.json and the files they name, then rerun task-assess.",
         ),
-        _ => (None, "Contract is ready; delegate or start implementation."),
+        _ => (
+            None,
+            "Contract is ready. Start implementation now, without asking: execute plan.md P6 in order from the first step whose dependencies are done, and stop only at a human-gate or review step, a failed Verify after its On failure action, or a P2 stop condition.",
+        ),
     };
     Ok(
         json!({"ready":gaps.is_empty(),"stage":stage,"next_artifact":next_artifact,"next":next,"gaps":gaps,"available_coverage":coverage,"unverified_static":unverified,"note":"Readiness checks explicit fields and labels; coordinator and reviewers must assess semantic completeness. Continue independent work while resolving gaps."}),

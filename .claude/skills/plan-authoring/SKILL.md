@@ -17,13 +17,20 @@ decision of its own.
 
 Follow steps in order. When this file and your own judgment disagree, this file wins.
 
+## When the user asks what this skill can do
+
+Answer from this file only: the `description`, the hard rules and the one-line purpose of each step.
+Say what the skill needs (approved `intent.md` and `spec.md`) and what it produces (`plan.md`). Do
+not start the procedure, read the repository or run a command until the user asks for a plan.
+
 ## Files in this skill
 
 - `templates/plan.md` — the required template for all projects.
 - `references/sections.md` — required content, step format, test strategies.
 - `scripts/sdlc_check.py` — shared checks for intent, spec and plan: `validate`, `freeze`, `gate`,
-  `link`, `hash`, `digest`, `publish`, `finalize`, and `reopen`. Identical copy in intent-authoring,
-  spec-authoring and plan-authoring. Python 3.8+, standard library only.
+  `link`, `hash`, `digest`, `publish`, `finalize`, `reopen`, `recount` (sets the `open_questions`
+  counter from the open items) and `restore` (brings back a superseded spec or plan). Identical copy
+  in intent-authoring, spec-authoring and plan-authoring. Python 3.8+, standard library only.
 - `scripts/document_approval.py` — approval, digest and publish helpers that `sdlc_check.py`
   imports; not run on its own. Identical copy in the same three skills.
 - `examples/approved-sdk-plan.md` — short valid approved example, linked to the intent-authoring and
@@ -83,8 +90,9 @@ this section "the plan file" is the host's plan file, not `plan.md`.
    plan mode and go to step 7. Otherwise run `publish` with the plan file as the preview, validate
    the stored file (an intent needs `--part all`), and record the decision through the project's
    recorder as the steps say.
-9. The approval covers this document only. Do not draft the next document or edit any source in the
-   same step; the project's own gates decide what comes next.
+9. The approval covers this document only: do not draft another document under it. A recorded plan
+   approval ends authoring and starts implementation: continue with Step 9 (Hand over to
+   implementation) in the same turn. The host's plan mode ends when the plan is approved.
 
 | Enter plan mode | Done in plan mode                                                                                                                     | Present for approval                 | After approval                                          |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------- |
@@ -109,6 +117,25 @@ Read and verify:
    available owner's name and where it is defined in P3.
 3. Build and test systems (Step 2a).
 4. Every path from spec S11: confirm it exists (edit) or its parent exists (create).
+5. Every T in spec S12, before any step is drafted: open its host file and the fixture or helper it
+   uses. Confirm that the host file exists (or is created in S11), that the helper runs the code the
+   SR changes, that the suite can read what the T needs, and that the suite and coverage label match
+   the spec. A mismatch is a POQ with `to: spec`; report it to the engineer at once and do not draft
+   steps on top of it.
+6. Who may edit what: for every file of the Edit paths, find the roles the project allows to edit
+   it, from the project's policy (for the harness CLI: `inspect --section roles --json`, which lists
+   the control paths and their editing roles, the SDK source and test roles, and the read-only
+   roles). Write the result into the P2 Protected paths table, one row per class of path, with the
+   allowed roles in the "who may edit" cell. An empty role in the policy is the coordinating
+   conversation (`main`).
+7. Same-file tests: for every T, check whether its host file also holds production code of the SRs
+   it proves (inline unit tests in a source file are the usual case). A red record binds the
+   production paths of an SR as they were at baseline; only files of `setup` steps are exempt. So a
+   same-file T needs a `setup` step that names the file, placed before its `test` step. Prefer a
+   test in a file of its own.
+8. Profiles: for the Edit paths you will list in P2, read the project's profile and recommendation
+   rules (for the harness CLI: `inspect --section profiles --all --json`). Name every profile that
+   those paths require, and record them in P1 for the task contract.
 
 ### Step 2a — Build and test systems
 
@@ -173,7 +200,13 @@ You MAY research to make steps exact and executable, not to change the design:
    3. `red-gate` (red-first only): run tests; Expected = every T fails with the P5 failure; record
       Stop condition: a T that passes or fails for another reason.
    4. `code` steps from spec S4–S10, smallest verifiable unit first, following spec S11.
-   5. `human-gate` for protected paths and engineer-only actions (values, approvals, secrets).
+   5. `human-gate` only for an action that nobody but the engineer can take: a value or secret that
+      is not in the repository, an action on another machine, a decision the spec leaves to the
+      engineer. Never add a gate to confirm evidence that the project checks mechanically (a red
+      gate, a verification result, a contract that is `ready`), and never add one after a step only
+      to ask "may I go on": the approved plan is that permission. A path that the host guards with a
+      permission prompt (an "ask" rule) needs no gate step: the step is a `code` step, and the
+      prompt is the gate (Step 9.3).
    6. `docs` from spec S11 docs list.
    7. `review` steps for review-only SRs (reviewer from spec S12).
    8. `verify` = final run, mirrors P7.
@@ -200,6 +233,9 @@ Same loop as `intent-authoring` Step 4, with POQ ids:
    - Is there any choice left? If yes → value from spec, or POQ `to: spec`.
    - Does Verify prove Done when? If no → fix Verify.
    - Does it depend on output of a later step? If yes → reorder.
+   - Is the step's Owner allowed to edit every file on its `Files` line (the P2 Protected paths
+     table)? If no → give the step to a role that is, or split it by file so that each part has an
+     allowed owner. A test-writing role never owns a step whose files lie in a control path.
 
 ## Step 7 — Approval
 
@@ -225,4 +261,32 @@ Same loop as `intent-authoring` Step 4, with POQ ids:
    retrying with the original decision.
 3. Run `validate` on the stored file.
 4. Report in at most 6 lines: path, stage, test strategy, step count by type, POQ resolved/total,
-   first step id and its owner.
+   first step id and its owner. This report is a status line, not the end of the turn: go on to
+   Step 9.
+
+## Step 9 — Hand over to implementation
+
+A recorded plan approval is the engineer's decision to implement. Do not ask whether to start.
+
+1. Run the project's assess command (for the harness CLI: `task-assess --input <task.json> --json`)
+   and read its stage. A stage other than ready, or a gap that names the plan, is reported as the
+   blocker and ends the turn.
+2. Execute P6 in order, starting at the first step whose `Depends on` steps are done. Give each step
+   to its P3 owner, run its Verify, and check Expected and Done when before the next step.
+3. A change to a path that the host guards with a permission prompt is made by the executor like any
+   other edit: make the edit, and the prompt asks the engineer. Stop only if the engineer denies it.
+   The red gate opens production edits by itself: when its Verify passes and the project's assess
+   command shows the contract ready, go on without asking. Stop and report only at: a `human-gate`
+   or `review` step whose owner is the engineer (state the exact action the engineer takes, then end
+   the turn); a Verify that still fails after the step's On failure action; any P2 stop condition; a
+   hook denial. Do not stop between steps to ask for permission to continue.
+4. After the last step, run P7 and follow the project's completion procedure. Report with the
+   evidence each command printed.
+5. The plan is immutable (G6): a needed change is a deviation or an amendment through the project's
+   procedure, not an edit of `plan.md`.
+
+## Hand-off of the other stages
+
+After the approval of an intent or a spec is recorded, run the project's assess command and write
+its `next_artifact` in the same turn, unless the engineer said to stop after each stage. Present
+that draft as its own review.

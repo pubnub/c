@@ -15,6 +15,8 @@ pub use hooks::{captured, degraded_event, deny_unread, hook_event, input};
 #[doc(hidden)]
 pub use hooks::{pre_tool_decision, PreToolVerdict};
 mod installation;
+mod price;
+pub use price::PRICES;
 mod usage;
 pub struct Claude;
 pub static CLAUDE: Claude = Claude;

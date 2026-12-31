@@ -77,6 +77,43 @@
               "description": "One argument."
             }
           }
+        },
+        "proposed_install_steps": {
+          "type": "array",
+          "description": "The steps doctor --fix would run, in plan order, including the optional compiler cache; nothing was run.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["command", "fetch"],
+                "description": "A command to run, or a pinned archive to download."
+              },
+              "argv": {
+                "type": "array",
+                "description": "The command as argv; present for kind command.",
+                "items": {
+                  "type": "string",
+                  "description": "One argument."
+                }
+              },
+              "url": {
+                "type": "string",
+                "description": "The archive URL; present for kind fetch."
+              },
+              "sha256": {
+                "type": "string",
+                "description": "The expected SHA-256 of the archive; present for kind fetch."
+              },
+              "dest": {
+                "type": "string",
+                "description": "The folder the archive unpacks into; present for kind fetch."
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": true,
+            "description": "One install step."
+          }
         }
       },
       "required": ["ready", "tools"],

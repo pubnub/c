@@ -3,10 +3,40 @@
 
 use crate::verification::tool_exists;
 use serde_json::{json, Value};
-use std::process::Command;
+use std::{path::Path, process::Command};
 
-/// Install command for the required cargo-nextest; the same on every OS, never run by `--fix`.
-pub const NEXTEST_INSTALL: &str = "cargo install --locked cargo-nextest";
+/// Default version of cargo-nextest; the repository policy's
+/// `repository_tool.options.nextest_version` overrides it.
+pub const NEXTEST_VERSION: &str = "0.9.152";
+
+/// The cargo-nextest version to install: the policy override, else [`NEXTEST_VERSION`].
+pub fn pinned_nextest(root: &Path) -> String {
+    crate::load(root)
+        .ok()
+        .and_then(|c| c.repository_tool)
+        .and_then(|tool| {
+            tool.options
+                .get("nextest_version")
+                .and_then(|v| v.as_str().map(str::to_owned))
+        })
+        .unwrap_or_else(|| NEXTEST_VERSION.to_owned())
+}
+
+/// The install command for cargo-nextest at `version`; built here and run by a repository
+/// installer, the same on every OS.
+pub fn nextest_install_argv(version: &str) -> Vec<String> {
+    [
+        "cargo",
+        "install",
+        "--locked",
+        "cargo-nextest",
+        "--version",
+        version,
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect()
+}
 
 /// One checked tool.
 pub struct ToolCheck {
@@ -17,7 +47,8 @@ pub struct ToolCheck {
 
 /// Check every tool the shared CLI requires. The harness test stages run `cargo nextest run`, so
 /// cargo-nextest is required, unlike optional accelerators.
-pub fn statuses() -> Vec<ToolCheck> {
+pub fn statuses(root: &Path) -> Vec<ToolCheck> {
+    let argv = nextest_install_argv(&pinned_nextest(root));
     vec![match nextest_version() {
         Some(detail) => ToolCheck {
             name: "cargo-nextest",
@@ -27,7 +58,7 @@ pub fn statuses() -> Vec<ToolCheck> {
         None => ToolCheck {
             name: "cargo-nextest",
             ok: false,
-            detail: format!("not found; install: {NEXTEST_INSTALL}"),
+            detail: format!("not found; install: {}", argv.join(" ")),
         },
     }]
 }

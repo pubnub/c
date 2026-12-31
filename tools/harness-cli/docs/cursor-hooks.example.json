@@ -3,43 +3,48 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
+        "command": "bash \"<launcher>\" --client cursor hook event"
       }
     ],
     "beforeSubmitPrompt": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
+        "command": "bash \"<launcher>\" --client cursor hook event"
       }
     ],
     "preToolUse": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event",
+        "command": "bash \"<launcher>\" --client cursor hook event",
         "failClosed": true
       }
     ],
     "postToolUse": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
+        "command": "bash \"<launcher>\" --client cursor hook event"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "bash \"<launcher>\" --client cursor hook event"
       }
     ],
     "stop": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
+        "command": "bash \"<launcher>\" --client cursor hook event"
       }
     ],
     "subagentStart": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
+        "command": "bash \"<launcher>\" --client cursor hook event"
       }
     ],
     "subagentStop": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
+        "command": "bash \"<launcher>\" --client cursor hook event"
       }
     ],
     "sessionEnd": [
       {
-        "command": "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event"
+        "command": "bash \"<launcher>\" --client cursor hook event"
       }
     ]
   }

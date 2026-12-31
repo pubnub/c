@@ -197,6 +197,10 @@ impl Repo {
             "HARNESS_CHANGED_JSON",
             "HARNESS_STALE_BINARY",
             "HARNESS_STALE_NOTICE",
+            // The session of the client that runs the tests names the sessions of the timeline
+            // rows; the fixture's own hooks use other session ids.
+            "CLAUDE_CODE_SESSION_ID",
+            "CODEX_THREAD_ID",
         ] {
             command.env_remove(key);
         }
@@ -1377,7 +1381,8 @@ fn repository_selection_and_client_identity_are_bound() {
         .output()
         .unwrap();
     assert!(o.status.success());
-    assert_eq!(json_out(&r.call(&["status"]))["fresh"], false);
+    // The client identity no longer decides freshness; the record carries it as `client`.
+    assert_eq!(json_out(&r.call(&["status"]))["fresh"], true);
     r.config["repository_adapter"] = json!("missing");
     r.save();
     assert!(!r.call(&["verify"]).status.success());
@@ -2665,6 +2670,10 @@ fn every_command_accepts_json_and_prints_one_json_value() {
         (
             "task-attempt",
             strings(&["task-attempt", "--input", &task, "--list"]),
+        ),
+        (
+            "task-retro",
+            strings(&["task-retro", "--id", "probe", "--list"]),
         ),
         ("complete", strings(&["complete"])),
         ("review-pack", strings(&["review-pack"])),
@@ -5442,7 +5451,7 @@ fn symlink_into_git_metadata_is_denied() {
 /// Denial reason of a shell write into the shared review store (`harness-shared`).
 const SHARED_STORE_DENIAL: &str = "Review receipts and review texts are written by the harness, not by hand. Run the review through its command.";
 /// Denial reason of the `control-path` rule.
-const CONTROL_DENIAL: &str = "Harness control files require coordinator/architect maintenance; fast workers cannot change their own policy";
+const CONTROL_DENIAL: &str = "Harness control files require coordinator/architect maintenance; fast workers cannot change their own policy. Edit as the coordinator, or dispatch a role listed under control_editing_roles by `bash tools/harness.sh inspect --section roles`.";
 
 /// The denial reason of one Bash command run by the hook in `root`, with the rule of the newest
 /// `hook-decision` receipt of that checkout; `None` when the hook allows the command.
@@ -8856,6 +8865,23 @@ fn root_override_to_another_checkout_is_denied() {
     }
 }
 
+/// An agent cannot pick the client of the hooks with `--client`, as it cannot with `HARNESS_CLIENT`.
+#[test]
+fn client_argument_is_denied_for_agent_harness_commands() {
+    let r = Repo::new();
+    for command in [
+        "bash tools/harness.sh --client none self-check",
+        "bash tools/harness.sh --client=none self-check",
+        "bash tools/harness.sh --client cursor self-check",
+    ] {
+        let (reason, rule) = bash_denial(&r, command).unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(rule, "harness-override", "{command}: {reason}");
+    }
+    // A read-only program that only names the option in an argument sets nothing.
+    let command = "grep -- --client docs/development/enforcement.md";
+    assert_eq!(bash_denial(&r, command), None, "{command}");
+}
+
 #[test]
 fn compare_must_stand_alone() {
     const ALONE: &str = "Run compare as its own command, with nothing before or after it.";
@@ -9585,9 +9611,11 @@ fn stop_block_reason_carries_plan_hash_activation_and_time() {
         "{reason}"
     );
     let completion = json_out(&r.call(&["complete", "--json"]));
-    let missing = serde_json::to_string(&completion["missing"]).unwrap();
-    assert!(reason.contains(&missing), "{reason}");
-    assert!(reason.contains("Plan comparison:"), "{reason}");
+    assert!(
+        reason.contains("1) plan is stale or modified"),
+        "grouped causes missing: {reason}"
+    );
+    assert!(reason.chars().count() <= 1500, "{reason}");
     assert_ne!(
         completion["plan_comparison"]["saved_hash"],
         completion["plan_comparison"]["current_hash"]
@@ -9602,6 +9630,280 @@ fn stop_block_reason_carries_plan_hash_activation_and_time() {
         reason.contains("Task completion evidence is incomplete"),
         "{reason}"
     );
+}
+
+/// PATH with `extra` first, then the fixture's own prefix and the host PATH.
+fn path_with(r: &Repo, extra: &std::path::Path) -> std::ffi::OsString {
+    let mut dirs = vec![extra.to_path_buf()];
+    dirs.extend(r.path_prefix.clone());
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    std::env::join_paths(dirs).unwrap()
+}
+
+/// One CLI call as another caller: `client` names the client adapter and `extra` is put first on PATH.
+fn call_as(r: &Repo, client: &str, extra: &std::path::Path, args: &[&str]) -> Output {
+    r.command()
+        .args(args)
+        .env("HARNESS_CLIENT", client)
+        .env("PATH", path_with(r, extra))
+        .output()
+        .unwrap()
+}
+
+/// `plan_json` of `task-plan` for the fixture task, written to `.git/harness/NAME.json`.
+fn plan_as(r: &Repo, client: &str, extra: &std::path::Path, name: &str) -> Value {
+    let output = r.root.join(format!(".git/harness/{name}.json"));
+    let o = call_as(
+        r,
+        client,
+        extra,
+        &[
+            "task-plan",
+            "--input",
+            r.task().to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", printed(&o));
+    serde_json::from_slice(&fs::read(output).unwrap()).unwrap()
+}
+
+/// A fixture whose policy lists one tool, found through the fixture's PATH prefix.
+fn listed_tool_repo() -> (Repo, tempfile::TempDir, PathBuf) {
+    let mut r = Repo::new();
+    let tools = tempfile::tempdir().unwrap();
+    let tool = tools.path().join("listed-tool");
+    fs::write(&tool, "#!/bin/sh\n# first\n").unwrap();
+    r.path_prefix = Some(harness_core::paths::canonicalize(tools.path()).unwrap());
+    r.config["hooks"]["require_task"] = json!(true);
+    r.config["fingerprint_tools"] = json!(["listed-tool"]);
+    r.save();
+    (r, tools, tool)
+}
+
+#[test]
+fn stop_and_complete_agree_when_only_path_and_client_differ() {
+    let mut r = Repo::new();
+    r.config["hooks"]["require_task"] = json!(true);
+    r.save();
+    prompt_start(&r, "agree");
+    completed_task(&r);
+    let extra = tempfile::tempdir().unwrap();
+    let input = json!({"session_id":"agree","stop_hook_active":false,"transcript_path":null,"cwd":r.root,"model":"model-x","permission_mode":"default","turn_id":"t1"});
+    let mut p = r
+        .command()
+        .args(["hook", "stop"])
+        .env("HARNESS_CLIENT", "codex")
+        .env("PATH", path_with(&r, extra.path()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    p.stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let stop = p.wait_with_output().unwrap();
+    // The same state, judged from the shell the engineer uses, is complete.
+    let complete = json_out(&r.call(&["complete", "--json"]));
+    assert_eq!(complete["complete"], true, "{complete}");
+    assert_eq!(
+        stop_block(&stop),
+        None,
+        "Stop blocked where complete is true; only PATH and the client name differ"
+    );
+    let again = json_out(&call_as(&r, "codex", extra.path(), &["complete", "--json"]));
+    assert_eq!(again["complete"], true, "{again}");
+}
+
+#[test]
+fn a_replaced_listed_tool_makes_stop_block_and_names_the_tool_part() {
+    let (r, _tools, tool) = listed_tool_repo();
+    prompt_start(&r, "replaced");
+    completed_task(&r);
+    fs::write(&tool, "#!/bin/sh\n# replaced with other bytes\n").unwrap();
+    let reason = stop_hook(&r, "replaced").expect("a replaced listed tool must block Stop");
+    assert!(reason.contains("plan is stale"), "{reason}");
+    let complete = json_out(&r.call(&["complete", "--json"]));
+    let comparison = &complete["plan_comparison"];
+    assert!(
+        comparison["changed_fields"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("source_fingerprint")),
+        "{comparison}"
+    );
+    assert!(
+        comparison["fingerprint_parts"]
+            .as_array()
+            .is_some_and(|parts| parts.contains(&json!("tool:listed-tool"))),
+        "fingerprint_parts must name the replaced tool: {comparison}"
+    );
+}
+
+#[test]
+fn source_fingerprint_ignores_path_and_client_name() {
+    let r = Repo::new();
+    r.prepare();
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = plan_as(&r, "claude", one.path(), "plan-claude");
+    let second = plan_as(&r, "codex", two.path(), "plan-codex");
+    assert_eq!(
+        first["source_fingerprint"], second["source_fingerprint"],
+        "the fingerprint depends on the client name or on PATH"
+    );
+}
+
+#[test]
+fn source_fingerprint_changes_when_a_listed_tool_is_replaced() {
+    let (r, tools, tool) = listed_tool_repo();
+    r.prepare();
+    let before = plan_as(&r, "claude", tools.path(), "plan-before");
+    fs::write(
+        &tool,
+        "#!/bin/sh\n# replaced with a longer text of other bytes\n",
+    )
+    .unwrap();
+    let after = plan_as(&r, "claude", tools.path(), "plan-after");
+    assert_ne!(before["source_fingerprint"], after["source_fingerprint"]);
+    let parts = |plan: &Value| plan["source_fingerprint_parts"].as_object().cloned();
+    let (before, after) = (
+        parts(&before).expect("the plan record must store source_fingerprint_parts"),
+        parts(&after).expect("the plan record must store source_fingerprint_parts"),
+    );
+    let differing: Vec<&String> = before
+        .keys()
+        .filter(|key| before[*key] != after[*key])
+        .collect();
+    assert_eq!(differing, ["tool:listed-tool"]);
+}
+
+#[test]
+fn verification_record_names_its_client_and_the_client_does_not_decide_freshness() {
+    let r = Repo::new();
+    r.prepare();
+    let folder = r.root.join(".git/harness/tasks/fixture");
+    fs::create_dir_all(&folder).unwrap();
+    write_docs(&folder, &["intent", "spec", "plan"]);
+    let mut task: Value = serde_json::from_slice(&fs::read(r.task()).unwrap()).unwrap();
+    task["approvals"] = approvals_of(&r, &folder, &["intent", "spec", "plan"]);
+    save_task(&r, &r.task(), &task);
+    let none = tempfile::tempdir().unwrap();
+    let as_codex = |args: &[&str]| call_as(&r, "codex", none.path(), args);
+    let reviews = r.root.join(".git/harness/reviews");
+    plan_as(&r, "codex", none.path(), "plan");
+    let opened = as_codex(&[
+        "task-open",
+        "--input",
+        r.task().to_str().unwrap(),
+        "--plan",
+        r.plan().to_str().unwrap(),
+        "--reviews-dir",
+        reviews.to_str().unwrap(),
+    ]);
+    assert!(opened.status.success(), "{}", printed(&opened));
+    let verified = as_codex(&["task-verify"]);
+    assert!(verified.status.success(), "{}", printed(&verified));
+    let run = last_run_id(&r);
+    let record: Value = serde_json::from_slice(
+        &fs::read(
+            r.root
+                .join(".git/harness/runs")
+                .join(&run)
+                .join("verify.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["client"], "codex", "{record}");
+    let complete = json_out(&call_as(&r, "claude", none.path(), &["complete", "--json"]));
+    assert!(
+        !complete["missing"]
+            .to_string()
+            .contains("fresh verification"),
+        "the record of another client was judged stale: {complete}"
+    );
+}
+
+#[test]
+fn plan_comparison_lists_fingerprint_parts_without_values() {
+    const SECRET: &str = "env-value-that-must-not-print";
+    let (mut r, _tools, tool) = listed_tool_repo();
+    r.config["fingerprint_env"] = json!(["HX_PART_ENV"]);
+    r.save();
+    r.prepare();
+    fs::write(&tool, "#!/bin/sh\n# replaced with other bytes\n").unwrap();
+    let o = r
+        .command()
+        .args(["complete", "--json"])
+        .env("HX_PART_ENV", SECRET)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!text.contains(SECRET), "a value was printed: {text}");
+    let comparison = json_out(&o)["plan_comparison"].clone();
+    assert_eq!(
+        comparison["fingerprint_parts"],
+        json!(["env:HX_PART_ENV", "tool:listed-tool"]),
+        "{comparison}"
+    );
+}
+
+#[test]
+fn stop_reason_groups_causes_and_stays_within_the_bound() {
+    let mut r = Repo::new();
+    r.config["hooks"]["require_task"] = json!(true);
+    r.save();
+    let mut plan = String::from(
+        "# Plan\n\n## Edit paths\n\n- src/\n- lib/\n- tests/\n- docs/\n- pkg/\n- tools/\n\n## Red targets\n\n| Requirement | CTest test | Expected failure |\n|---|---|---|\n",
+    );
+    // A red baseline for every planned test, so that the plan is ready and can be opened.
+    let iteration = r.root.join(".git/harness/iterations/iteration-fixture");
+    fs::create_dir_all(&iteration).unwrap();
+    let mut junit = String::from("<testsuite tests=\"40\" errors=\"0\">");
+    let mut baseline = String::from(
+        "| Requirement | CTest test | Observed | Run | Case |\n|---|---|---|---|---|\n",
+    );
+    for n in 1..=40 {
+        plan.push_str(&format!("| R1 | t_{n:02} | fails |\n"));
+        junit.push_str(&format!(
+            "<testcase name=\"t_{n:02}\"><failure message=\"x\"/></testcase>"
+        ));
+        baseline.push_str(&format!(
+            "| R1 | t_{n:02} | failed as expected | iteration-fixture | test_case_rejects_moved_member |\n"
+        ));
+    }
+    junit.push_str("</testsuite>");
+    fs::write(iteration.join("t-test.xml"), junit).unwrap();
+    fs::write(
+        iteration.join("test.stdout.log"),
+        "[  FAILED  ] test_case_rejects_moved_member\n",
+    )
+    .unwrap();
+    bind_run_to_tree(&r, &iteration.join("iteration.json"));
+    fs::write(r.root.join(".git/harness/red-baseline.md"), baseline).unwrap();
+    prompt_start(&r, "grouped");
+    r.prepare_with(
+        &plan,
+        json!([{"id":"R1","outcome":"Selected behavior passes","evidence_required":["unit-tests"]}]),
+    );
+    fs::write(r.root.join("src/example.py"), "# changed\n").unwrap();
+    let reason = stop_hook(&r, "grouped").expect("an incomplete task must block Stop");
+    assert!(
+        reason.chars().count() <= 1500,
+        "{} characters: {reason}",
+        reason.chars().count()
+    );
+    assert_eq!(reason.matches("40 planned tests").count(), 1, "{reason}");
+    assert_eq!(
+        reason.matches("plan is stale or modified").count(),
+        1,
+        "{reason}"
+    );
+    assert!(reason.contains("Plan hash:"), "{reason}");
 }
 
 #[test]
@@ -10793,6 +11095,252 @@ fn shared_cli_reports_missing_cargo_nextest_with_install_command() {
         text.contains("cargo install --locked cargo-nextest"),
         "{text}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn nextest_report_and_installer_share_one_command() {
+    let r = Repo::new();
+    let out = r
+        .command()
+        .args(["doctor", "--tools"])
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let version = harness_core::tool_checks::pinned_nextest(&r.root);
+    let command = harness_core::tool_checks::nextest_install_argv(&version).join(" ");
+    assert!(
+        command.contains(&format!("--version {version}")),
+        "installer command: {command:?}"
+    );
+    assert!(text.contains(&format!("install: {command}")), "{text}");
+    assert!(
+        text.contains(&format!(
+            "cargo install --locked cargo-nextest --version {version}"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn pinned_nextest_reads_the_override_and_falls_back_to_the_default() {
+    let _selection = PolicySelectionCleared::new();
+    let mut r = Repo::new();
+    assert_eq!(
+        harness_core::tool_checks::pinned_nextest(&r.root),
+        "0.9.152"
+    );
+    r.config["repository_tool"] =
+        json!({"argv": ["unused"], "options": {"nextest_version": "0.9.140"}});
+    r.save();
+    assert_eq!(
+        harness_core::tool_checks::pinned_nextest(&r.root),
+        "0.9.140"
+    );
+}
+
+#[test]
+fn windows_prettier_lookup_finds_cmd_shims() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("prettier.cmd"), "").unwrap();
+    fs::write(b.join("prettier"), "").unwrap();
+    let local = dir.path().join("local/node_modules/.bin/prettier");
+    let dirs = [a.clone(), b.clone()];
+    let found = harness_core::checks::prettier_candidates_in(&dirs, true, &local);
+    assert!(found.contains(&a.join("prettier.cmd")), "{found:?}");
+    assert!(!found.contains(&b.join("prettier")), "{found:?}");
+    let found = harness_core::checks::prettier_candidates_in(&dirs, false, &local);
+    assert!(found.contains(&b.join("prettier")), "{found:?}");
+    assert!(!found.contains(&a.join("prettier.cmd")), "{found:?}");
+}
+
+/// A repository tool that declares the `doctor` operation and answers it with no missing tool.
+#[cfg(unix)]
+const DOCTOR_REPOSITORY_SCRIPT: &str = r###"#!/usr/bin/env bash
+set -eu
+query=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [ "${args[$i]}" = --query ]; then query="${args[$((i + 1))]}"; fi
+done
+if [ -n "$query" ]; then
+  case "$query" in
+    describe) printf '%s\n' '{"protocol_version":1,"name":"example","help":"example repository checks","commands":[],"operations":["doctor"],"environment":{},"extra_inputs":[]}' ;;
+    prerequisites) printf '%s\n' '{"protocol_version":1,"checks":{},"details":{}}' ;;
+    focused) printf '%s\n' '{"protocol_version":1,"stage":null}' ;;
+    *) exit 2 ;;
+  esac
+  exit 0
+fi
+case " $* " in
+  *" --json "*) printf '%s\n' '{"schema_version":1,"kind":"repository_prerequisites","ready":true,"tools":[]}' ;;
+  *) echo "tools: all present" ;;
+esac
+"###;
+
+/// The harness command that the Cursor hooks file holds for every event.
+#[cfg(unix)]
+const CURSOR_FIX_COMMAND: &str = "bash \"tools/harness.sh\" --client cursor hook event";
+
+#[cfg(unix)]
+fn doctor_hooks_repo() -> Repo {
+    let mut r = Repo::new();
+    repository_script(&mut r, DOCTOR_REPOSITORY_SCRIPT);
+    r
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_tools_reports_missing_hook_events_per_client_file() {
+    let r = doctor_hooks_repo();
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    fs::write(
+        r.root.join(".cursor/hooks.json"),
+        json!({"version": 1, "hooks": {"sessionStart": [{"command": CURSOR_FIX_COMMAND}]}})
+            .to_string(),
+    )
+    .unwrap();
+    let report = json_out(&r.call(&["doctor", "--tools", "--json"]));
+    let cursor_missing: Vec<&str> = CURSOR_HOOK_WORDS
+        .iter()
+        .map(|(event, _)| *event)
+        .filter(|event| *event != "sessionStart")
+        .collect();
+    let codex_missing: Vec<&str> = CODEX_HOOK_WORDS.iter().map(|(event, _)| *event).collect();
+    assert_eq!(
+        report["hooks"],
+        json!([
+            {"client": "codex", "path": ".codex/hooks.json", "state": "absent", "missing": codex_missing},
+            {"client": "cursor", "path": ".cursor/hooks.json", "state": "readable", "missing": cursor_missing},
+        ]),
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_adds_missing_hook_events_and_keeps_foreign_entries() {
+    let r = doctor_hooks_repo();
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    let file = r.root.join(".cursor/hooks.json");
+    fs::write(
+        &file,
+        json!({
+            "version": 1,
+            "extra": {"keep": true},
+            "hooks": {
+                "sessionStart": [{"command": CURSOR_FIX_COMMAND}],
+                "preToolUse": [{"command": "other-tool check"}],
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let o = r.call(&["doctor", "--fix", "--yes"]);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let fixed: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(fixed["extra"], json!({"keep": true}), "{text}");
+    assert_eq!(fixed["version"], 1, "{text}");
+    assert_eq!(
+        fixed["hooks"]["sessionStart"],
+        json!([{"command": CURSOR_FIX_COMMAND}]),
+        "{text}"
+    );
+    assert_eq!(
+        fixed["hooks"]["preToolUse"],
+        json!([
+            {"command": "other-tool check"},
+            {"command": CURSOR_FIX_COMMAND, "failClosed": true},
+        ]),
+        "{text}"
+    );
+    for (event, _) in CURSOR_HOOK_WORDS {
+        if event != "sessionStart" && event != "preToolUse" {
+            assert_eq!(
+                fixed["hooks"][event],
+                json!([{"command": CURSOR_FIX_COMMAND}]),
+                "{event}: {text}"
+            );
+        }
+    }
+    let first = fs::read(&file).unwrap();
+    let again = r.call(&["doctor", "--fix", "--yes"]);
+    assert_eq!(fs::read(&file).unwrap(), first, "{:?}", again);
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_leaves_unreadable_hooks_files_and_creates_absent_ones() {
+    let r = doctor_hooks_repo();
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    fs::create_dir_all(r.root.join(".codex")).unwrap();
+    fs::write(r.root.join(".cursor/hooks.json"), "not json").unwrap();
+    fs::write(r.root.join(".codex/hooks.json"), "{\"hooks\":[]}").unwrap();
+    let o = r.call(&["doctor", "--fix", "--yes"]);
+    assert_ne!(o.status.code(), Some(0), "{o:?}");
+    assert_eq!(
+        fs::read(r.root.join(".cursor/hooks.json")).unwrap(),
+        b"not json"
+    );
+    assert_eq!(
+        fs::read(r.root.join(".codex/hooks.json")).unwrap(),
+        b"{\"hooks\":[]}"
+    );
+
+    let r = doctor_hooks_repo();
+    r.call(&["doctor", "--fix", "--yes"]);
+    let cursor: Value =
+        serde_json::from_slice(&fs::read(r.root.join(".cursor/hooks.json")).unwrap()).unwrap();
+    assert_eq!(cursor["version"], 1);
+    for (event, _) in CURSOR_HOOK_WORDS {
+        let mut entry = json!({"command": CURSOR_FIX_COMMAND});
+        if event == "preToolUse" {
+            entry["failClosed"] = json!(true);
+        }
+        assert_eq!(cursor["hooks"][event], json!([entry]), "{event}");
+    }
+    let codex: Value =
+        serde_json::from_slice(&fs::read(r.root.join(".codex/hooks.json")).unwrap()).unwrap();
+    let timeouts = [
+        ("SessionStart", 15),
+        ("UserPromptSubmit", 15),
+        ("PreToolUse", 15),
+        ("PostToolUse", 30),
+        ("PostModelRequest", 10),
+        ("Stop", 20),
+        ("SubagentStart", 10),
+        ("SubagentStop", 10),
+        ("SessionEnd", 10),
+    ];
+    for (event, word) in CODEX_HOOK_WORDS {
+        let timeout = timeouts.iter().find(|(e, _)| *e == event).unwrap().1;
+        let mut entry = json!({"hooks": [{
+            "type": "command",
+            "command": format!(
+                "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook {word}"
+            ),
+            "timeout": timeout,
+        }]});
+        if event == "PreToolUse" {
+            entry["matcher"] = json!("Bash|apply_patch|spawn_agent|collaborationspawn_agent");
+        } else if event == "PostToolUse" {
+            entry["matcher"] = json!("*");
+        }
+        assert_eq!(codex["hooks"][event], json!([entry]), "{event}");
+    }
 }
 
 // ---- task outcome and archive ----
@@ -16642,6 +17190,132 @@ fn task_attempt_extend_must_be_written_literally() {
     }
 }
 
+const REPLACE_SAME_TASK: &str = "Drop --replace: refreshing the open task needs no flag. --replace is only for switching to another task.";
+const REPLACE_PRUNE_LITERAL: &str = "Write task-open and prune options literally, without quotes, escapes or variables: the host must see --replace or --apply to ask.";
+
+/// Rule of the newest hook decision.
+fn last_rule(r: &Repo) -> String {
+    last_decision_rule_and_id(r).0
+}
+
+#[test]
+fn task_open_refreshes_the_active_task_without_replace() {
+    let r = Repo::new();
+    r.prepare();
+    let pointer = r.root.join(".git/harness/active-task.json");
+    let before = fs::read(&pointer).unwrap();
+    // A refresh of the open task with the same input needs no flag.
+    r.replan();
+    assert_ne!(
+        fs::read(&pointer).unwrap(),
+        before,
+        "refresh rewrote nothing"
+    );
+    // Another task still needs --replace.
+    let other = r.root.join(".git/harness/other");
+    fs::create_dir_all(&other).unwrap();
+    let task = other.join("task.json");
+    fs::copy(r.task(), &task).unwrap();
+    fs::write(other.join("plan.md"), portable_plan(PLAN_MD)).unwrap();
+    let plan = other.join("plan.json");
+    let planned = r.call(&[
+        "task-plan",
+        "--input",
+        task.to_str().unwrap(),
+        "--output",
+        plan.to_str().unwrap(),
+    ]);
+    assert!(planned.status.success());
+    let refused = r.call(&[
+        "task-open",
+        "--input",
+        task.to_str().unwrap(),
+        "--plan",
+        plan.to_str().unwrap(),
+        "--reviews-dir",
+        other.join("reviews").to_str().unwrap(),
+    ]);
+    assert!(
+        !refused.status.success(),
+        "another task opened without --replace"
+    );
+}
+
+#[test]
+fn hook_refuses_replace_for_the_active_task() {
+    let r = Repo::new();
+    r.prepare();
+    let other = r.root.join(".git/harness/other");
+    fs::create_dir_all(&other).unwrap();
+    fs::copy(r.task(), other.join("task.json")).unwrap();
+    let tail = format!(
+        "--plan {} --reviews-dir {} --replace",
+        shell_word(&r.plan()),
+        shell_word(&r.root.join(".git/harness/reviews"))
+    );
+    let same = format!(
+        "bash tools/harness.sh task-open --input {} {tail}",
+        shell_word(&r.task())
+    );
+    let (decision, reason) = bash_decision(&r, &same);
+    assert_eq!(decision, "deny", "{same}: {reason}");
+    assert_eq!(reason, REPLACE_SAME_TASK, "{same}");
+    assert_eq!(last_rule(&r), "replace-same-task", "{same}");
+    // Switching to another task is the purpose of --replace; the hook leaves it to the host.
+    let switch = format!(
+        "bash tools/harness.sh task-open --input {} {tail}",
+        shell_word(&other.join("task.json"))
+    );
+    let (decision, reason) = bash_decision(&r, &switch);
+    assert_ne!(decision, "deny", "{switch}: {reason}");
+}
+
+#[test]
+fn hook_refuses_non_literal_replace_and_apply() {
+    let r = Repo::new();
+    let open = "bash tools/harness.sh task-open --input T --plan P --reviews-dir D";
+    let prune = "bash tools/harness.sh prune";
+    let refused = [
+        (format!("{open} \"--replace\""), "replace-literal"),
+        (format!("{open} --repl\\ace"), "replace-literal"),
+        (format!("X=--replace; {open} $X"), "replace-literal"),
+        (format!("sh -c '{open} --repl\"\"ace'"), "replace-literal"),
+        (format!("{prune} \"--apply\""), "prune-literal"),
+        (format!("{prune} --app\\ly"), "prune-literal"),
+        (format!("X=--apply; {prune} $X"), "prune-literal"),
+        (format!("sh -c '{prune} --app\"\"ly'"), "prune-literal"),
+    ];
+    for (command, rule) in &refused {
+        let (decision, reason) = bash_decision(&r, command);
+        assert_eq!(decision, "deny", "{command}: {reason}");
+        assert_eq!(reason, REPLACE_PRUNE_LITERAL, "{command}");
+        assert_eq!(&last_rule(&r), rule, "{command}");
+    }
+    // The literal spelling is left to the host rule, which asks.
+    let literal = format!("{prune} --apply");
+    let (decision, reason) = bash_decision(&r, &literal);
+    assert_ne!(decision, "deny", "{literal}: {reason}");
+}
+
+#[test]
+fn hook_allows_quoted_task_open_and_prune_without_the_flag() {
+    let r = Repo::new();
+    let allowed = [
+        "bash tools/harness.sh task-open --input \"$T\" --plan \"$P\" --reviews-dir \"$D\"",
+        "bash tools/harness.sh task-open --input '/a/b c/task.json' --plan /p --reviews-dir /r",
+        "bash tools/harness.sh prune --keep 3",
+        "bash tools/harness.sh prune --json",
+    ];
+    for command in allowed {
+        let (decision, reason) = bash_decision(&r, command);
+        let rule = last_rule(&r);
+        assert!(
+            !(decision == "deny" && (rule == "replace-literal" || rule == "prune-literal")),
+            "{command}: {rule}: {reason}"
+        );
+    }
+}
+
 #[test]
 fn invalid_attempt_record_keeps_covered_production_paths_closed() {
     let r = red_gate_repo();
@@ -18112,6 +18786,27 @@ fn launcher_steering_variables_are_denied_in_front_of_harness_commands() {
     ] {
         assert_eq!(bash_denial_in_process(&r, command), None, "{command}");
     }
+}
+
+#[test]
+fn home_assignment_before_a_harness_command_is_denied() {
+    let r = Repo::new();
+    for command in [
+        "HOME=/tmp/x bash tools/harness.sh status",
+        "env HOME=/tmp/x bash tools/harness.sh status",
+        "export HOME=/tmp/x; bash tools/harness.sh status",
+    ] {
+        let Some((reason, rule)) = bash_denial_in_process(&r, command) else {
+            panic!("HOME assignment allowed: {command}");
+        };
+        assert_eq!(rule, "harness-override", "{command}: {reason}");
+        assert!(reason.starts_with(OVERRIDE_DENIAL), "{command}: {reason}");
+    }
+    assert_eq!(
+        bash_denial_in_process(&r, "HOME=/tmp/x ls"),
+        None,
+        "HOME on a line without a harness command"
+    );
 }
 
 #[test]
@@ -25194,6 +25889,695 @@ fn archive_stores_timeline_and_stats_and_task_stats_reads_the_entry() {
     assert!(outcome.contains("idle time"), "{outcome}");
 }
 
+/// Run one `task-red` that the harness refuses (no such run) for the draft in `dir`.
+fn refused_task_red(r: &Repo, dir: &std::path::Path) {
+    let input = dir.join("task.json");
+    let red = r.call(&[
+        "task-red",
+        "--input",
+        input.to_str().unwrap(),
+        "--run",
+        "iteration-none",
+    ]);
+    assert!(!red.status.success(), "{}", printed(&red));
+}
+
+#[test]
+fn task_stats_json_holds_episodes_and_validates() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "ep");
+    refused_task_red(&r, &dir);
+    let o = r.call(&["task-stats", "--id", "ep", "--json"]);
+    assert!(o.status.success(), "{}", printed(&o));
+    let stats = json_out(&o);
+    let episodes = stats["episodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("episodes missing: {stats}"));
+    assert_eq!(episodes.len(), 1, "episodes missing: {stats}");
+    assert_eq!(episodes[0]["kind"], "command", "episodes missing: {stats}");
+    assert_eq!(
+        episodes[0]["event"], "task-red",
+        "episodes missing: {stats}"
+    );
+    assert_matches_schema(&r, "task-stats", &stats);
+}
+
+#[test]
+fn archive_entry_stats_hold_the_episodes() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "fixture");
+    refused_task_red(&r, &dir);
+    let o = complete_and_archive(&r, "fixture");
+    let record = history_entry(&r, json_out(&o)["entry"].as_str().unwrap());
+    let stored = record["stats"]["episodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("archived episodes missing: {record}"));
+    assert_eq!(stored.len(), 1, "archived episodes missing: {record}");
+    let stats = json_out(&r.call(&["task-stats", "--id", "fixture", "--json"]));
+    assert_eq!(
+        record["stats"]["episodes"], stats["episodes"],
+        "archived episodes missing: {stats}"
+    );
+}
+
+/// Ids of the episodes that `task-retro --list --json` prints for the draft `id`.
+fn retro_episode_ids(r: &Repo, id: &str, what: &str) -> Vec<String> {
+    let listed = r.call(&["task-retro", "--id", id, "--list", "--json"]);
+    assert!(listed.status.success(), "{what}: {}", printed(&listed));
+    json_out(&listed)["episodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{what}: no episodes in {}", printed(&listed)))
+        .iter()
+        .filter_map(|episode| episode["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Assert that a `task-retro` call stored its conclusion; `what` opens the failure message.
+fn retro_stored(o: &Output, what: &str) {
+    assert!(o.status.success(), "{what}: {}", printed(o));
+}
+
+/// `task-retro` with one conclusion for `episode` of the draft `id`; `more` adds options.
+fn retro_conclusion(r: &Repo, id: &str, episode: &str, failed: &str, more: &[&str]) -> Output {
+    let mut args = vec![
+        "task-retro",
+        "--id",
+        id,
+        "--episode",
+        episode,
+        "--failed",
+        failed,
+        "--should-have-been",
+        "run it after the plan",
+        "--category",
+        "test-run-setup",
+    ];
+    args.extend(more);
+    r.call(&args)
+}
+
+#[test]
+fn task_retro_lists_episodes_stores_a_conclusion_and_refuses_the_unknown() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "rt");
+    refused_task_red(&r, &dir);
+    let ids = retro_episode_ids(&r, "rt", "task-retro wrong");
+    let episode = ids
+        .iter()
+        .find(|id| id.starts_with("command:task-red:"))
+        .unwrap_or_else(|| panic!("task-retro wrong: no task-red episode in {ids:?}"))
+        .clone();
+    // Listing stores no timeline row and no record.
+    let record = record_of(&r, "retro", "rt");
+    assert!(!record.exists(), "task-retro wrong: --list wrote a record");
+    let stored = retro_conclusion(&r, "rt", &episode, "the red record was refused", &[]);
+    retro_stored(&stored, "task-retro wrong");
+    let read = || -> Value { serde_json::from_slice(&fs::read(&record).unwrap()).unwrap() };
+    let first = read();
+    assert_eq!(first["schema_version"], 1, "task-retro wrong: {first}");
+    assert_eq!(
+        first["conclusions"].as_array().map(Vec::len),
+        Some(1),
+        "task-retro wrong: {first}"
+    );
+    assert_eq!(first["conclusions"][0]["episode"], json!(episode));
+    assert_eq!(first["conclusions"][0]["category"], "test-run-setup");
+    let before = fs::read(&record).unwrap();
+    // An unknown episode, a category outside the list and a missing --failed exit 2 and change
+    // nothing.
+    let unknown = retro_conclusion(&r, "rt", "command:task-red:1", "x", &[]);
+    assert_exit(&unknown, 2);
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("unknown episode"),
+        "task-retro wrong: {}",
+        printed(&unknown)
+    );
+    let category = r.call(&[
+        "task-retro",
+        "--id",
+        "rt",
+        "--episode",
+        &episode,
+        "--failed",
+        "x",
+        "--should-have-been",
+        "y",
+        "--category",
+        "bogus",
+    ]);
+    assert_exit(&category, 2);
+    let missing = r.call(&[
+        "task-retro",
+        "--id",
+        "rt",
+        "--episode",
+        &episode,
+        "--should-have-been",
+        "y",
+        "--category",
+        "cli-gap",
+    ]);
+    assert_exit(&missing, 2);
+    assert_eq!(
+        fs::read(&record).unwrap(),
+        before,
+        "task-retro wrong: a refusal changed the record"
+    );
+    // A second valid call replaces the first.
+    retro_stored(
+        &retro_conclusion(&r, "rt", &episode, "a clearer statement", &[]),
+        "task-retro wrong",
+    );
+    let second = read();
+    assert!(
+        second["conclusions"].as_array().map(Vec::len) == Some(1)
+            && second["conclusions"][0]["failed"] == "a clearer statement",
+        "task-retro wrong: {second}"
+    );
+}
+
+#[test]
+fn archive_stores_the_conclusions_and_the_outcome_renders_them() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "fixture");
+    refused_task_red(&r, &dir);
+    let episode = retro_episode_ids(&r, "fixture", "archive of conclusions wrong")
+        .into_iter()
+        .find(|id| id.starts_with("command:task-red:"))
+        .unwrap_or_else(|| panic!("archive of conclusions wrong: no episode"));
+    retro_stored(
+        &retro_conclusion(
+            &r,
+            "fixture",
+            &episode,
+            "the red record was refused",
+            &[
+                "--target",
+                "docs/x.md § Heading",
+                "--change-class",
+                "applied",
+                "--change-file",
+                "docs/x.md",
+                "--replay",
+                "rerun task-red after the plan",
+            ],
+        ),
+        "archive of conclusions wrong",
+    );
+    let outcome = r.call(&["task-outcome", "--id", "fixture"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    let text = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    for piece in [
+        "\n## Retrospective\n".to_owned(),
+        format!("### {episode}\n- **What failed:** the red record was refused\n"),
+        "- **Improvement:** test-run-setup, docs/x.md § Heading\n".to_owned(),
+        "\n## Policy changes\n".to_owned(),
+        format!(
+            "- applied: docs/x.md (replay: rerun task-red after the plan), episode {episode}\n"
+        ),
+    ] {
+        assert!(
+            text.contains(&piece),
+            "archive of conclusions wrong: {piece:?} missing in {text}"
+        );
+    }
+    assert!(
+        text.rfind("## Policy changes") > text.rfind("## Time"),
+        "archive of conclusions wrong: sections not last: {text}"
+    );
+    let o = complete_and_archive(&r, "fixture");
+    let record = history_entry(&r, json_out(&o)["entry"].as_str().unwrap());
+    assert_eq!(
+        record["retro"][0]["episode"],
+        json!(episode),
+        "archive of conclusions wrong: {record}"
+    );
+    assert_eq!(record["retro"][0]["change_class"], "applied");
+    assert!(
+        record["outcome"]
+            .as_str()
+            .is_some_and(|text| text.contains("\n## Retrospective\n")),
+        "archive of conclusions wrong: the entry's outcome has no retrospective"
+    );
+    assert!(
+        !record_of(&r, "retro", "fixture").exists(),
+        "archive of conclusions wrong: the working record is still there"
+    );
+    let stats = json_out(&r.call(&["task-stats", "--id", "fixture"]));
+    assert_eq!(
+        stats["retro"], record["retro"],
+        "archive of conclusions wrong: {stats}"
+    );
+}
+
+/// Replace the timeline of the draft `id` by `rows` (times in Unix milliseconds).
+fn write_timeline(r: &Repo, id: &str, rows: Value) {
+    fs::write(
+        timeline_file(r, id),
+        json!({"schema_version": 1, "events": rows}).to_string(),
+    )
+    .unwrap();
+}
+
+/// Append lines to the measurement ledger.
+fn append_ledger(r: &Repo, rows: &[Value]) {
+    let folder = r.root.join(".git/harness/measure");
+    fs::create_dir_all(&folder).unwrap();
+    let mut text = fs::read_to_string(folder.join("ledger.jsonl")).unwrap_or_default();
+    for row in rows {
+        text.push_str(&format!("{row}\n"));
+    }
+    fs::write(folder.join("ledger.jsonl"), text).unwrap();
+}
+
+/// Append raw lines to the activity file.
+fn append_activity(r: &Repo, lines: &[String]) {
+    let file = r.root.join(".git/harness/activity.jsonl");
+    let mut text = fs::read_to_string(&file).unwrap_or_default();
+    for line in lines {
+        text.push_str(&format!("{line}\n"));
+    }
+    fs::write(file, text).unwrap();
+}
+
+/// A verification record of one run at `millis`, as the runner writes it.
+fn write_verify_record(r: &Repo, millis: u64, status: &str, base: &str) {
+    let id = format!("run-{}-1", u128::from(millis) * 1_000_000);
+    let folder = r.root.join(".git/harness/runs").join(&id);
+    fs::create_dir_all(&folder).unwrap();
+    let failed = status != "passed";
+    fs::write(
+        folder.join("verify.json"),
+        json!({"run_id": id, "profile": "phase", "status": status, "base_commit": base,
+            "stages": [{"id": "test", "status": if failed { "failed" } else { "passed" }}]})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn task_stats_lists_the_new_episode_kinds_and_validates() {
+    let r = Repo::new();
+    let dir = opened_draft(&r, "kinds");
+    let input = dir.join("task.json");
+    assert_exit(&record_attempt(&r, &input, "R1", "failed"), 0);
+    let base = r.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let row = |time: u64, event: &str, result: &str| {
+        json!({"time_unix_ms": time, "event": event, "result": result, "session": "s1",
+            "client": "claude-code"})
+    };
+    write_timeline(
+        &r,
+        "kinds",
+        json!([
+            row(1_000, "task-init", "ok"),
+            row(2_000, "task-open", "ok"),
+            row(100_000, "complete", "ok")
+        ]),
+    );
+    write_verify_record(&r, 10_000, "failed", &base);
+    write_verify_record(&r, 30_000, "passed", &base);
+    append_activity(
+        &r,
+        &[
+            json!({"time_unix_ms": 40_000, "pid": 1, "operation": "hook-decision",
+            "status": "pre-tool", "decision": "deny", "rule": "x", "reason_id": "x",
+            "tool": "Bash", "session": "s1"})
+            .to_string(),
+        ],
+    );
+    let ledger_row = |kind: &str, time: u64| json!({"kind": kind, "time_unix_ms": time, "client": "claude-code", "session": "s1"});
+    append_ledger(
+        &r,
+        &[
+            ledger_row("turn-start", 15_000),
+            ledger_row("turn-end", 25_000),
+            json!({"kind": "tool", "time_unix_ms": 20_000, "client": "claude-code",
+                "session": "s1", "agent": "main", "tool": "Bash", "duration_ms": 500,
+                "error": false}),
+        ],
+    );
+    let o = r.call(&["task-stats", "--id", "kinds", "--json"]);
+    assert!(o.status.success(), "{}", printed(&o));
+    let stats = json_out(&o);
+    let kinds: Vec<&str> = stats["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|episode| episode["kind"].as_str())
+        .collect();
+    for kind in ["verify", "repair", "denial"] {
+        assert!(
+            kinds.contains(&kind),
+            "new kinds missing: {kind} not in {kinds:?}"
+        );
+    }
+    assert!(
+        stats["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|episode| episode["id"].is_string()),
+        "new kinds missing: an episode has no id: {stats}"
+    );
+    assert_eq!(
+        stats["turns"]["tool_seconds"], 0.5,
+        "new kinds missing: {}",
+        stats["turns"]
+    );
+    assert_matches_schema(&r, "task-stats", &stats);
+    let document = json_out(&r.call(&["schema", "--name", "task-stats", "--json"]));
+    let text = document["schema"].to_string();
+    for word in [
+        "\"id\"",
+        "\"verify\"",
+        "\"repair\"",
+        "\"review\"",
+        "\"denial\"",
+        "\"tool-error\"",
+        "\"tool_seconds\"",
+        "\"retro\"",
+    ] {
+        assert!(
+            text.contains(word),
+            "new kinds missing: the schema lacks {word}"
+        );
+    }
+}
+
+/// Write a timeline for the draft `id` and tool rows of session `s1`: `calls` are
+/// `(time, tool, failed)`.
+fn routine_fixture(r: &Repo, id: &str, calls: &[(u64, &str, bool)]) {
+    let row = |time: u64, event: &str| {
+        json!({"time_unix_ms": time, "event": event, "result": "ok", "session": "s1",
+            "client": "claude-code"})
+    };
+    write_timeline(
+        r,
+        id,
+        json!([
+            row(1_000, "task-init"),
+            row(2_000, "task-open"),
+            row(100_000, "task-verify")
+        ]),
+    );
+    let rows: Vec<Value> = calls
+        .iter()
+        .map(|(time, tool, failed)| {
+            json!({"kind": "tool", "time_unix_ms": time, "client": "claude-code",
+                "session": "s1", "agent": "main", "tool": tool, "error": failed})
+        })
+        .collect();
+    append_ledger(r, &rows);
+}
+
+#[test]
+fn task_stats_and_task_retro_hold_no_routine_tool_error() {
+    let r = Repo::new();
+    opened_draft(&r, "routine");
+    routine_fixture(
+        &r,
+        "routine",
+        &[
+            (10_000, "Bash", true),
+            (11_000, "Bash", false),
+            (20_000, "Read", true),
+            (21_000, "Read", true),
+            (22_000, "Read", false),
+        ],
+    );
+    let o = r.call(&["task-stats", "--id", "routine", "--json"]);
+    assert!(o.status.success(), "{}", printed(&o));
+    let stats = json_out(&o);
+    let events: Vec<&str> = stats["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|episode| episode["kind"] == "tool-error")
+        .filter_map(|episode| episode["event"].as_str())
+        .collect();
+    assert!(
+        stats["routine_tool_errors"] == 1 && events == ["Read"],
+        "routine count wrong: {events:?} in {stats}"
+    );
+    assert_matches_schema(&r, "task-stats", &stats);
+    let listed = json_out(&r.call(&["task-retro", "--id", "routine", "--list", "--json"]));
+    let ids: Vec<&str> = listed["episodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("routine count wrong: {listed}"))
+        .iter()
+        .filter_map(|episode| episode["id"].as_str())
+        .collect();
+    assert!(
+        ids.iter().any(|id| id.starts_with("tool-error:Read:"))
+            && !ids.iter().any(|id| id.starts_with("tool-error:Bash:")),
+        "routine count wrong: {ids:?}"
+    );
+    let outcome = r.call(&["task-outcome", "--id", "routine"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    let text = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    assert!(
+        text.contains("- tool-error: 1 single retry not listed\n")
+            && !text.contains("tool-error Bash"),
+        "routine count wrong: {text}"
+    );
+}
+
+#[test]
+fn an_entry_without_the_routine_count_renders_and_one_with_it_shows_the_line() {
+    // A draft without a resolved single error: no key and no line.
+    let r = Repo::new();
+    opened_draft(&r, "none");
+    routine_fixture(&r, "none", &[(10_000, "Read", false)]);
+    let stats = json_out(&r.call(&["task-stats", "--id", "none", "--json"]));
+    let outcome = r.call(&["task-outcome", "--id", "none"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    assert!(
+        stats.get("routine_tool_errors").is_none()
+            && !String::from_utf8_lossy(&outcome.stdout).contains("not listed"),
+        "routine line missing: {stats}"
+    );
+    // A draft with three of them shows the line and archives the count.
+    let r = Repo::new();
+    opened_draft(&r, "fixture");
+    let calls: Vec<(u64, &str, bool)> = (0..3)
+        .flat_map(|n| {
+            [
+                (10_000 + n * 2_000, "Bash", true),
+                (11_000 + n * 2_000, "Bash", false),
+            ]
+        })
+        .collect();
+    routine_fixture(&r, "fixture", &calls);
+    let outcome = r.call(&["task-outcome", "--id", "fixture"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    assert!(
+        String::from_utf8_lossy(&outcome.stdout)
+            .contains("- tool-error: 3 single retries not listed\n"),
+        "routine line missing: {}",
+        printed(&outcome)
+    );
+    let o = complete_and_archive(&r, "fixture");
+    let entry = json_out(&o)["entry"].as_str().unwrap().to_owned();
+    let mut record = history_entry(&r, &entry);
+    assert_eq!(
+        record["stats"]["routine_tool_errors"], 3,
+        "routine line missing: {record}"
+    );
+    // The same entry as an older harness stored it: no key.
+    record["stats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("routine_tool_errors");
+    let shared = PathBuf::from(
+        json_out(&r.call(&["paths", "--json"]))["shared"]
+            .as_str()
+            .unwrap(),
+    );
+    fs::write(
+        shared.join("history").join(format!("{entry}.json")),
+        record.to_string(),
+    )
+    .unwrap();
+    let stats = r.call(&["task-stats", "--id", "fixture"]);
+    assert!(stats.status.success(), "{}", printed(&stats));
+    let retro = r.call(&["task-retro", "--id", "fixture", "--list", "--json"]);
+    assert!(retro.status.success(), "{}", printed(&retro));
+}
+
+#[test]
+fn schema_and_notes_describe_the_episode_filters() {
+    let schema = include_str!("../../../schemas/task-stats.schema.json");
+    assert!(
+        schema.contains("\"routine_tool_errors\""),
+        "filters not described: the schema lacks routine_tool_errors"
+    );
+    let reference = include_str!("../../../docs/reference.md");
+    let workflow = repo_file("docs/development/task-workflow.md");
+    let names = |text: &str| {
+        let flat = text.replace('\n', " ");
+        (flat.contains("routine_tool_errors") || flat.contains("single retries"))
+            && flat.contains("profile of the task")
+    };
+    assert!(names(reference), "filters not described: docs/reference.md");
+    if let Some(workflow) = workflow {
+        assert!(
+            names(&workflow),
+            "filters not described: docs/development/task-workflow.md"
+        );
+    }
+}
+
+#[test]
+fn old_records_render_with_not_recorded_for_the_new_kinds() {
+    let r = Repo::new();
+    opened_draft(&r, "old");
+    // Rows without a session, a review row that kept no verdict, and tool rows that carry no
+    // failure flag: the data of an older harness.
+    let row =
+        |time: u64, event: &str| json!({"time_unix_ms": time, "event": event, "result": "ok"});
+    write_timeline(
+        &r,
+        "old",
+        json!([
+            row(1_000, "task-init"),
+            row(2_000, "task-open"),
+            row(3_000, "task-review")
+        ]),
+    );
+    append_ledger(
+        &r,
+        &[
+            json!({"kind": "tool", "time_unix_ms": 2_500, "client": "claude-code",
+            "session": "s1", "agent": "main", "tool": "Read"}),
+        ],
+    );
+    let stats = r.call(&["task-stats", "--id", "old"]);
+    assert!(stats.status.success(), "{}", printed(&stats));
+    let kinds: Vec<String> = json_out(&stats)["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|episode| episode["kind"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        kinds
+            .iter()
+            .all(|kind| kind == "command" || kind == "deviation"),
+        "old record rendering wrong: {kinds:?}"
+    );
+    let outcome = r.call(&["task-outcome", "--id", "old"]);
+    assert!(outcome.status.success(), "{}", printed(&outcome));
+    let text = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    for line in ["review: not recorded", "tool-error: not recorded"] {
+        assert!(
+            text.contains(line),
+            "old record rendering wrong: {line:?} missing in {text}"
+        );
+    }
+    // An entry archived before this change has no `retro` and no episode ids.
+    let r = Repo::new();
+    opened_draft(&r, "fixture");
+    let o = complete_and_archive(&r, "fixture");
+    let entry = json_out(&o)["entry"].as_str().unwrap().to_owned();
+    let mut record = history_entry(&r, &entry);
+    record.as_object_mut().unwrap().remove("retro");
+    if let Some(episodes) = record["stats"]["episodes"].as_array_mut() {
+        for episode in episodes {
+            episode.as_object_mut().unwrap().remove("id");
+        }
+    }
+    let shared = PathBuf::from(
+        json_out(&r.call(&["paths", "--json"]))["shared"]
+            .as_str()
+            .unwrap(),
+    );
+    fs::write(
+        shared.join("history").join(format!("{entry}.json")),
+        record.to_string(),
+    )
+    .unwrap();
+    let stats = r.call(&["task-stats", "--id", "fixture"]);
+    assert!(stats.status.success(), "{}", printed(&stats));
+    assert!(
+        json_out(&stats)["retro"].is_null(),
+        "old record rendering wrong: {}",
+        printed(&stats)
+    );
+}
+
+#[test]
+fn a_broken_record_never_stops_the_outcome() {
+    let r = Repo::new();
+    opened_draft(&r, "brk");
+    fs::create_dir_all(r.root.join(".git/harness/records/attempts")).unwrap();
+    fs::write(record_of(&r, "attempts", "brk"), "not json").unwrap();
+    let broken = r.root.join(".git/harness/runs/run-1000000000-1");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("verify.json"), "not json").unwrap();
+    append_activity(
+        &r,
+        &["{\"operation\": \"hook-decision\", broken".to_owned()],
+    );
+    let outcome = r.call(&["task-outcome", "--id", "brk"]);
+    assert!(
+        outcome.status.success(),
+        "broken record handling wrong: {}",
+        printed(&outcome)
+    );
+    let text = String::from_utf8_lossy(&outcome.stdout).into_owned();
+    assert!(
+        text.contains("repair: not recorded"),
+        "broken record handling wrong: {text}"
+    );
+    let stats = r.call(&["task-stats", "--id", "brk"]);
+    assert!(
+        stats.status.success(),
+        "broken record handling wrong: {}",
+        printed(&stats)
+    );
+}
+
+#[test]
+fn help_and_notes_describe_task_retro() {
+    let r = Repo::new();
+    let help = json_out(&r.call(&["help", "--json", "--command", "task-retro"]));
+    let names: Vec<&str> = help["options"]
+        .as_array()
+        .unwrap_or_else(|| panic!("task-retro not described: {help}"))
+        .iter()
+        .filter_map(|option| option["name"].as_str())
+        .collect();
+    for name in [
+        "--id",
+        "--list",
+        "--episode",
+        "--failed",
+        "--should-have-been",
+        "--category",
+        "--target",
+        "--change-class",
+        "--change-file",
+        "--replay",
+    ] {
+        assert!(
+            names.contains(&name),
+            "task-retro not described: {name} not in {names:?}"
+        );
+    }
+    let reference = include_str!("../../../docs/reference.md");
+    assert!(
+        reference.contains("task-retro"),
+        "task-retro not described: docs/reference.md"
+    );
+    if let Some(workflow) = repo_file("docs/development/task-workflow.md") {
+        assert!(
+            workflow.contains("task-retro"),
+            "task-retro not described: docs/development/task-workflow.md"
+        );
+    }
+}
+
 /// Parsed rows of the measurement ledger `<runtime>/measure/ledger.jsonl`; empty without a file.
 fn ledger_rows(r: &Repo) -> Vec<Value> {
     fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl"))
@@ -25219,6 +26603,248 @@ fn usage_line(id: &str, stamp: Option<&str>, output: u64, text: &str) -> String 
         line["timestamp"] = json!(stamp);
     }
     format!("{line}\n")
+}
+
+/// A transcript line of `usage_line` whose `cache_creation_input_tokens` is `creation_total` and
+/// whose `message.usage.cache_creation` is `cache_creation`; no such key when that is null. The
+/// message text is `secret text`.
+fn usage_line_with_cache(id: &str, creation_total: u64, cache_creation: Value) -> String {
+    let mut line = json!({"type":"assistant","sessionId":"s1","message":{"id":id,"model":"model-a","role":"assistant","content":[{"type":"text","text":"secret text"}],"usage":{"input_tokens":3,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":creation_total,"service_tier":"standard"}}});
+    if !cache_creation.is_null() {
+        line["message"]["usage"]["cache_creation"] = cache_creation;
+    }
+    format!("{line}\n")
+}
+
+#[test]
+fn stop_hook_stores_the_cache_write_lifetime_as_numbers_only() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let text = usage_line_with_cache(
+        "msg_1",
+        140,
+        json!({"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":40}),
+    );
+    fs::write(&transcript, text).unwrap();
+    r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    let rows = ledger_kind(&r, "usage");
+    assert_eq!(rows.len(), 1, "lifetime not stored: {rows:?}");
+    let row = &rows[0];
+    assert!(
+        row["cache_creation_5m_input_tokens"] == 100 && row["cache_creation_1h_input_tokens"] == 40,
+        "lifetime not stored: {row}"
+    );
+    let mut keys: Vec<&str> = row
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    let mut want = vec![
+        "agent",
+        "agent_id",
+        "cache_creation_1h_input_tokens",
+        "cache_creation_5m_input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "client",
+        "input_tokens",
+        "kind",
+        "message_id",
+        "model",
+        "output_tokens",
+        "session",
+        "time_unix_ms",
+    ];
+    want.sort_unstable();
+    assert_eq!(keys, want, "lifetime not stored: unexpected keys in {row}");
+    assert!(
+        !row.to_string().contains("secret text"),
+        "lifetime not stored: the row holds transcript text: {row}"
+    );
+}
+
+#[test]
+fn stop_hook_ignores_a_hostile_cache_lifetime_and_cuts_a_large_one() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let mut text = usage_line_with_cache("m1", 100, Value::Null);
+    text.push_str(&usage_line_with_cache("m2", 100, json!("text")));
+    text.push_str(&usage_line_with_cache(
+        "m3",
+        100,
+        json!({"ephemeral_5m_input_tokens":-5}),
+    ));
+    text.push_str(&usage_line_with_cache(
+        "m4",
+        100,
+        json!({"ephemeral_5m_input_tokens":1.5}),
+    ));
+    text.push_str(&usage_line_with_cache(
+        "m5",
+        150,
+        json!({"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":80}),
+    ));
+    text.push_str(&usage_line_with_cache(
+        "m6",
+        100,
+        json!({"ephemeral_1h_input_tokens":30}),
+    ));
+    fs::write(&transcript, text).unwrap();
+    r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    let rows = ledger_kind(&r, "usage");
+    let row = |id: &str| -> Value {
+        rows.iter()
+            .find(|row| row["message_id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    for id in ["m1", "m2", "m3", "m4"] {
+        let row = row(id);
+        assert!(
+            !row.is_null()
+                && row.get("cache_creation_5m_input_tokens").is_none()
+                && row.get("cache_creation_1h_input_tokens").is_none(),
+            "lifetime read wrongly: {id} {row}"
+        );
+    }
+    let (m5, m6) = (row("m5"), row("m6"));
+    assert!(
+        m5["cache_creation_5m_input_tokens"] == 100
+            && m5["cache_creation_1h_input_tokens"] == 50
+            && m6["cache_creation_5m_input_tokens"] == 0
+            && m6["cache_creation_1h_input_tokens"] == 30,
+        "lifetime read wrongly: {m5} {m6}"
+    );
+}
+
+/// A repository with the draft `id`, one transcript line of lifetime 100 and 40 of 140, and the
+/// `task-stats` output of that task.
+fn lifetime_stats(id: &str) -> (Repo, Value) {
+    let r = Repo::new();
+    opened_draft(&r, id);
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let text = usage_line_with_cache(
+        "msg_1",
+        140,
+        json!({"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":40}),
+    );
+    fs::write(&transcript, text).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+    let stats = json_out(&r.call(&["task-stats", "--id", id]));
+    (r, stats)
+}
+
+#[test]
+fn task_stats_reports_the_cache_write_lifetime() {
+    let (_r, stats) = lifetime_stats("life");
+    let usage = &stats["usage"];
+    for node in [&usage["totals"], &usage["by_model_client"][0]] {
+        assert!(
+            node["cache_creation_5m_input_tokens"] == 100
+                && node["cache_creation_1h_input_tokens"] == 40
+                && node["cache_creation_input_tokens"] == 140,
+            "stats lifetime missing: {stats}"
+        );
+    }
+}
+
+/// Every object of `node` whose `properties` holds `name`.
+fn nodes_with_property<'a>(node: &'a Value, name: &str, found: &mut Vec<&'a Value>) {
+    match node {
+        Value::Object(map) => {
+            if map.get("properties").is_some_and(|p| p.get(name).is_some()) {
+                found.push(node);
+            }
+            map.values()
+                .for_each(|v| nodes_with_property(v, name, found));
+        }
+        Value::Array(items) => items
+            .iter()
+            .for_each(|v| nodes_with_property(v, name, found)),
+        _ => {}
+    }
+}
+
+#[test]
+fn task_stats_with_cache_lifetime_validates_against_the_schema() {
+    let (r, stats) = lifetime_stats("lifeschema");
+    let document = json_out(&r.call(&["schema", "--name", "task-stats", "--json"]));
+    let schema = &document["schema"];
+    let errors = harness_core::policy_validation::validate_instance(schema, &stats).unwrap();
+    assert!(
+        errors.is_empty(),
+        "schema lacks lifetime: {errors:?} for {stats}"
+    );
+    let mut usages = Vec::new();
+    nodes_with_property(schema, "by_model_client", &mut usages);
+    let has = |node: Option<&Value>| {
+        node.is_some_and(|node| {
+            [
+                "cache_creation_5m_input_tokens",
+                "cache_creation_1h_input_tokens",
+            ]
+            .iter()
+            .all(|key| node["properties"].get(*key).is_some())
+        })
+    };
+    let usage = usages.first().map(|node| &node["properties"]);
+    let ok = usage.is_some_and(|p| {
+        has(p.get("totals"))
+            && ["by_stage", "by_agent", "by_model", "by_model_client"]
+                .iter()
+                .all(|list| has(p[*list].get("items")))
+    });
+    assert!(ok, "schema lacks lifetime: the usage nodes of {schema}");
+    let mut costs = Vec::new();
+    nodes_with_property(schema, "cache_write", &mut costs);
+    assert!(
+        !costs.is_empty(),
+        "schema lacks lifetime: no `cache_write` property in {schema}"
+    );
+}
+
+#[test]
+fn task_workflow_documents_the_front_matter_edit_rule() {
+    // The document is not part of the `tools/harness-cli` export; the check runs in a checkout.
+    let Some(text) = repo_file("docs/development/task-workflow.md") else {
+        return;
+    };
+    let section = text
+        .split_once("### Authoring skills")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    let section = section.split("\n### ").next().unwrap_or("");
+    let found = section.split("\n\n").any(|paragraph| {
+        ["front matter", "whole", "3,000 characters"]
+            .iter()
+            .all(|phrase| paragraph.replace('\n', " ").contains(phrase))
+    });
+    assert!(
+        found,
+        "front matter rule missing: no paragraph of `### Authoring skills` in docs/development/task-workflow.md holds the three phrases"
+    );
+}
+
+/// The text of `relative`, a file of the repository root, read at run time; `None` when it cannot
+/// be read, as in the export of `tools/harness-cli` alone.
+fn repo_file(relative: &str) -> Option<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../..")
+        .join(relative);
+    fs::read_to_string(path).ok()
 }
 
 #[test]
@@ -25398,6 +27024,34 @@ fn a_repeated_stop_still_closes_the_turn() {
         .map(|row| row["kind"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(kinds, ["turn-start", "turn-end"]);
+}
+
+#[test]
+fn stop_does_not_repeat_an_identical_report() {
+    let mut r = Repo::new();
+    r.config["hooks"]["require_task"] = json!(true);
+    r.save();
+    let source = r.root.join("src/example.py");
+    prompt_start(&r, "repeat");
+    r.prepare();
+    fs::write(&source, "# turn one\n").unwrap();
+    let first = stop_hook(&r, "repeat").expect("the first report of a missing set must block");
+    // Second turn, same missing set: the engineer has seen it, so the turn ends.
+    prompt_start(&r, "repeat");
+    fs::write(&source, "# turn two\n").unwrap();
+    assert_eq!(
+        stop_hook(&r, "repeat"),
+        None,
+        "an identical report was repeated; first report: {first}"
+    );
+    // Third turn, changed set (the plan is regenerated, so it is no longer stale): block again.
+    prompt_start(&r, "repeat");
+    fs::write(&source, "# turn three\n").unwrap();
+    r.replan();
+    assert!(
+        stop_hook(&r, "repeat").is_some(),
+        "a changed missing set must block once"
+    );
 }
 
 #[test]
@@ -26078,7 +27732,7 @@ fn codex_hooks_template_names_every_hook_word() {
     assert_eq!(keys, ["hooks"], "the template holds only the hooks object");
     for (event, word) in CODEX_HOOK_WORDS {
         let entries = template["hooks"][event].as_array().expect(event);
-        let command = format!("HARNESS_CLIENT=codex bash \"<launcher>\" hook {word}");
+        let command = format!("bash \"<launcher>\" --client codex hook {word}");
         for entry in entries {
             let hooks = entry["hooks"].as_array().expect(event);
             assert!(!hooks.is_empty(), "{event}");
@@ -26096,6 +27750,10 @@ fn codex_hooks_template_names_every_hook_word() {
     );
     for event in ["PreToolUse", "PostToolUse"] {
         let matcher = template["hooks"][event][0]["matcher"].as_str().unwrap();
+        // `*` matches every tool, the four judged ones included.
+        if matcher == "*" && event == "PostToolUse" {
+            continue;
+        }
         for tool in [
             "Bash",
             "apply_patch",
@@ -26239,12 +27897,12 @@ fn cursor_answer(o: &Output) -> Value {
     values[0].clone()
 }
 
-/// Reason of a Cursor `preToolUse` denial; none for `permission: allow`.
+/// Reason of a Cursor `preToolUse` denial; none for an empty answer.
 fn cursor_denial(o: &Output) -> Option<String> {
     let answer = cursor_answer(o);
     match answer["permission"].as_str() {
         Some("deny") => Some(answer["agent_message"].as_str().unwrap().to_owned()),
-        Some("allow") => None,
+        None if answer == json!({}) => None,
         _ => panic!("no permission: {answer}"),
     }
 }
@@ -26297,7 +27955,7 @@ fn cursor_subagent_call_is_judged_with_the_role_of_its_task() {
         "pre-tool",
         json!({"hook_event_name":"preToolUse","tool_name":"Task","tool_use_id":"task-1","tool_input":{"subagent_type":"writer","prompt":"p","description":"d","run_in_background":false}}),
     );
-    assert_eq!(cursor_answer(&task), json!({"permission":"allow"}));
+    assert_eq!(cursor_answer(&task), json!({}));
     assert!(cursor_denial(&cursor_write(&r, "src/example.py", Some("task-1"))).is_none());
     // A type stored at the start of the subagent: a read-only role may not write.
     let started = cursor_hook(
@@ -26348,7 +28006,7 @@ fn cursor_shell_command_is_denied_with_the_reason_of_claude() {
         "pre-tool",
         json!({"hook_event_name":"preToolUse","tool_name":"Shell","tool_use_id":"u2","tool_input":{"command":"git status --short","cwd":"","timeout":30000}}),
     );
-    assert_eq!(cursor_answer(&allowed), json!({"permission":"allow"}));
+    assert_eq!(cursor_answer(&allowed), json!({}));
     // A deletion is judged as a shell command.
     let deleted = cursor_hook(
         &r,
@@ -26410,6 +28068,36 @@ fn cursor_session_start_prompt_and_stop_answer_in_the_words_of_cursor() {
         json!({"followup_message":reason})
     );
     assert!(stop("cu1", 0).stdout.is_empty());
+}
+
+/// A pre-tool call that no rule denies is answered without a permission decision: Cursor gets an
+/// empty object, Claude and Codex get no `allow` or `ask`.
+#[test]
+fn no_denial_becomes_an_empty_answer() {
+    let r = Repo::new();
+    let file = r.root.join("README.md");
+    let cursor = cursor_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"preToolUse","tool_name":"Read","tool_use_id":"u1","tool_input":{"file_path":file}}),
+    );
+    assert_eq!(cursor_answer(&cursor), json!({}));
+    let claude = r.hook(
+        "pre-tool",
+        json!({"tool_name":"Read","tool_input":{"file_path":file}}),
+    );
+    let codex = codex_hook(
+        &r,
+        "pre-tool",
+        json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_use_id":"u2","tool_input":{"file_path":file}}),
+    );
+    for (client, o) in [("claude", &claude), ("codex", &codex)] {
+        assert!(o.status.success(), "{client}");
+        for v in stdout_values(o) {
+            let decision = &v["hookSpecificOutput"]["permissionDecision"];
+            assert!(decision != "allow" && decision != "ask", "{client}: {v}");
+        }
+    }
 }
 
 /// Write a Cursor subagent transcript whose last assistant text is `text`, where Cursor keeps it
@@ -26583,11 +28271,12 @@ fn claude_adapter_does_not_judge_cursor_input() {
 }
 
 /// The hook words a Cursor installation registers.
-const CURSOR_HOOK_WORDS: [(&str, &str); 8] = [
+const CURSOR_HOOK_WORDS: [(&str, &str); 9] = [
     ("sessionStart", "session-start"),
     ("beforeSubmitPrompt", "prompt-start"),
     ("preToolUse", "pre-tool"),
     ("postToolUse", "post-edit"),
+    ("postToolUseFailure", "tool-failure"),
     ("stop", "stop"),
     ("subagentStart", "subagent-start"),
     ("subagentStop", "subagent-stop"),
@@ -26605,7 +28294,7 @@ fn cursor_hooks_template_names_every_hook_word() {
     for (event, _) in CURSOR_HOOK_WORDS {
         let entries = template["hooks"][event].as_array().expect(event);
         assert_eq!(entries.len(), 1, "{event}");
-        let command = "env HARNESS_CLIENT=cursor bash \"<launcher>\" hook event";
+        let command = "bash \"<launcher>\" --client cursor hook event";
         assert_eq!(entries[0]["command"], command, "{event}");
         let fail_closed = entries[0].get("failClosed").cloned();
         if event == "preToolUse" {
@@ -26617,6 +28306,153 @@ fn cursor_hooks_template_names_every_hook_word() {
     assert_eq!(
         template["hooks"].as_object().unwrap().len(),
         CURSOR_HOOK_WORDS.len()
+    );
+}
+
+/// Every hook command of a client template starts with `bash`, holds no `env` and no `NAME=value`
+/// prefix, and names its client with `--client`.
+#[test]
+fn hooks_templates_register_bash_with_the_client_argument() {
+    let cursor: Value =
+        serde_json::from_str(include_str!("../../../docs/cursor-hooks.example.json")).unwrap();
+    for (event, _) in CURSOR_HOOK_WORDS {
+        let entries = cursor["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        let command = entries[0]["command"].as_str().expect(event);
+        assert_eq!(
+            command, "bash \"<launcher>\" --client cursor hook event",
+            "{event}"
+        );
+        assert!(command.starts_with("bash "), "{event}");
+        assert!(!command.contains("env "), "{event}");
+        assert!(!command.contains("HARNESS_CLIENT="), "{event}");
+        let fail_closed = entries[0].get("failClosed").cloned();
+        let expected = (event == "preToolUse").then_some(json!(true));
+        assert_eq!(fail_closed, expected, "{event}");
+    }
+    assert_eq!(
+        cursor["hooks"].as_object().unwrap().len(),
+        CURSOR_HOOK_WORDS.len()
+    );
+    let codex: Value =
+        serde_json::from_str(include_str!("../../../docs/codex-hooks.example.json")).unwrap();
+    for (event, word) in CODEX_HOOK_WORDS {
+        let entries = codex["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        let hooks = entries[0]["hooks"].as_array().expect(event);
+        assert_eq!(hooks.len(), 1, "{event}");
+        assert_eq!(hooks[0]["type"], "command", "{event}");
+        let command = hooks[0]["command"].as_str().expect(event);
+        assert_eq!(
+            command,
+            format!("bash \"<launcher>\" --client codex hook {word}"),
+            "{event}"
+        );
+        assert!(command.starts_with("bash "), "{event}");
+        assert!(!command.contains("env "), "{event}");
+        assert!(!command.contains("HARNESS_CLIENT="), "{event}");
+    }
+    assert_eq!(
+        codex["hooks"].as_object().unwrap().len(),
+        CODEX_HOOK_WORDS.len()
+    );
+}
+
+/// A hooks file written for the earlier registration keeps selecting the client, and `self-check`
+/// counts the earlier and the new command text alike.
+#[test]
+fn earlier_registration_text_still_selects_the_client_and_is_counted() {
+    for text in [
+        "env HARNESS_CLIENT=cursor bash \"tools/harness.sh\" hook event",
+        "bash \"tools/harness.sh\" --client cursor hook event",
+    ] {
+        let r = Repo::new();
+        let mut hooks = serde_json::Map::new();
+        for (event, _) in CURSOR_HOOK_WORDS {
+            hooks.insert(event.to_owned(), json!([{ "command": text }]));
+        }
+        fs::create_dir_all(r.root.join(".cursor")).unwrap();
+        fs::write(
+            r.root.join(".cursor/hooks.json"),
+            json!({"version": 1, "hooks": hooks}).to_string(),
+        )
+        .unwrap();
+        let o = r
+            .command()
+            .arg("self-check")
+            .env("HARNESS_CLIENT", "cursor")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let report = json_out(&o);
+        assert_eq!(report["client"], "cursor", "{text}");
+        for (event, _) in CURSOR_HOOK_WORDS {
+            assert_eq!(
+                report["hooks"][event]["configured"], true,
+                "{text}: {event}: {report}"
+            );
+        }
+    }
+    for earlier in [true, false] {
+        let r = Repo::new();
+        let mut hooks = serde_json::Map::new();
+        for (event, word) in CODEX_HOOK_WORDS {
+            let text = if earlier {
+                format!("HARNESS_CLIENT=codex bash \"tools/harness.sh\" hook {word}")
+            } else {
+                format!("bash \"tools/harness.sh\" --client codex hook {word}")
+            };
+            hooks.insert(
+                event.to_owned(),
+                json!([{"hooks": [{"type": "command", "command": text}]}]),
+            );
+        }
+        fs::create_dir_all(r.root.join(".codex")).unwrap();
+        fs::write(
+            r.root.join(".codex/hooks.json"),
+            json!({ "hooks": hooks }).to_string(),
+        )
+        .unwrap();
+        let o = r
+            .command()
+            .arg("self-check")
+            .env("HARNESS_CLIENT", "codex")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let report = json_out(&o);
+        assert_eq!(report["client"], "codex", "earlier: {earlier}");
+        for (event, _) in CODEX_HOOK_WORDS {
+            assert_eq!(
+                report["hooks"][event]["configured"], true,
+                "earlier: {earlier}: {event}: {report}"
+            );
+        }
+    }
+}
+
+/// The install and reference documents show the `--client` registration and the Windows
+/// prerequisite, and no longer present the inline assignment as the way to register a hook.
+#[test]
+fn install_documents_show_the_client_argument_registration() {
+    let install = include_str!("../../../docs/install.md");
+    let reference = include_str!("../../../docs/reference.md");
+    for needle in [
+        "--client cursor",
+        "--client codex",
+        "On Windows, bash and jq must be on the search path of the shell that the client uses for hooks.",
+    ] {
+        assert!(install.contains(needle), "install.md lacks: {needle}");
+    }
+    for stale in [
+        "env HARNESS_CLIENT=cursor",
+        "Every command starts with `HARNESS_CLIENT=codex`",
+    ] {
+        assert!(!install.contains(stale), "install.md still holds: {stale}");
+    }
+    assert!(
+        reference.contains("--client"),
+        "reference.md lacks --client"
     );
 }
 
@@ -26782,7 +28618,7 @@ fn cursor_hook_event_answers_as_the_word_of_the_event_name() {
     // Guard: the fixture makes the events answer, so the comparison below compares something.
     assert!(words[0].0.contains("additional_context"), "{words:?}");
     assert!(words[2].0.contains("\"permission\":\"deny\""), "{words:?}");
-    assert!(words[3].0.contains("\"permission\":\"allow\""), "{words:?}");
+    assert_eq!(words[3].0.trim(), "{}", "{words:?}");
     assert!(words[7].0.contains("followup_message"), "{words:?}");
     assert!(words.iter().all(|(_, code)| *code == Some(0)), "{words:?}");
     assert!(
@@ -26993,6 +28829,694 @@ fn cursor_self_check_counts_the_one_command_and_the_word_of_the_event() {
         assert_eq!(
             report["hooks"][event]["configured"], configured,
             "{event}: {report}"
+        );
+    }
+}
+
+/// A trimmed copy of the Anthropic price page, with the table that the cost section reads.
+#[cfg(unix)]
+const ANTHROPIC_PAGE: &str = "# Pricing\n\n## Model pricing\n\n| Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens |\n|---|---|---|---|---|---|\n| Claude Sonnet 5.5 | $2.00 / MTok | $2.50 / MTok | $4.00 / MTok | $0.10 / MTok | $10.00 / MTok |\n\n## Cloud platform pricing\n\nNothing to read here.\n";
+/// The address that the Claude Code price source declares.
+#[cfg(unix)]
+const ANTHROPIC_URL: &str = "https://platform.claude.com/docs/en/about-claude/pricing.md";
+
+/// A folder with a program named `curl`. It runs `body` in `sh`; the page fixture is the file
+/// `page.txt` beside it, and `args.log` collects the arguments of every call when the body logs
+/// them. The folder is put first on the PATH of the fixture's calls.
+#[cfg(unix)]
+fn fake_curl(r: &mut Repo, body: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("page.txt"), ANTHROPIC_PAGE).unwrap();
+    let program = dir.path().join("curl");
+    fs::write(
+        &program,
+        format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{body}\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    r.path_prefix = Some(harness_core::paths::canonicalize(dir.path()).unwrap());
+    dir
+}
+
+/// Program body of a `curl` that prints the page fixture.
+#[cfg(unix)]
+const CURL_PRINTS_PAGE: &str = "cat \"$here/page.txt\"";
+/// Program body of a `curl` that logs its arguments and prints the page fixture.
+#[cfg(unix)]
+const CURL_LOGS_AND_PRINTS_PAGE: &str =
+    "printf '%s\\n' \"$@\" >> \"$here/args.log\"\ncat \"$here/page.txt\"";
+
+/// A task `fixture` with usage of one model of Claude Code, `claude-sonnet-5-5`, in its window.
+#[cfg(unix)]
+fn draft_with_sonnet_usage(r: &Repo) -> PathBuf {
+    let dir = opened_draft(r, "fixture");
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let line = usage_line("msg_1", None, 40, "one").replace("model-a", "claude-sonnet-5-5");
+    fs::write(&transcript, line).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+    dir
+}
+
+/// Verify, review and complete the active task, so that its outcome can be written.
+#[cfg(unix)]
+fn complete_active_task(r: &Repo) {
+    let v = r.call(&["task-verify"]);
+    assert!(v.status.success(), "{}", String::from_utf8_lossy(&v.stderr));
+    r.approve("general");
+    r.approve("compatibility");
+    let done = r.call(&["complete"]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stdout)
+    );
+}
+
+/// Archive the active task `fixture` and return the stored entry.
+#[cfg(unix)]
+fn archived_entry(r: &Repo) -> Value {
+    complete_active_task(r);
+    let summary = r.root.join(".git/harness/outcome.md");
+    fs::write(&summary, "# Done").unwrap();
+    let o = r.call(&[
+        "task-archive",
+        "--id",
+        "fixture",
+        "--summary",
+        summary.to_str().unwrap(),
+    ]);
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    history_entry(r, json_out(&o)["entry"].as_str().unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn task_outcome_shows_cost_from_the_fetched_page() {
+    let mut r = Repo::new();
+    let _curl = fake_curl(&mut r, CURL_PRINTS_PAGE);
+    draft_with_sonnet_usage(&r);
+    complete_active_task(&r);
+    let text = outcome_text(&r.call(&["task-outcome", "--id", "fixture"]));
+    assert!(text.contains("## Cost"), "cost section missing: {text}");
+    assert!(
+        text.contains("claude-sonnet-5-5 (claude-code)"),
+        "cost section missing the model: {text}"
+    );
+    assert!(
+        text.contains("- Total: $"),
+        "cost section missing the total: {text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn price_address_ignores_the_environment() {
+    let mut r = Repo::new();
+    let curl = fake_curl(&mut r, CURL_LOGS_AND_PRINTS_PAGE);
+    draft_with_sonnet_usage(&r);
+    complete_active_task(&r);
+    let o = r
+        .command()
+        .args(["task-outcome", "--id", "fixture"])
+        .env(
+            "HARNESS_PRICE_URL",
+            "https://example.invalid/environment.md",
+        )
+        .env("PRICE_URL", "https://example.invalid/price.md")
+        .output()
+        .unwrap();
+    outcome_text(&o);
+    let log = fs::read_to_string(curl.path().join("args.log")).unwrap_or_default();
+    let addresses: Vec<&str> = log.lines().filter(|l| l.starts_with("https://")).collect();
+    assert_eq!(
+        addresses,
+        [ANTHROPIC_URL],
+        "address changed by environment or never fetched; arguments: {log:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn task_archive_stores_the_cost_record() {
+    use sha2::{Digest, Sha256};
+    let mut r = Repo::new();
+    let _curl = fake_curl(&mut r, CURL_PRINTS_PAGE);
+    draft_with_sonnet_usage(&r);
+    let entry = archived_entry(&r);
+    let digest = format!("{:x}", Sha256::digest(ANTHROPIC_PAGE.as_bytes()));
+    assert_eq!(
+        entry["cost"]["sources"][0]["sha256"],
+        json!(digest),
+        "cost record missing the digest of the page: {entry}"
+    );
+    assert_eq!(
+        entry["cost"]["models"][0]["status"], "priced",
+        "cost record missing a priced model: {entry}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn task_archive_succeeds_without_network() {
+    let mut r = Repo::new();
+    let _curl = fake_curl(&mut r, "exit 6");
+    draft_with_sonnet_usage(&r);
+    let entry = archived_entry(&r);
+    assert_eq!(
+        entry["cost"]["models"][0]["status"], "no-network",
+        "archive failed without network or stored no cost record: {entry}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn old_entry_without_cost_still_renders_and_schema_lists_cost() {
+    // A task with no usage in its window is archived with no `cost`, as an old entry is.
+    let mut r = Repo::new();
+    let _curl = fake_curl(&mut r, CURL_PRINTS_PAGE);
+    opened_draft(&r, "fixture");
+    let entry = archived_entry(&r);
+    assert!(entry.get("cost").is_none(), "{entry}");
+    let stats = json_out(&r.call(&["task-stats", "--id", "fixture"]));
+    assert_eq!(stats["archived"], true, "{stats}");
+    assert!(stats.get("cost").is_none(), "{stats}");
+
+    let schema = json_out(&r.call(&["schema", "--name", "task-stats", "--json"]));
+    let schema = &schema["schema"];
+    assert!(
+        schema["properties"]["cost"].is_object(),
+        "schema lacks cost: {}",
+        schema["properties"]
+    );
+    assert!(
+        schema["$defs"]["usage"]["properties"]["by_model_client"].is_object(),
+        "schema lacks cost: no by_model_client in the usage definition"
+    );
+}
+
+/// An assistant transcript line of the request `id`, with usage and the content `blocks`.
+fn assistant_with_tools(id: &str, blocks: Value) -> String {
+    let line = json!({"type":"assistant","sessionId":"s1","message":{"id":id,"model":"model-a","role":"assistant","content":blocks,"usage":{"input_tokens":3,"output_tokens":40,"cache_read_input_tokens":100,"cache_creation_input_tokens":7,"service_tier":"standard"}}});
+    format!("{line}\n")
+}
+
+/// A user transcript line that holds the `tool_result` blocks `blocks`.
+fn user_with_results(blocks: Value) -> String {
+    let line = json!({"type":"user","sessionId":"s1","message":{"role":"user","content":blocks}});
+    format!("{line}\n")
+}
+
+/// An `attachment` transcript line of type `nested_memory`.
+fn nested_memory_line(path: &Value, content: &str) -> String {
+    let line = json!({"type":"attachment","sessionId":"s1","attachment":{"type":"nested_memory","path":path,"content":content}});
+    format!("{line}\n")
+}
+
+/// The `tool` rows of the ledger with the tool-use id `id`, merged into one object.
+fn tool_call_rows(r: &Repo, id: &str) -> Value {
+    let mut merged = serde_json::Map::new();
+    for row in ledger_kind(r, "tool") {
+        if row["tool_use_id"] == id {
+            for (key, value) in row.as_object().into_iter().flatten() {
+                merged.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Value::Object(merged)
+}
+
+#[test]
+fn stop_hook_stores_tool_rows_without_any_text() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let result = format!("SECRETRESULT{}", "z".repeat(1988));
+    let mut text = assistant_with_tools(
+        "m1",
+        json!([
+            {"type":"tool_use","id":"u1","name":"Bash","input":{"command":"cat /etc/zzsecretfile"}},
+            {"type":"tool_use","id":"u2","name":"Skill","input":{"skill":"intent-authoring"}},
+            {"type":"tool_use","id":"u3","name":"Read","input":{"file_path":r.root.join("AGENTS.md")}},
+            {"type":"tool_use","id":"u4","name":"Read","input":{"file_path":"/tmp/zzdir/x"}},
+            {"type":"tool_use","id":"u5","name":"Bash","input":{"command":"bash tools/harness.sh verify --profile zzprofile"}},
+            {"type":"tool_use","id":"u6","name":"Bash","input":{"command":"ls zzlisting"}},
+        ]),
+    );
+    text.push_str(&user_with_results(json!([
+        {"type":"tool_result","tool_use_id":"u1","is_error":true,"content":result},
+        {"type":"tool_result","tool_use_id":"u2","content":"ok"},
+        {"type":"tool_result","tool_use_id":"u3","content":[{"type":"text","text":"abc"},{"type":"text","text":"de"}]},
+    ])));
+    fs::write(&transcript, text).unwrap();
+    let o = r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    assert_eq!(o.status.code(), Some(0));
+
+    let call = |id: &str| tool_call_rows(&r, id);
+    let bash = call("u1");
+    assert!(
+        bash["tool"] == "Bash"
+            && bash["message_id"] == "m1"
+            && bash["result_bytes"] == 2000
+            && bash["error"] == true
+            && bash.get("harness_command").is_none()
+            && bash["client"] == "claude-code"
+            && bash["session"] == "s1",
+        "tool rows missing: {bash}"
+    );
+    let skill = call("u2");
+    assert!(
+        skill["tool"] == "Skill"
+            && skill["skill"] == "intent-authoring"
+            && skill["result_bytes"] == 2
+            && skill["error"] == false,
+        "tool rows missing: {skill}"
+    );
+    let read = call("u3");
+    assert!(
+        read["tool"] == "Read" && read["path"] == "AGENTS.md" && read["result_bytes"] == 5,
+        "tool rows missing: {read}"
+    );
+    assert_eq!(call("u4")["path"], "other", "tool rows missing: u4");
+    assert_eq!(
+        call("u5")["harness_command"],
+        "verify",
+        "tool rows missing: u5"
+    );
+    let shell = call("u6");
+    assert!(
+        shell["tool"] == "Bash" && shell.get("harness_command").is_none(),
+        "tool rows missing: {shell}"
+    );
+    let ledger = fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl")).unwrap();
+    for text in [
+        "zzsecretfile",
+        "SECRETRESULT",
+        "zzprofile",
+        "zzlisting",
+        "zzdir",
+        "/tmp",
+        r.root.to_str().unwrap(),
+    ] {
+        assert!(
+            !ledger.contains(text),
+            "tool rows missing: the ledger holds text `{text}`:\n{ledger}"
+        );
+    }
+}
+
+#[test]
+fn stop_hook_stores_instruction_rows_for_nested_memory() {
+    let r = Repo::new();
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let mut text = nested_memory_line(
+        &json!(r.root.join(".claude/rules/40-instruction-files.md")),
+        "hello",
+    );
+    text.push_str(&nested_memory_line(
+        &json!("/tmp/zzdir/x.md"),
+        "secret text!",
+    ));
+    // A nested memory without a path gives no row.
+    text.push_str(&nested_memory_line(&Value::Null, "no path"));
+    fs::write(&transcript, text).unwrap();
+    r.hook(
+        "stop",
+        json!({"session_id":"s1","transcript_path":transcript}),
+    );
+    let rows = ledger_kind(&r, "instruction");
+    let found: Vec<(Value, Value)> = rows
+        .iter()
+        .map(|row| (row["path"].clone(), row["result_bytes"].clone()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (json!(".claude/rules/40-instruction-files.md"), json!(5)),
+            (json!("other"), json!(12))
+        ],
+        "instruction rows missing: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row["client"] == "claude-code" && row["session"] == "s1"),
+        "instruction rows missing: {rows:?}"
+    );
+    let ledger = fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl")).unwrap();
+    assert!(
+        !ledger.contains("secret text") && !ledger.contains("zzdir"),
+        "instruction rows missing: the ledger holds text:\n{ledger}"
+    );
+}
+
+#[test]
+fn stop_hook_ignores_hostile_tool_blocks_and_keeps_its_answer() {
+    let run = |hostile: bool| {
+        let r = Repo::new();
+        let folder = tempfile::tempdir().unwrap();
+        let transcript = folder.path().join("s1.jsonl");
+        let text = if hostile {
+            let mut text = assistant_with_tools(
+                "msg_1",
+                json!([
+                    {"type":"tool_use","name":"Bash","input":{"command":"ls"}},
+                    {"type":"tool_use","id":"n1","name":7,"input":{}},
+                    {"type":"tool_use","id":9,"name":"Read","input":{}},
+                    "not a block",
+                    {"type":"tool_use","id":"ok1","name":"Read","input":{"file_path":"AGENTS.md"}},
+                ]),
+            );
+            text.push_str(&user_with_results(json!([
+                {"type":"tool_result"},
+                {"type":"tool_result","tool_use_id":7,"content":"x"},
+            ])));
+            text.push_str("{{ not json\n");
+            text
+        } else {
+            usage_line("msg_1", None, 40, "answer")
+        };
+        fs::write(&transcript, text).unwrap();
+        let o = r.hook(
+            "stop",
+            json!({"session_id":"s1","transcript_path":transcript}),
+        );
+        let tools = ledger_kind(&r, "tool");
+        (o.status.code(), o.stdout, tools, ledger_kind(&r, "usage"))
+    };
+    let (clean_code, clean_out, clean_tools, clean_usage) = run(false);
+    let (code, out, tools, usage) = run(true);
+    assert!(
+        clean_tools.is_empty()
+            && (code, &out) == (clean_code, &clean_out)
+            && usage.len() == clean_usage.len(),
+        "hostile block not ignored: code {code:?} stdout {} versus {clean_code:?} {}",
+        String::from_utf8_lossy(&out),
+        String::from_utf8_lossy(&clean_out)
+    );
+    let ids: Vec<&str> = tools
+        .iter()
+        .filter_map(|row| row["tool_use_id"].as_str())
+        .collect();
+    // Only the valid call gives a row.
+    assert_eq!(ids, ["ok1"], "hostile block not ignored: rows {tools:?}");
+    assert_eq!(tools.len(), 1, "hostile block not ignored: rows {tools:?}");
+}
+
+#[test]
+fn codex_post_tool_use_records_every_tool_and_judges_only_the_old_ones() {
+    let mut r = Repo::new();
+    r.config["hooks"]["edit_actions"] = json!([{"suffixes":[".txt"],"argv":["git","rev-parse","--verify","refs/heads/absent-branch"]}]);
+    r.save();
+    fs::write(r.root.join("one.txt"), "1\n").unwrap();
+    // A tool that the edit checks never ran for: a row, no answer, even with a file path.
+    let plan = codex_hook(
+        &r,
+        "post-edit",
+        json!({"hook_event_name":"PostToolUse","tool_name":"update_plan","tool_use_id":"p1","tool_input":{"file_path":r.root.join("one.txt")},"tool_response":"Done"}),
+    );
+    let patch = codex_hook(
+        &r,
+        "post-edit",
+        json!({"hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_use_id":"a1","tool_input":{"command":"*** Begin Patch\n*** Update File: one.txt\n@@\n-1\n+3\n*** End Patch\n"},"tool_response":"Done"}),
+    );
+    let shell = codex_hook(
+        &r,
+        "post-edit",
+        json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"b1","tool_input":{"command":"bash tools/harness.sh verify --profile zzprofile"},"tool_response":"ok"}),
+    );
+    let rows = ledger_kind(&r, "tool");
+    let names: Vec<&str> = rows.iter().filter_map(|row| row["tool"].as_str()).collect();
+    assert_eq!(
+        names,
+        ["update_plan", "apply_patch", "Bash"],
+        "codex post tool use wrong: rows {rows:?}"
+    );
+    assert!(
+        rows[0]["tool_use_id"] == "p1"
+            && rows[0]["turn_id"] == "t1"
+            && rows[0]["result_bytes"] == 4
+            && rows[0]["client"] == "codex"
+            && rows[2]["harness_command"] == "verify",
+        "codex post tool use wrong: rows {rows:?}"
+    );
+    assert!(
+        !fs::read_to_string(r.root.join(".git/harness/measure/ledger.jsonl"))
+            .unwrap()
+            .contains("zzprofile"),
+        "codex post tool use wrong: command text stored"
+    );
+    for (name, o) in [("update_plan", &plan), ("Bash", &shell)] {
+        assert!(
+            o.status.success() && o.stdout.is_empty(),
+            "codex post tool use wrong: {name} answered: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+    }
+    // The patch is judged as before.
+    assert!(patch.status.success());
+    let values = stdout_values(&patch);
+    assert_eq!(
+        values.len(),
+        1,
+        "codex post tool use wrong: patch answer {}",
+        String::from_utf8_lossy(&patch.stdout)
+    );
+    assert!(
+        values[0]["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|context| context.contains("Edit check 0")),
+        "codex post tool use wrong: patch answer {}",
+        values[0]
+    );
+}
+
+/// The matchers of a Codex hooks document: the `matcher` of the first entry of `event`.
+fn codex_matcher(document: &Value, event: &str) -> Option<String> {
+    document["hooks"][event][0]["matcher"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+#[test]
+fn codex_hook_files_register_post_tool_use_for_every_tool() {
+    const TOOLS: &str = "Bash|apply_patch|spawn_agent|collaborationspawn_agent";
+    let mut files = vec![(
+        "codex-hooks.example.json",
+        include_str!("../../../docs/codex-hooks.example.json").to_owned(),
+    )];
+    // The repository file is not part of the `tools/harness-cli` export.
+    if let Some(text) = repo_file(".codex/hooks.json") {
+        files.push((".codex/hooks.json", text));
+    }
+    for (name, text) in files {
+        let document: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            codex_matcher(&document, "PostToolUse").as_deref(),
+            Some("*"),
+            "post tool use matcher wrong: {name}"
+        );
+        assert_eq!(
+            codex_matcher(&document, "PreToolUse").as_deref(),
+            Some(TOOLS),
+            "post tool use matcher wrong: {name}"
+        );
+    }
+    // The installation writes the same: `doctor --fix` of an empty checkout is covered by the
+    // repair test; here the file of this repository must be reported as fully registered.
+    let r = Repo::new();
+    fs::create_dir_all(r.root.join(".codex")).unwrap();
+    fs::write(
+        r.root.join(".codex/hooks.json"),
+        include_str!("../../../docs/codex-hooks.example.json")
+            .replace("<launcher>", "tools/harness.sh"),
+    )
+    .unwrap();
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "codex")
+        .output()
+        .unwrap();
+    let report = json_out(&o);
+    for (event, _) in CODEX_HOOK_WORDS {
+        assert_eq!(
+            report["hooks"][event]["configured"], true,
+            "post tool use matcher wrong: {event}: {report}"
+        );
+    }
+}
+
+#[test]
+fn cursor_registers_the_failure_event_and_it_decides_nothing() {
+    // The repository file is not part of the `tools/harness-cli` export.
+    if let Some(repo_text) = repo_file(".cursor/hooks.json") {
+        let document: Value = serde_json::from_str(&repo_text).unwrap();
+        assert_eq!(
+            document["hooks"]["postToolUseFailure"],
+            json!([{"command": "bash \"tools/harness.sh\" --client cursor hook event"}]),
+            "failure event wrong: .cursor/hooks.json registers no failure event"
+        );
+    }
+    let text = include_str!("../../../docs/cursor-hooks.example.json")
+        .replace("<launcher>", "tools/harness.sh");
+    let r = Repo::new();
+    fs::create_dir_all(r.root.join(".cursor")).unwrap();
+    fs::write(r.root.join(".cursor/hooks.json"), &text).unwrap();
+    let o = r
+        .command()
+        .arg("self-check")
+        .env("HARNESS_CLIENT", "cursor")
+        .output()
+        .unwrap();
+    let report = json_out(&o);
+    assert_eq!(
+        report["hooks"]["postToolUseFailure"]["configured"], true,
+        "failure event wrong: self-check does not know the event: {report}"
+    );
+    // The event stores a row with the error flag and makes no decision.
+    let o = cursor_hook(
+        &r,
+        "event",
+        json!({"hook_event_name":"postToolUseFailure","conversation_id":"c1","tool_name":"Shell","tool_use_id":"u1","failure_type":"error","duration":15,"tool_input":{"command":"bash tools/harness.sh verify --profile zzprofile"}}),
+    );
+    assert!(
+        o.status.code() == Some(0) && o.stdout.is_empty(),
+        "failure event wrong: code {:?} stdout {}",
+        o.status.code(),
+        String::from_utf8_lossy(&o.stdout)
+    );
+    let rows = ledger_kind(&r, "tool");
+    assert!(
+        rows.len() == 1
+            && rows[0]["tool"] == "Shell"
+            && rows[0]["tool_use_id"] == "u1"
+            && rows[0]["error"] == true
+            && rows[0]["duration_ms"] == 15
+            && rows[0]["harness_command"] == "verify"
+            && rows[0]["client"] == "cursor",
+        "failure event wrong: rows {rows:?}"
+    );
+    // The word of the event gives the same silent result.
+    let o = cursor_hook(
+        &r,
+        "tool-failure",
+        json!({"hook_event_name":"postToolUseFailure","tool_name":"Shell","tool_use_id":"u2","duration":3}),
+    );
+    assert!(
+        o.status.code() == Some(0) && o.stdout.is_empty(),
+        "failure event wrong: the word `tool-failure`"
+    );
+}
+
+#[test]
+fn task_stats_reports_the_token_splits_and_an_old_ledger_says_not_recorded() {
+    let r = Repo::new();
+    opened_draft(&r, "sp");
+    let folder = tempfile::tempdir().unwrap();
+    let transcript = folder.path().join("s1.jsonl");
+    let mut text = assistant_with_tools(
+        "m1",
+        json!([
+            {"type":"tool_use","id":"u1","name":"Bash","input":{"command":"bash tools/harness.sh verify --profile x"}},
+            {"type":"tool_use","id":"u2","name":"Read","input":{"file_path":r.root.join("AGENTS.md")}},
+            {"type":"tool_use","id":"u3","name":"Skill","input":{"skill":"intent-authoring"}},
+        ]),
+    );
+    text.push_str(&user_with_results(json!([
+        {"type":"tool_result","tool_use_id":"u1","content":"abc"},
+        {"type":"tool_result","tool_use_id":"u2","content":"defgh"},
+        {"type":"tool_result","tool_use_id":"u3","content":"ok"},
+    ])));
+    text.push_str(&usage_line("m2", None, 9, "next"));
+    fs::write(&transcript, text).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+
+    let stats = json_out(&r.call(&["task-stats", "--id", "sp"]));
+    let splits = &stats["usage"]["splits"];
+    assert_eq!(splits["available"], true, "splits missing: {stats}");
+    for name in [
+        "by_tool",
+        "by_harness_command",
+        "by_skill",
+        "by_instruction",
+    ] {
+        assert!(
+            splits[name]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
+            "splits missing: {name}: {stats}"
+        );
+    }
+    for counter in [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ] {
+        let sum: u64 = splits["by_tool"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|element| element[counter].as_u64())
+            .sum();
+        assert_eq!(
+            Some(sum),
+            stats["usage"]["totals"][counter].as_u64(),
+            "splits missing: {counter} does not add up: {stats}"
+        );
+    }
+    assert_matches_schema(&r, "task-stats", &stats);
+
+    // A ledger of only usage rows: the splits are not available, and the usage is as before.
+    let r = Repo::new();
+    opened_draft(&r, "old");
+    let transcript = folder.path().join("old.jsonl");
+    fs::write(&transcript, usage_line("m1", None, 5, "one")).unwrap();
+    let data = json!({"session_id":"s1","transcript_path":transcript});
+    r.hook("prompt-start", data.clone());
+    r.hook("stop", data);
+    let stats = json_out(&r.call(&["task-stats", "--id", "old"]));
+    assert_eq!(stats["usage"]["available"], true, "splits missing: {stats}");
+    assert_eq!(
+        stats["usage"]["splits"],
+        json!({"available":false,"reason":"no tool rows inside the task's time window"}),
+        "splits missing: {stats}"
+    );
+    assert_matches_schema(&r, "task-stats", &stats);
+}
+
+#[test]
+fn workflow_and_install_notes_describe_the_token_splits() {
+    let install = include_str!("../../../docs/install.md");
+    // The workflow document is not part of the `tools/harness-cli` export.
+    if let Some(workflow) = repo_file("docs/development/task-workflow.md") {
+        assert!(
+            workflow.contains("Where tokens went"),
+            "notes lack the splits: task-workflow.md does not name `Where tokens went`"
+        );
+        assert!(
+            !workflow.contains("no tokens per skill, tool, instruction file"),
+            "notes lack the splits: task-workflow.md still says that no tokens per tool, skill or instruction file are recorded"
+        );
+    }
+    for needle in ["postToolUseFailure", "matcher `*`"] {
+        assert!(
+            install.contains(needle),
+            "notes lack the splits: install.md lacks `{needle}`"
         );
     }
 }

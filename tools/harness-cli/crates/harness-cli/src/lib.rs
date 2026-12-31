@@ -1,5 +1,14 @@
 //! Application assembly only: the single executable installs adapters around the shared engine.
 mod language;
+/// The project hooks files that `doctor` reports and repairs: Cursor and Codex.
+static HOOKS_SETUPS: [&dyn harness_core::extensions::HooksSetup; 2] =
+    [&harness_client_cursor::HOOKS, &harness_client_codex::HOOKS];
+/// The price source of every client, which the cost section of an outcome reads.
+static PRICE_SETUPS: [&dyn harness_core::extensions::PriceSetup; 3] = [
+    &harness_client_claude::PRICES,
+    &harness_client_codex::PRICES,
+    &harness_client_cursor::PRICES,
+];
 /// Assemble the shared engine, built-in languages, client adapter and optional project extension.
 pub fn entry() {
     let client: &'static dyn harness_core::extensions::ClientAdapter =
@@ -18,6 +27,8 @@ pub fn entry() {
     let setup = harness_core::extensions::install(harness_core::extensions::Services {
         languages: &language::LANGUAGES,
         client,
+        hooks: &HOOKS_SETUPS,
+        prices: &PRICE_SETUPS,
     });
     if let Err(e) = setup {
         eprintln!("BLOCKED: {e}");

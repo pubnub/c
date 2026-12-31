@@ -315,7 +315,7 @@ pub(super) fn write(root: &Path, c: &Config, args: &[String]) -> Result<i32> {
         )
         .into());
     }
-    let mut review = json!({"run_id":record.run_id,"source_fingerprint":record.fingerprint,"scope":scope,"status":status,"findings":findings,"plan_hash":current["plan_hash"],"task_hash":current["task_hash"]});
+    let mut review = json!({"run_id":record.run_id,"source_fingerprint":record.fingerprint,"client":crate::extensions::client().name(),"scope":scope,"status":status,"findings":findings,"plan_hash":current["plan_hash"],"task_hash":current["task_hash"]});
     // A review of a handed-over patch records which patch it saw; `complete` compares it later.
     let dir = patch::task_dir(
         root,
@@ -662,6 +662,7 @@ mod tests {
             changed: vec![],
             stages: vec![],
             stale_binary: false,
+            client: String::new(),
         }
     }
 

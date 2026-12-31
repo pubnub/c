@@ -22,6 +22,7 @@ pub const COMMANDS: &[&str] = &[
     "task-red",
     "task-deviation",
     "task-attempt",
+    "task-retro",
     "paths",
     "task-history",
     "task-archive",
@@ -74,6 +75,7 @@ fn summary(command: &str) -> &'static str {
         "task-red" => "Record Red for the planned tests from one focused run, bound to the tree it ran on",
         "task-deviation" => "Record the deviation reviewer's verdict on the exact text of one deviations.md entry",
         "task-attempt" => "Record a repair approach, the diagnosis or an engineer extension; enforces two approaches, one diagnosis, one final attempt",
+        "task-retro" => "List the failure episodes of a task, or record the retrospective conclusion of one episode (what failed, what should have been done, a category, a target and an optional policy change); the outcome renders the conclusions",
         "paths" => "Locate runtime, the output folder, task drafts, and shared evidence",
         "task-history" => "List, read, or explicitly prune archived completions",
         "task-archive" => "Archive a successful current completion and its Markdown handoff",
@@ -141,6 +143,7 @@ fn output(command: &str) -> Value {
         "task-approve"=>("json",None,"Exit 0 means the approval was written to the task's approval record file (schema --name approval-records), never to task.json; it records the human's decision and approves nothing itself. Exit 2 means nothing was written"),
         "task-deviation"=>("text",Some("--json"),"Exit 0 means the stored reply of the deviation reviewer for the entry's current text was recorded (or was already); any verdict is recorded, and only an APPROVE of the current text lets an applied entry pass complete. Exit 2 means nothing was written"),
         "task-attempt"=>("text",Some("--json"),"Exit 0 means the approach, diagnosis or extension was recorded in the task's attempt record and attempts.md was rewritten, or --list printed the problems. Exit 1 is a refusal (the sequence does not accept the input now, the diagnosis reply is not valid, or the policy value repair_extensions refuses the extension) with the message on standard error; a missing diagnosis receipt exits 1 and records blocked. Exit 2 is a usage error"),
+        "task-retro"=>("text",Some("--json"),"Exit 0 means the conclusion of one episode was stored in the task's retro record (an earlier conclusion of the same episode is replaced), or --list printed the episodes of the task. Exit 2 is a refusal (an unknown episode, a value outside its limit, a missing option or a task without a timeline) with the message on standard error; nothing is stored. Only the text of the conclusion is stored; write no log line and no personal data"),
         "task-red"=>("json",None,"Exit 0 means every planned test has a valid Red entry in the task's Red record, or its P5 row is cannot-fail-first, or is already-satisfied with a valid green entry; 1 lists the tests without one in problems; 2 means nothing was written (unknown planned test, missing or unmatched --case, run missing or not bound to the tree now, task.json not in a direct child folder of the drafts root, plan approval absent or not current). It judges only the class and the named case, not whether the failure is the right one"),
         "complete"|"task-status"=>("json",None,"Exit 0 requires complete=true and missing=[]; no tests or reviews are executed"),
         "status"=>("json",None,"Exit 0 requires fresh=true for the requested profile and environment"),
@@ -171,7 +174,7 @@ fn output(command: &str) -> Value {
     out
 }
 /// Every name `schema --name` resolves; the contract test checks the runtime bundle against it.
-pub const SCHEMA_NAMES: [&str; 31] = [
+pub const SCHEMA_NAMES: [&str; 32] = [
     "repository",
     "request",
     "assessment",
@@ -203,6 +206,7 @@ pub const SCHEMA_NAMES: [&str; 31] = [
     "task-attempt",
     "prune",
     "task-stats",
+    "task-retro",
 ];
 /// Name of the `schema --name` document that describes a command's JSON result, when one exists.
 /// `inspect` is described for its tasks section; other sections are not covered by a schema.
@@ -228,6 +232,7 @@ pub fn schema_name(command: &str) -> Option<&'static str> {
         "task-deviation" => "task-deviation",
         "task-attempt" => "task-attempt",
         "task-stats" => "task-stats",
+        "task-retro" => "task-retro",
         _ => return None,
     })
 }
@@ -457,7 +462,11 @@ fn fields(command: &str) -> Option<Value> {
             ("stages[].failed", "integer", "Commands of this stage that exited nonzero"),
             ("events", "array<object>", "One row per task command: time_unix_ms, event, result, detail, session, client"),
             ("turns.available", "boolean", "False with a reason when no turn event of a client hook lies inside the task's time window"),
-            ("turns.by_stage[]", "object", "stage, agent_seconds (turns inside the stage's intervals) and waiting_seconds (the rest); in-progress is the time after the last command of a task that is not archived"),
+            ("turns.by_stage[]", "object", "stage, agent_seconds (turns inside the stage's intervals), tool_seconds (the tool calls with a duration inside the agent time, or null) and waiting_seconds (the rest); in-progress is the time after the last command of a task that is not archived"),
+            ("turns.tool_seconds", "number|null", "Tool time inside the agent time of the sessions that ran the task's commands; null when no tool row has a duration. It includes any wait for approval"),
+            ("episodes[]", "object", "id (KIND:SUBJECT:STARTED_AT_MS), kind (command, deviation, verify, repair, review, denial, tool-error), event, state, failures, reasons (fixed identifiers), times, tokens and agent_seconds of the window"),
+            ("episode_notes", "array<string>", "Episode kinds whose data is not recorded or could not be read; only when there are such kinds"),
+            ("retro", "array<object>|null", "Archived task only: the conclusions that task-retro stored, one per episode"),
             ("usage.available", "boolean", "False with a reason when no usage row lies inside the task's time window; never an estimate"),
             ("usage.totals", "object", "input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens; the same four in by_stage[], by_agent[] and by_model[]"),
             ("usage.coverage", "object", "clients and number of sessions that the rows come from, and whether subagent rows are among them"),
@@ -522,7 +531,7 @@ fn side_effects(command: &str) -> Vec<&'static str> {
             vec!["executes_tools", "writes_logs_or_evidence"]
         }
         "task-init" | "checkpoint" => vec!["writes_local_state", "writes_checkpoint_ref"],
-        "task-approve" | "task-red" | "task-deviation" | "task-attempt" => {
+        "task-approve" | "task-red" | "task-deviation" | "task-attempt" | "task-retro" => {
             vec!["writes_local_state"]
         }
         "task-plan" | "task-open" | "task-review" | "review-pack" | "review-record" => {
@@ -611,6 +620,33 @@ fn value_type(name: &str, command: &str) -> Value {
         "--reviewer-report" if command == "task-attempt" => {
             json!({"type":"string","note":"Agent id of one repair-diagnostician receipt; without it the newest receipt since the second failed approach is used."})
         }
+        "--list" if command == "task-retro" => {
+            json!({"type":"flag","note":"Print the id, kind, event and state of every episode of the task, and whether it has a conclusion; stores nothing."})
+        }
+        "--episode" if command == "task-retro" => {
+            json!({"type":"string","note":"Id of one episode of the task, as --list prints it (KIND:SUBJECT:STARTED_AT_MS). An unknown id is refused."})
+        }
+        "--failed" if command == "task-retro" => {
+            json!({"type":"string","note":"What failed: 1 to 400 characters on one line, without a control character. Write no log line and no personal data."})
+        }
+        "--should-have-been" if command == "task-retro" => {
+            json!({"type":"string","note":"What should have been done: 1 to 400 characters on one line, without a control character."})
+        }
+        "--category" if command == "task-retro" => {
+            json!({"type":"string","enum":["stale-binary","test-run-setup","test-defect","agent-deviation","enforcement-gap","cli-gap","wrong-instruction","missing-instruction","unclear-instruction"]})
+        }
+        "--target" if command == "task-retro" => {
+            json!({"type":"string","note":"none (default) or `PATH § HEADING`: a path of letters, digits, '.', '_', '-' and '/', then the heading of 1 to 120 characters."})
+        }
+        "--change-class" if command == "task-retro" => {
+            json!({"type":"string","enum":["none","applied","weakening"],"note":"none (default); applied or weakening need --change-file and --replay. A weakening change waits for the engineer."})
+        }
+        "--change-file" if command == "task-retro" => {
+            json!({"type":"string","note":"Path of the file the policy change touches; with --change-class applied or weakening."})
+        }
+        "--replay" if command == "task-retro" => {
+            json!({"type":"string","note":"How to replay the failure against the change: 1 to 400 characters on one line; with --change-class applied or weakening."})
+        }
         "--run" if command == "task-red" => {
             json!({"type":"string","note":"A focused verify run ID or an iterate report path; the run must carry tree_before and tree_after equal to the tree now."})
         }
@@ -686,6 +722,7 @@ pub fn command(command: &str) -> Result<Value> {
         "task-red" => &["--input", "--run"],
         "task-deviation" => &["--entry"],
         "task-attempt" => &["--input"],
+        "task-retro" => &["--id"],
         "task-archive" => &["--id", "--summary"],
         "task-outcome" | "task-stats" => &["--id"],
         "task-assess" => &["--input"],

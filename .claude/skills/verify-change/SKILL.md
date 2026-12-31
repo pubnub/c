@@ -98,11 +98,10 @@ old active task or dirty checkout is not authorization to expand the current req
    wrapper or real devices (owner: AGENTS.md § Reporting). Never invent evidence, user acceptance or
    token/cost savings.
 8. Archive only when the engineer requests it. Follow docs/development/task-workflow.md § After
-   acceptance and the `task-outcome` and `task-archive` sequence in AGENTS.md § Task workflow. The
-   outcome carries the `## Deviations` and `## Policy changes` sections. Before archiving: MUST read
-   docs/development/task-workflow.md § Completion history. Before proposing a policy or instruction
-   change from the task: MUST read docs/development/task-workflow.md § Retrospective and policy
-   repair.
+   acceptance and the `task-outcome` and `task-archive` sequence in AGENTS.md § Task workflow.
+   Before archiving: MUST read docs/development/task-workflow.md § Completion history. Before
+   proposing a policy or instruction change from the task: MUST read
+   docs/development/task-workflow.md § Retrospective and policy repair.
 9. Use task-verify --detach and one job wait JOB_ID for final verification, or verify --detach and
    progress --wait RUN for one lane. Do not filter output or poll temporary files. Incremental
    commits keep their staged/static hook; they do not trigger this final workflow. Milestone

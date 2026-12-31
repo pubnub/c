@@ -60,12 +60,14 @@ only when `complete` exits 0; otherwise name the unmet gap. Follow the verdict w
 summary of what changed and why. Include material interface, logic, and build-option changes, with
 the reason for each build-option change. Name each deviation and each Red exception, and for each
 repaired problem the number of approaches. Group affected files by purpose and put a long file list
-at the end. Include the four closing fields:
+at the end. Include the five closing fields:
 
 - public API/ABI/wrapper break: yes, no or uncertain, with evidence
 - behavior change, however small
 - validation run versus skipped or CI-pending
 - affected configurations (providers, profiles, targets)
+- tokens and estimated cost of the task, or "not recorded" / "not computed" (owner:
+  docs/development/task-workflow.md § Task cost report)
 
 A zero-test, fully skipped, blocked or unrun suite is a validation gap, never a pass. A green host
 build does not prove the C++ wrapper, another provider or a real device. Never invent token or cost
@@ -152,8 +154,9 @@ tools/harness-cli/docs/reference.md § Measurement).
   `complete`. Only `complete` exiting 0 is the final gate (owner: docs/development/task-workflow.md
   § Task-aware completion).
 - After `complete` exits 0, follow docs/development/task-workflow.md § After acceptance; when the
-  engineer asks to archive, run `task-outcome`, print the outcome to the console, then run
-  `task-archive`. Archive only on request.
+  engineer asks to archive, run `task-outcome`, append the coordinator's sections (owner:
+  docs/development/task-workflow.md § Completion history), print the outcome to the console, then
+  run `task-archive`. Archive only on request.
 - Preserve pre-existing edits and pass checkpoint and dirty-path information to every worker.
 - Before handing a change to a reviewer (reviewers have no shell, so the patch file comes from you):
   MUST read docs/development/agent-routing.md § Review handoff.

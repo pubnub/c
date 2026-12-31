@@ -14,6 +14,10 @@
       "minLength": 1,
       "description": "Identity of source inputs, configured environment/tools, policy and runner used for freshness checks."
     },
+    "client": {
+      "type": "string",
+      "description": "Name of the client adapter that produced the record; never compared."
+    },
     "scope": {
       "type": "string",
       "minLength": 1,

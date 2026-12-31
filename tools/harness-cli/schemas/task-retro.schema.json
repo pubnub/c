@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:task-retro:1",
+  "title": "Harness task-retro result",
+  "description": "Result of task-retro --json. --list prints the task and its failure episodes; a stored conclusion prints the task, the episode and how many conclusions the record holds. A refusal (exit 2) prints its message on standard error and nothing on standard output. The record is at <runtime>/records/retro/<task id>.json and only the harness writes it.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of this result."
+    },
+    "task_id": {
+      "type": "string",
+      "description": "Task id: the name of the folder that holds task.json."
+    },
+    "episodes": {
+      "type": "array",
+      "description": "With --list: the failure episodes of the task, in the order of task-stats.",
+      "items": {
+        "type": "object",
+        "description": "One episode of the task.",
+        "required": ["id", "kind", "event", "state", "concluded"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Episode id, KIND:SUBJECT:STARTED_AT_MS; the value of --episode."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Episode kind: command, deviation, verify, repair, review, denial or tool-error."
+          },
+          "event": {
+            "type": "string",
+            "description": "The task command, profile, repair loop and item, review scope or tool of the episode."
+          },
+          "state": {
+            "type": "string",
+            "description": "State of the episode: resolved, open, blocked, applied, revoked or judged."
+          },
+          "concluded": {
+            "type": "boolean",
+            "description": "True when the task's record holds a conclusion for the episode."
+          }
+        }
+      }
+    },
+    "episode": {
+      "type": "string",
+      "description": "With a stored conclusion: the id of the episode it was stored for."
+    },
+    "stored": {
+      "const": true,
+      "description": "With a stored conclusion: true, the record was written."
+    },
+    "conclusions": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "With a stored conclusion: the number of conclusions in the record after the call."
+    }
+  },
+  "required": ["schema_version", "task_id"],
+  "additionalProperties": true
+}

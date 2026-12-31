@@ -1,5 +1,6 @@
 //! What a checkout registers for Cursor: the project hooks file, observed and reported.
 
+use harness_core::extensions::{HooksReport, HooksSetup};
 use harness_core::{git, policy_path, Config, Result};
 use serde_json::{json, Map, Value};
 use std::{fs, path::Path};
@@ -8,11 +9,12 @@ use std::{fs, path::Path};
 const HOOKS_FILE: &str = ".cursor/hooks.json";
 
 /// Cursor hook events and the launcher word each one calls.
-pub(crate) const EVENTS: [(&str, &str); 8] = [
+pub(crate) const EVENTS: [(&str, &str); 9] = [
     ("sessionStart", "session-start"),
     ("beforeSubmitPrompt", "prompt-start"),
     ("preToolUse", "pre-tool"),
     ("postToolUse", "post-edit"),
+    ("postToolUseFailure", "tool-failure"),
     ("stop", "stop"),
     ("subagentStart", "subagent-start"),
     ("subagentStop", "subagent-stop"),
@@ -75,6 +77,130 @@ fn registered(command: &str, word: &str) -> bool {
         && words.next() == Some("hook")
 }
 
+/// The command that every Cursor event runs.
+const COMMAND: &str = "bash \"tools/harness.sh\" --client cursor hook event";
+
+/// The project hooks file of Cursor as `doctor` reports and repairs it.
+pub struct Hooks;
+
+/// The state of the hooks file and, when it is readable, its value. A file is readable when it is
+/// a JSON object whose `hooks` is absent or an object, and whose events are arrays or absent.
+fn read_hooks(root: &Path) -> (&'static str, Option<Value>) {
+    let bytes = match fs::read(root.join(HOOKS_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ("absent", None),
+        Err(_) => return ("unreadable", None),
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value)
+            if value.is_object()
+                && value["hooks"]
+                    .as_object()
+                    .map_or(value["hooks"].is_null(), |hooks| {
+                        EVENTS
+                            .iter()
+                            .all(|(event, _)| hooks.get(*event).is_none_or(Value::is_array))
+                    }) =>
+        {
+            ("readable", Some(value))
+        }
+        _ => ("unreadable", None),
+    }
+}
+
+/// The events of [`EVENTS`] with no entry whose command `registered` accepts.
+fn missing_events(settings: &Value) -> Vec<String> {
+    EVENTS
+        .iter()
+        .filter(|(event, word)| {
+            !settings["hooks"][*event].as_array().is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry["command"]
+                        .as_str()
+                        .is_some_and(|command| registered(command, word))
+                })
+            })
+        })
+        .map(|(event, _)| (*event).to_owned())
+        .collect()
+}
+
+impl HooksSetup for Hooks {
+    fn client(&self) -> &'static str {
+        "cursor"
+    }
+
+    fn file(&self) -> &'static str {
+        HOOKS_FILE
+    }
+
+    fn report(&self, root: &Path) -> Result<HooksReport> {
+        Ok(match read_hooks(root) {
+            ("absent", _) => HooksReport {
+                state: "absent",
+                missing: EVENTS
+                    .iter()
+                    .map(|(event, _)| (*event).to_owned())
+                    .collect(),
+            },
+            ("readable", Some(settings)) => HooksReport {
+                state: "readable",
+                missing: missing_events(&settings),
+            },
+            _ => HooksReport {
+                state: "unreadable",
+                missing: vec![],
+            },
+        })
+    }
+
+    fn repair(&self, root: &Path) -> Result<Vec<String>> {
+        let (state, settings) = read_hooks(root);
+        let (mut value, missing) = match (state, settings) {
+            ("readable", Some(value)) => {
+                let missing = missing_events(&value);
+                (value, missing)
+            }
+            ("absent", _) => (
+                json!({"version": 1, "hooks": {}}),
+                EVENTS
+                    .iter()
+                    .map(|(event, _)| (*event).to_owned())
+                    .collect(),
+            ),
+            _ => return Err(format!("{HOOKS_FILE} is not readable as a hooks file").into()),
+        };
+        if missing.is_empty() {
+            return Ok(missing);
+        }
+        if !value["hooks"].is_object() {
+            value["hooks"] = json!({});
+        }
+        let hooks = value["hooks"].as_object_mut().expect("hooks is an object");
+        for event in &missing {
+            let mut entry = json!({"command": COMMAND});
+            if event == "preToolUse" {
+                entry["failClosed"] = json!(true);
+            }
+            hooks
+                .entry(event.clone())
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("event is an array")
+                .push(entry);
+        }
+        let path = root.join(HOOKS_FILE);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(
+            &path,
+            format!("{}\n", serde_json::to_string_pretty(&value)?),
+        )?;
+        Ok(missing)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{registered, word};
@@ -96,6 +222,10 @@ mod tests {
             "pre-tool"
         ));
         assert!(registered("bash x hook  stop \n", "stop"));
+        assert!(registered(
+            "bash \"tools/harness.sh\" --client cursor hook event",
+            "stop"
+        ));
         assert!(!registered("bash x hook pre-tool", "stop"));
         assert!(!registered("bash x hook stop --json", "stop"));
         assert!(!registered("bash x stop", "stop"));

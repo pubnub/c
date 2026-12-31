@@ -4494,6 +4494,855 @@ fn launcher_hook(launcher: &Path, event: &str, input: &str, env: &[(&str, &Path)
     child.wait_with_output().unwrap()
 }
 
+/// First `name` found on the search path of this test process.
+#[cfg(unix)]
+fn find_host_tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Make `name` reachable from the scratch `bin` folder; false when the host has no such tool.
+#[cfg(unix)]
+fn link_host_tool(bin: &Path, name: &str) -> bool {
+    match find_host_tool(name) {
+        Some(found) => {
+            let _ = fs::remove_file(bin.join(name));
+            std::os::unix::fs::symlink(found, bin.join(name)).unwrap();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Copy the launcher into a fixture checkout and create a scratch `bin` folder that holds only the
+/// plain tools the launcher needs (no `jq`, `cargo`, `rustup`, `curl`).
+/// Returns the launcher path and the `bin` path.
+#[cfg(unix)]
+fn setup_fixture(root: &Path) -> (PathBuf, PathBuf) {
+    let launcher = root.join("tools/harness.sh");
+    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    fs::write(&launcher, include_str!("../../harness.sh")).unwrap();
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in [
+        "bash",
+        "git",
+        "uname",
+        "cat",
+        "mkdir",
+        "rmdir",
+        "rm",
+        "dirname",
+        "find",
+        "sort",
+        "xargs",
+        "cut",
+        "sha256sum",
+        "shasum",
+        "cksum",
+        "grep",
+        "mv",
+        "cp",
+        "chmod",
+        "ls",
+        "tr",
+        "sed",
+        "head",
+        "tail",
+        "mktemp",
+        "date",
+        "env",
+        "sleep",
+        "touch",
+        "wc",
+        "basename",
+        "readlink",
+        "perl",
+        "tee",
+        "awk",
+        "sh",
+        "id",
+        "stat",
+    ] {
+        link_host_tool(&bin, name);
+    }
+    (launcher, bin)
+}
+
+/// Write an executable shell script `bin/NAME`.
+#[cfg(unix)]
+fn fake_tool(bin: &Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = bin.join(name);
+    let _ = fs::remove_file(&path);
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Run `bash LAUNCHER --client CLIENT ARGS` with the search path `path` only (so a tool that the
+/// scratch folder does not hold is really missing), `HOME` set to `home`, no `HARNESS_BIN`, and
+/// `input` as standard input.
+#[cfg(unix)]
+fn launcher_run_input(
+    launcher: &Path,
+    args: &[&str],
+    path: &Path,
+    home: &Path,
+    client: &str,
+    input: &str,
+) -> Output {
+    launcher_run_env(launcher, args, path, home, client, input, &[])
+}
+
+/// `launcher_run_input` with more environment variables set for the call.
+#[cfg(unix)]
+fn launcher_run_env(
+    launcher: &Path,
+    args: &[&str],
+    path: &Path,
+    home: &Path,
+    client: &str,
+    input: &str,
+    extra: &[(&str, &Path)],
+) -> Output {
+    use std::io::Write;
+    let mut child = Command::new(find_host_tool("bash").expect("bash"))
+        .arg(launcher)
+        .args(["--client", client])
+        .args(args)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", home)
+        .envs(extra.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.write_all(input.as_bytes());
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(unix)]
+fn launcher_run(launcher: &Path, args: &[&str], path: &Path, home: &Path, client: &str) -> Output {
+    launcher_run_input(launcher, args, path, home, client, "")
+}
+
+#[cfg(unix)]
+fn output_text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The text a session-start answer carries: `systemMessage` for Claude Code and Codex,
+/// `additional_context` for Cursor.
+#[cfg(unix)]
+fn session_start_text(out: &Output, client: &str) -> String {
+    let v: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", output_text(out)));
+    let key = if client == "cursor" {
+        "additional_context"
+    } else {
+        "systemMessage"
+    };
+    v[key].as_str().unwrap_or_default().to_string()
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Pin {
+    Good,
+    Wrong,
+    Absent,
+}
+
+#[cfg(unix)]
+const FAKE_INSTALLER: &str = r#"#!/bin/sh
+echo ran > "$HOME/installer.marker"
+mkdir -p "$HOME/.cargo/bin"
+printf '#!/bin/sh\necho cargo 1.0\n' > "$HOME/.cargo/bin/cargo"
+printf '#!/bin/sh\necho rustup 1.0\n' > "$HOME/.cargo/bin/rustup"
+chmod +x "$HOME/.cargo/bin/cargo" "$HOME/.cargo/bin/rustup"
+"#;
+
+/// The target triple the launcher derives from `uname`; None on a host the policy has no pin for.
+#[cfg(unix)]
+fn host_target() -> Option<&'static str> {
+    let run = |flag: &str| {
+        let out = Command::new("uname").arg(flag).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    match (run("-s")?.as_str(), run("-m")?.as_str()) {
+        ("Darwin", "arm64") => Some("aarch64-apple-darwin"),
+        ("Darwin", "x86_64") => Some("x86_64-apple-darwin"),
+        ("Linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+        ("Linux", "aarch64") | ("Linux", "arm64") => Some("aarch64-unknown-linux-gnu"),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn fake_installer_digest() -> String {
+    use sha2::Digest;
+    harness_core::lower_hex(sha2::Sha256::digest(FAKE_INSTALLER.as_bytes()))
+}
+
+/// A fixture checkout with the launcher, no harness binary, no `cargo`, a policy with the install
+/// pins and fake `curl` and package managers. No test of it uses the network.
+#[cfg(unix)]
+struct Install {
+    _repo: Repo,
+    home: tempfile::TempDir,
+    launcher: PathBuf,
+    bin: PathBuf,
+}
+
+/// None when the host lacks `jq` or has no pin target; the test then returns early.
+#[cfg(unix)]
+fn install_fixture(approved: bool, pin: Pin) -> Option<Install> {
+    let target = host_target()?;
+    find_host_tool("jq")?;
+    let repo = Repo::new();
+    let (launcher, bin) = setup_fixture(repo.root());
+    link_host_tool(&bin, "jq");
+    let mut options = json!({"approvals_folder":"test-harness","rustup_version":"1.0.0"});
+    match pin {
+        Pin::Good => options[format!("rustup_sha256_{target}")] = json!(fake_installer_digest()),
+        Pin::Wrong => options[format!("rustup_sha256_{target}")] = json!("0".repeat(64)),
+        Pin::Absent => {}
+    }
+    fs::write(
+        repo.root().join("tools/harness/harness.json"),
+        json!({"repository_tool":{"options":options}}).to_string(),
+    )
+    .unwrap();
+    fs::write(bin.join("installer.body"), FAKE_INSTALLER).unwrap();
+    let dir = bin.display();
+    fake_tool(
+        &bin,
+        "curl",
+        &format!(
+            "echo x >> \"{dir}/curl.count\"\n[ -e \"{dir}/curl.fail\" ] && exit 1\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  [ \"$1\" = -o ] && out=\"$2\"\n  shift\ndone\ncat \"{dir}/installer.body\" > \"$out\""
+        ),
+    );
+    for manager in ["brew", "apt", "apt-get", "sudo", "dnf", "pacman", "winget"] {
+        fake_tool(
+            &bin,
+            manager,
+            &format!("echo called >> \"{dir}/pkg.called\""),
+        );
+    }
+    let home = tempfile::Builder::new().prefix("home ").tempdir().unwrap();
+    if approved {
+        let folder = home.path().join(".config/test-harness");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("approvals"), "install-rust\n").unwrap();
+    }
+    Some(Install {
+        _repo: repo,
+        home,
+        launcher,
+        bin,
+    })
+}
+
+#[cfg(unix)]
+impl Install {
+    fn run(&self, args: &[&str], client: &str) -> Output {
+        launcher_run(&self.launcher, args, &self.bin, self.home.path(), client)
+    }
+    fn run_input(&self, args: &[&str], client: &str, input: &str) -> Output {
+        launcher_run_input(
+            &self.launcher,
+            args,
+            &self.bin,
+            self.home.path(),
+            client,
+            input,
+        )
+    }
+    fn curl_calls(&self) -> usize {
+        fs::read_to_string(self.bin.join("curl.count"))
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    }
+    fn marker(&self) -> PathBuf {
+        self.home.path().join("installer.marker")
+    }
+    fn package_manager_called(&self) -> bool {
+        self.bin.join("pkg.called").exists()
+    }
+    fn present_cargo_and_rustup(&self) {
+        fake_tool(&self.bin, "cargo", "echo cargo 1.0");
+        fake_tool(&self.bin, "rustup", "echo rustup 1.0");
+    }
+}
+
+#[cfg(unix)]
+fn claude_bash(command: &str) -> String {
+    json!({"tool_name":"Bash","tool_input":{"command":command}}).to_string()
+}
+
+#[cfg(unix)]
+fn is_claude_deny(out: &Output) -> bool {
+    serde_json::from_slice::<Value>(&out.stdout)
+        .map(|v| v["hookSpecificOutput"]["permissionDecision"] == "deny")
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+const INSTALL_COMMAND: &str = "bash tools/harness.sh bootstrap --install-rust";
+
+#[cfg(unix)]
+#[test]
+fn agentic_setup_names_rust_install_when_cargo_is_missing() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    let start = f.run(&["hook", "session-start"], "claude");
+    let text = session_start_text(&start, "claude");
+    assert!(
+        text.contains("bootstrap --install-rust"),
+        "bootstrap --install-rust absent from the session-start answer: {text}"
+    );
+    let deny = f.run_input(&["hook", "pre-tool"], "claude", &claude_bash("ls"));
+    let v: Value = serde_json::from_slice(&deny.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&deny)));
+    let reason = v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains("bootstrap --install-rust"),
+        "bootstrap --install-rust absent from the deny reason: {reason}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agentic_setup_names_bootstrap_when_cargo_exists() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    f.present_cargo_and_rustup();
+    let start = f.run(&["hook", "session-start"], "claude");
+    let text = session_start_text(&start, "claude");
+    assert!(
+        text.contains("bash tools/harness.sh bootstrap")
+            && !text.contains("--install-rust")
+            && !text.contains("install Rust"),
+        "next command is bootstrap, not a Rust install; got: {text}"
+    );
+    let deny = f.run_input(&["hook", "pre-tool"], "claude", &claude_bash("ls"));
+    let v: Value = serde_json::from_slice(&deny.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&deny)));
+    let reason = v["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains("bash tools/harness.sh bootstrap") && !reason.contains("--install-rust"),
+        "next command is bootstrap in the deny reason; got: {reason}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agentic_setup_commands_end_with_a_next_line() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    let last = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        last.starts_with("next: bash tools/harness.sh bootstrap"),
+        "next: line missing; last line {last:?}; output: {text}"
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).lines().count() >= 2,
+        "a verdict line before the next: line: {text}"
+    );
+}
+
+#[test]
+fn settings_ask_rule_covers_the_rust_install_command() {
+    let settings: Value =
+        serde_json::from_str(include_str!("../../../.claude/settings.json")).unwrap();
+    let ask = settings["permissions"]["ask"].as_array().unwrap();
+    assert!(
+        ask.contains(&json!(
+            "Bash(bash tools/harness.sh bootstrap *--install-rust*)"
+        )),
+        "ask rule missing: {ask:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cursor_install_command_answers_ask_without_standing_approval() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    let input = json!({"tool_name":"Shell","tool_input":{"command":INSTALL_COMMAND}}).to_string();
+    let out = f.run_input(&["hook", "pre-tool"], "cursor", &input);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert_eq!(
+        v["permission"],
+        "ask",
+        "permission ask expected: {}",
+        output_text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_rules_file_prompts_for_the_install_command() {
+    let rules = sdk_root().join(".codex/rules/harness.rules");
+    assert!(rules.exists(), "rules file missing: {}", rules.display());
+    let Ok(out) = Command::new("codex")
+        .args(["execpolicy", "check", "--rules"])
+        .arg(&rules)
+        .args(["bash", "tools/harness.sh", "bootstrap", "--install-rust"])
+        .output()
+    else {
+        return;
+    };
+    let text = output_text(&out);
+    assert!(text.contains("prompt"), "prompt decision expected: {text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn standing_approval_file_lets_cursor_run_the_install() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    let input = json!({"tool_name":"Shell","tool_input":{"command":INSTALL_COMMAND}}).to_string();
+    let out = f.run_input(&["hook", "pre-tool"], "cursor", &input);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert_eq!(
+        v,
+        json!({}),
+        "standing approval ignored: {}",
+        output_text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hook_denies_agent_writes_to_the_approvals_file() {
+    let r = Repo::new();
+    let home = tempfile::Builder::new().prefix("home ").tempdir().unwrap();
+    let file = home.path().join(".config/pubnub-c-sdk-harness/approvals");
+    let write = r.hook(
+        "pre-tool",
+        &json!({"tool_name":"Write","tool_input":{"file_path":file,"content":"install-rust\n"}}),
+    );
+    assert!(
+        is_claude_deny(&write),
+        "write to approvals file allowed (Write): {}",
+        output_text(&write)
+    );
+    let shell = r.hook(
+        "pre-tool",
+        &json!({"tool_name":"Bash","tool_input":{"command":"echo install-rust > ~/.config/pubnub-c-sdk-harness/approvals"}}),
+    );
+    assert!(
+        is_claude_deny(&shell),
+        "write to approvals file allowed (Bash): {}",
+        output_text(&shell)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_request_states_url_folders_profile_and_checksum_source() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    for fact in [
+        "static.rust-lang.org",
+        ".cargo",
+        ".rustup",
+        "shell profile",
+        "pinned in harness.json",
+    ] {
+        assert!(text.contains(fact), "request fact missing: {fact}: {text}");
+    }
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains("BLOCKED: approval needed"), "{text}");
+    assert_eq!(f.curl_calls(), 0, "nothing is downloaded before approval");
+}
+
+#[cfg(unix)]
+#[test]
+fn install_refuses_a_wrong_checksum_and_never_runs_the_installer() {
+    let Some(f) = install_fixture(true, Pin::Wrong) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    assert!(
+        text.contains("BLOCKED: checksum mismatch"),
+        "checksum mismatch expected: {text}"
+    );
+    assert!(
+        text.contains(&fake_installer_digest()),
+        "downloaded digest: {text}"
+    );
+    assert!(text.contains(&"0".repeat(64)), "pinned digest: {text}");
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(!f.marker().exists(), "the installer ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn install_refuses_a_platform_without_a_pin() {
+    let Some(f) = install_fixture(true, Pin::Absent) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    assert!(
+        text.contains("BLOCKED: no installer pin"),
+        "no installer pin expected: {text}"
+    );
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert_eq!(f.curl_calls(), 0, "nothing is downloaded without a pin");
+}
+
+#[cfg(unix)]
+#[test]
+fn every_install_stop_prints_platform_instructions_and_resume() {
+    let word = if find_host_tool("uname")
+        .map(|u| Command::new(u).arg("-s").output().unwrap().stdout)
+        .is_some_and(|s| String::from_utf8_lossy(&s).trim() == "Darwin")
+    {
+        "brew"
+    } else {
+        "apt"
+    };
+    for scenario in [
+        "approval refused",
+        "no pin",
+        "bad checksum",
+        "download failure",
+        "jq missing",
+    ] {
+        let Some(f) = (match scenario {
+            "approval refused" => install_fixture(false, Pin::Good),
+            "no pin" => install_fixture(true, Pin::Absent),
+            "bad checksum" => install_fixture(true, Pin::Wrong),
+            _ => install_fixture(true, Pin::Good),
+        }) else {
+            return;
+        };
+        match scenario {
+            "download failure" => fs::write(f.bin.join("curl.fail"), "1").unwrap(),
+            "jq missing" => fs::remove_file(f.bin.join("jq")).unwrap(),
+            _ => {}
+        }
+        let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+        let text = output_text(&out);
+        assert!(
+            text.contains("then run: bash tools/harness.sh bootstrap") && text.contains(word),
+            "resume command missing or no {word} instruction in the {scenario} stop: {text}"
+        );
+        assert!(
+            !f.package_manager_called(),
+            "a package manager was called in the {scenario} stop"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_is_a_no_op_when_cargo_and_rustup_exist() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    f.present_cargo_and_rustup();
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    assert!(
+        text.contains("already in place"),
+        "already in place expected: {text}"
+    );
+    assert!(out.status.success(), "{text}");
+    assert_eq!(f.curl_calls(), 0, "nothing is downloaded");
+    assert!(!f.marker().exists(), "the installer ran");
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_pre_tool_allows_only_the_exact_setup_commands() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    for command in [
+        "bash tools/harness.sh bootstrap",
+        "bash tools/harness.sh bootstrap --json",
+        "bash tools/harness.sh bootstrap --install-rust",
+        "bash tools/harness.sh bootstrap --install-rust --json",
+    ] {
+        let out = f.run_input(&["hook", "pre-tool"], "claude", &claude_bash(command));
+        assert!(
+            !is_claude_deny(&out),
+            "install command must be allowed: {command}: {}",
+            output_text(&out)
+        );
+    }
+    for command in [
+        "bash tools/harness.sh bootstrap --install-rust; ls",
+        "bash tools/harness.sh bootstrap --install-rust --x",
+        "bash tools/harness.sh doctor",
+    ] {
+        let out = f.run_input(&["hook", "pre-tool"], "claude", &claude_bash(command));
+        assert!(
+            is_claude_deny(&out),
+            "variant must be denied: {command}: {}",
+            output_text(&out)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_answers_carry_the_same_next_command_for_each_client() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    for client in ["claude", "codex", "cursor"] {
+        let out = f.run(&["hook", "session-start"], client);
+        let text = session_start_text(&out, client);
+        assert!(
+            text.contains("bootstrap --install-rust"),
+            "next command differs for {client}: {text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_report_names_folders_profile_and_removal() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    for fact in [
+        ".cargo",
+        ".rustup",
+        "shell profile unchanged",
+        "rustup self uninstall",
+    ] {
+        assert!(text.contains(fact), "report fact missing: {fact}: {text}");
+    }
+}
+
+/// Executable fake `cargo` and `rustup` in `dir`, as a Rust install in the default folder leaves them.
+#[cfg(unix)]
+fn fake_cargo_folder(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    fake_tool(dir, "cargo", "echo cargo 1.0");
+    fake_tool(dir, "rustup", "echo rustup 1.0");
+}
+
+#[cfg(unix)]
+#[test]
+fn default_cargo_folder_is_found_when_cargo_is_not_on_the_path() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    fake_cargo_folder(&f.home.path().join(".cargo/bin"));
+    let out = f.run(&["hook", "session-start"], "claude");
+    let text = session_start_text(&out, "claude");
+    assert!(
+        !text.contains("--install-rust") && text.contains("bash tools/harness.sh bootstrap"),
+        "rust-missing reported although HOME holds cargo: {text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bootstrap_in_a_new_shell_after_the_install_is_not_rust_missing() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    fake_cargo_folder(&f.home.path().join(".cargo/bin"));
+    let out = f.run(&["bootstrap", "--json"], "claude");
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&out)));
+    assert_ne!(
+        v["cause"],
+        "rust-missing",
+        "rust-missing after the install in a new shell: {}",
+        output_text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lookup_uses_the_default_folder_and_ignores_cargo_home() {
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    let elsewhere = tempfile::Builder::new()
+        .prefix("cargo home ")
+        .tempdir()
+        .unwrap();
+    let run = |extra: &Path| {
+        launcher_run_env(
+            &f.launcher,
+            &["bootstrap", "--json"],
+            &f.bin,
+            f.home.path(),
+            "claude",
+            "",
+            &[("CARGO_HOME", extra)],
+        )
+    };
+    // (a) HOME holds Rust; CARGO_HOME names an empty folder.
+    fake_cargo_folder(&f.home.path().join(".cargo/bin"));
+    let out = run(elsewhere.path());
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&out)));
+    assert_ne!(
+        v["cause"],
+        "rust-missing",
+        "default folder not used when CARGO_HOME is set: {}",
+        output_text(&out)
+    );
+    // (b) HOME holds nothing; CARGO_HOME names a folder with Rust.
+    fs::remove_dir_all(f.home.path().join(".cargo")).unwrap();
+    fake_cargo_folder(&elsewhere.path().join("bin"));
+    let out = run(elsewhere.path());
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", output_text(&out)));
+    assert_eq!(
+        v["cause"],
+        "rust-missing",
+        "CARGO_HOME was honored: {}",
+        output_text(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_in_the_default_folder_reports_already_in_place() {
+    let Some(f) = install_fixture(true, Pin::Good) else {
+        return;
+    };
+    fake_cargo_folder(&f.home.path().join(".cargo/bin"));
+    let out = f.run(&["bootstrap", "--install-rust"], "cursor");
+    let text = output_text(&out);
+    assert!(
+        out.status.success() && text.contains("already in place") && f.curl_calls() == 0,
+        "already in place expected: {text}"
+    );
+}
+
+/// A test that calls a function gated `#[cfg(unix)]` must carry the gate itself, or the file
+/// does not compile on Windows. Scans this file as text.
+#[test]
+fn unix_helpers_are_used_only_by_unix_gated_tests() {
+    struct Item {
+        name: String,
+        gated: bool,
+        test: bool,
+        body: String,
+    }
+    let source = include_str!("contracts.rs");
+    let lines: Vec<&str> = source.lines().collect();
+    let mut items: Vec<Item> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(rest) = line.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let (mut gated, mut test) = (false, false);
+        let mut before = index;
+        while before > 0 {
+            let attribute = lines[before - 1].trim();
+            if !(attribute.starts_with("#[") || attribute.starts_with("///")) {
+                break;
+            }
+            gated |= attribute == "#[cfg(unix)]" || attribute.starts_with("#[cfg(all(unix,");
+            test |= attribute == "#[test]";
+            before -= 1;
+        }
+        // The body without the blocks and statements that carry their own `#[cfg(unix)]`.
+        let mut body = String::new();
+        let mut skip_to: Option<String> = None;
+        let mut skip_next = false;
+        for text in &lines[index..] {
+            if let Some(close) = &skip_to {
+                if text.starts_with(close.as_str()) {
+                    skip_to = None;
+                }
+                continue;
+            }
+            if skip_next {
+                skip_next = false;
+                if text.trim_end().ends_with('{') {
+                    let indent = text.len() - text.trim_start().len();
+                    skip_to = Some(format!("{}}}", " ".repeat(indent)));
+                }
+                continue;
+            }
+            if text.starts_with(' ') && text.trim() == "#[cfg(unix)]" {
+                skip_next = true;
+                continue;
+            }
+            body.push_str(text);
+            body.push('\n');
+            if *text == "}" {
+                break;
+            }
+        }
+        items.push(Item {
+            name,
+            gated,
+            test,
+            body,
+        });
+    }
+    let calls = |body: &str, name: &str| {
+        let pattern = format!("{name}(");
+        body.match_indices(&pattern).any(|(at, _)| {
+            let previous = body[..at].chars().next_back();
+            !matches!(previous, Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        })
+    };
+    for test in items.iter().filter(|item| item.test && !item.gated) {
+        for helper in items.iter().filter(|item| item.gated && !item.test) {
+            assert!(
+                helper.name == test.name || !calls(&test.body, &helper.name),
+                "unix helper used by a test without cfg(unix): {} uses {}",
+                test.name,
+                helper.name
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn unavailable_launcher_denies_multiedit_notebookedit_and_other_bash() {
@@ -4647,6 +5496,195 @@ fn stale_binary_adds_a_notice_to_session_start_context() {
     // Only the launcher sets the marker: a value inherited from the environment is dropped.
     let inherited = context(&[("HARNESS_STALE_NOTICE", Path::new("1"))]);
     assert!(!inherited.contains(NOTICE), "{inherited}");
+}
+
+#[cfg(unix)]
+#[test]
+fn install_hooks_installs_every_listed_hook_type_and_removes_stale_symlinks() {
+    use std::os::unix::fs::symlink;
+    let r = Repo::new();
+    let root = r.root();
+    fs::create_dir_all(root.join("tools")).unwrap();
+    let script = root.join("tools/install-hooks.sh");
+    fs::write(&script, include_str!("../../install-hooks.sh")).unwrap();
+    fs::write(
+        root.join(".pre-commit-config.yaml"),
+        "default_install_hook_types: [ pre-commit, commit-msg ]\nrepos: []\n",
+    )
+    .unwrap();
+    let hooks = root.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for name in ["pre-commit", "commit-msg"] {
+        symlink(root.join("stale-target"), hooks.join(name)).unwrap();
+    }
+    let log = root.join("pre-commit.log");
+    let bin = root.join("stub-bin");
+    write_exec(
+        &bin.join("pre-commit"),
+        &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let out = bash_command()
+        .arg(&script)
+        .current_dir(root)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = fs::read_to_string(&log).unwrap_or_default();
+    for kind in ["pre-commit", "commit-msg"] {
+        assert!(
+            calls.contains(&format!("--hook-type {kind}")),
+            "pre-commit got no --hook-type {kind}: {calls}"
+        );
+    }
+    for name in ["pre-commit", "commit-msg"] {
+        assert!(
+            fs::symlink_metadata(hooks.join(name)).is_err(),
+            "the stale symlink {name} stays"
+        );
+    }
+}
+
+#[test]
+fn doctor_tools_reports_missing_git_hook_types_without_changing_ready() {
+    let r = Repo::new();
+    fs::write(
+        r.root().join(".pre-commit-config.yaml"),
+        "default_install_hook_types: [ pre-commit, commit-msg ]\nrepos: []\n",
+    )
+    .unwrap();
+    let hooks = r.root().join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::write(hooks.join("pre-commit"), "#!/bin/sh\n").unwrap();
+    let missing = json_out(&r.call(&["doctor", "--tools", "--json"]));
+    assert_eq!(
+        missing["git_hooks"],
+        json!({"configured":["pre-commit","commit-msg"],"missing":["commit-msg"]}),
+        "{missing}"
+    );
+    let note = "Git hook not installed: commit-msg. Run bash tools/install-hooks.sh.";
+    assert!(missing["notes"].to_string().contains(note), "{missing}");
+    fs::write(hooks.join("commit-msg"), "#!/bin/sh\n").unwrap();
+    let installed = json_out(&r.call(&["doctor", "--tools", "--json"]));
+    assert_eq!(installed["git_hooks"]["missing"], json!([]), "{installed}");
+    assert!(
+        !installed["notes"].to_string().contains(note),
+        "{installed}"
+    );
+    assert_eq!(missing["ready"], installed["ready"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn unavailable_launcher_prints_setup_steps_in_the_shape_of_each_client() {
+    // With `cargo` and `rustup` present the cause is the missing binary.
+    const TEXT: &str = "Harness not ready: the harness binary is not built. Run bash tools/harness.sh bootstrap. Then run bash tools/harness.sh doctor --tools, bash tools/harness.sh doctor --fix --yes, bash tools/install-hooks.sh; for Codex also trust the project and run /hooks. Details: tools/harness-cli/docs/install.md. Verification is unavailable until bootstrap succeeds.";
+    let Some(f) = install_fixture(false, Pin::Good) else {
+        return;
+    };
+    f.present_cargo_and_rustup();
+    let session_start = |client: &str| {
+        let out = f.run_input(&["hook", "session-start"], client, "{}");
+        assert!(
+            out.status.success(),
+            "{client}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json_out(&out)
+    };
+    for client in ["claude", "codex"] {
+        let v = session_start(client);
+        assert_eq!(v["systemMessage"], TEXT, "{client}: {v}");
+        assert_eq!(
+            v["hookSpecificOutput"]["hookEventName"], "SessionStart",
+            "{client}: {v}"
+        );
+        assert_eq!(
+            v["hookSpecificOutput"]["additionalContext"], TEXT,
+            "{client}: {v}"
+        );
+    }
+    assert_eq!(session_start("cursor"), json!({"additional_context": TEXT}));
+}
+
+#[test]
+fn recount_rewrites_only_the_open_questions_line() {
+    let Some(mut docs) = AuthoredDocuments::new() else {
+        return;
+    };
+    swap(&mut docs.spec, "open_questions: 0", "open_questions: 3");
+    docs.write();
+    let (accepted, _) = docs.script("spec", &["validate", "--kind", "spec", "spec.md"]);
+    assert!(
+        !accepted,
+        "the fixture's wrong counter must fail validation"
+    );
+    let file = docs.dir.path().join("spec.md");
+    let before = fs::read_to_string(&file).unwrap();
+    let (code, out, err) = docs.output("spec", &["recount", "--kind", "spec", "spec.md"]);
+    assert_eq!(code, Some(0), "recount: {out}{err}");
+    assert_eq!(out.trim(), "open_questions: 0");
+    let after = fs::read_to_string(&file).unwrap();
+    let changed: Vec<(&str, &str)> = before
+        .lines()
+        .zip(after.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert_eq!(before.lines().count(), after.lines().count());
+    assert_eq!(changed, [("open_questions: 3", "open_questions: 0")]);
+    let (accepted, out) = docs.script("spec", &["validate", "--kind", "spec", "spec.md"]);
+    assert!(accepted, "{out}");
+}
+
+#[test]
+fn restore_copies_back_the_newest_superseded_document_as_a_draft() {
+    let Some(docs) = AuthoredDocuments::new() else {
+        return;
+    };
+    let dir = docs.dir.path();
+    fs::write(dir.join("intent.md"), &docs.intent).unwrap();
+    // No superseded document: exit 2 with the reason.
+    let (code, out, err) = docs.output("spec", &["restore", "--kind", "spec", "spec.md"]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("no superseded spec document"),
+        "{out}{err}"
+    );
+    fs::create_dir_all(dir.join("superseded")).unwrap();
+    fs::write(
+        dir.join("superseded/spec-20261230T100000Z.md"),
+        format!("{}\nOLDER-MARKER\n", docs.spec),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("superseded/spec-20261230T110000Z.md"),
+        format!("{}\nNEWER-MARKER\n", docs.spec),
+    )
+    .unwrap();
+    let (code, out, err) = docs.output("spec", &["restore", "--kind", "spec", "spec.md"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("restored"), "{out}");
+    let restored = fs::read_to_string(dir.join("spec.md")).unwrap();
+    assert!(restored.contains("NEWER-MARKER"), "{restored}");
+    assert!(!restored.contains("OLDER-MARKER"), "{restored}");
+    assert!(restored.contains("stage: draft"), "{restored}");
+    let (_, hash) = docs.script("spec", &["hash", "intent.md"]);
+    assert!(
+        restored.contains(&format!("intent_checksum: \"{}\"", hash.trim())),
+        "{restored}"
+    );
+    // A second run finds the document in place and refuses.
+    let (code, out, err) = docs.output("spec", &["restore", "--kind", "spec", "spec.md"]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert_eq!(fs::read_to_string(dir.join("spec.md")).unwrap(), restored);
 }
 
 #[test]
@@ -8152,7 +9190,7 @@ fn doctor_tools_prints_optional_tool_notes_without_changing_the_verdict() {
     let out = fix_call(&r, "macos", &path, &["doctor", "--tools"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("ccache: not found (optional). Compiler cache; not used. Install to speed up rebuilds: brew install ccache"),
+        text.contains("ccache: not found (optional). Compiler cache; can shorten compile time. Install with: bash tools/harness.sh doctor --fix --with-optional (or brew install ccache)"),
         "{text}"
     );
     // cmocka may be installed on the host (header probe): either form is valid.
@@ -8462,6 +9500,743 @@ fn doctor_fix_linux_uses_apt_install_script() {
     );
     let logged = fs::read_to_string(&log).unwrap();
     assert!(logged.contains("apt --llvm 22 clang-tidy-22"), "{logged}");
+}
+
+use pubnub_checks::toolchain::{
+    allowed, elevation_from_whoami, install_plan, pins, sha256_matches, CcachePin, Elevation, Os,
+    Pins, Step, ToolStatus,
+};
+
+#[cfg(unix)]
+const CCACHE_SHA_X86_64: &str = "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e";
+#[cfg(unix)]
+const CCACHE_SHA_AARCH64: &str = "e69a95ddc9772eb14dda60fd1e0cbb7b4b16f8a92f130654139f7f3edebc2b15";
+const CCACHE_BASE_URL: &str = "https://github.com/ccache/ccache/releases/download/v4.14.4/";
+
+#[cfg(unix)]
+fn stdout_of(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A repo whose isolated PATH holds one logging stub per name, plus git and bash. Every stub
+/// appends `NAME ARGS` to the returned log. The apt installer script is committed as in `fix_env`.
+#[cfg(unix)]
+fn stub_tools(r: &Repo, names: &[&str]) -> (String, PathBuf) {
+    let stubs = r.root().join("stubs");
+    let log = r.root().join("pm.log");
+    for name in names {
+        write_exec(
+            &stubs.join(name),
+            &format!("#!/bin/sh\necho \"{name} $@\" >> '{}'\n", log.display()),
+        );
+    }
+    write_exec(
+        &r.root().join("tools/ci/apt-install.sh"),
+        &format!("#!/bin/sh\necho \"apt $@\" >> '{}'\n", log.display()),
+    );
+    r.git(&["add", "tools/ci/apt-install.sh"]);
+    r.git(&[
+        "-c",
+        "user.name=Harness Test",
+        "-c",
+        "user.email=harness@example.invalid",
+        "commit",
+        "-qm",
+        "installer",
+    ]);
+    let isolated = r.root().join("isolated-bin");
+    fs::create_dir_all(&isolated).unwrap();
+    for tool in ["git", "bash"] {
+        let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|d| d.join(tool))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("{tool} on PATH"));
+        std::os::unix::fs::symlink(found, isolated.join(tool)).unwrap();
+    }
+    (format!("{}:{}", stubs.display(), isolated.display()), log)
+}
+
+/// Like `fix_call`, but it also drops the host's formatter and elevation overrides and applies
+/// `envs` on top.
+#[cfg(unix)]
+fn fix_run(r: &Repo, os: &str, path: &str, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(BIN);
+    command
+        .env_remove("HARNESS_LAUNCHER")
+        .env_remove("HARNESS_TASK_JOB_ID")
+        .env_remove("HARNESS_CONFIG")
+        .env_remove("HARNESS_PRETTIER")
+        .env_remove("HARNESS_FIX_ASSUME_ROOT")
+        .env_remove("HARNESS_FIX_ASSUME_ELEVATED")
+        .arg("--root")
+        .arg(r.root())
+        .args(args)
+        .env("PATH", path)
+        .env("HARNESS_FIX_OS", os)
+        .env("HARNESS_CLANG_TIDY", "/nonexistent/clang-tidy")
+        .stdin(Stdio::null());
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
+/// The text a stub log holds; empty when no stub ran.
+#[cfg(unix)]
+fn stub_log(log: &Path) -> String {
+    fs::read_to_string(log).unwrap_or_default()
+}
+
+/// Set one string key of `repository_tool.options` and save the policy.
+#[cfg(unix)]
+fn set_option(r: &mut Repo, key: &str, value: &str) {
+    r.config["repository_tool"]["options"][key] = json!(value);
+    r.save();
+}
+
+/// The Windows keys of the policy, as the real harness.json carries them.
+#[cfg(unix)]
+fn pin_windows_tools(r: &mut Repo) {
+    set_option(r, "llvm_windows_version", "22.1.8");
+    set_option(r, "ccache_version", "4.14.4");
+    set_option(r, "ccache_sha256_x86_64", CCACHE_SHA_X86_64);
+    set_option(r, "ccache_sha256_aarch64", CCACHE_SHA_AARCH64);
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_plans_pinned_nextest_on_every_host() {
+    let r = Repo::new();
+    let (path, _log) = stub_tools(&r, &["cargo", "brew", "pipx", "winget"]);
+    for os in ["macos", "linux", "windows"] {
+        let out = fix_run(&r, os, &path, &["doctor", "--fix"], &[]);
+        let text = stdout_of(&out);
+        assert!(
+            text.contains("cargo install --locked cargo-nextest --version 0.9.152"),
+            "{os}: {text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_uses_the_nextest_version_override() {
+    let mut r = Repo::new();
+    set_option(&mut r, "nextest_version", "0.9.140");
+    let (path, _log) = stub_tools(&r, &["cargo", "brew", "pipx"]);
+    let out = fix_run(&r, "macos", &path, &["doctor", "--fix"], &[]);
+    let text = stdout_of(&out);
+    assert!(text.contains("--version 0.9.140"), "{text}");
+    assert!(!text.contains("--version 0.9.152"), "{text}");
+}
+
+#[test]
+fn doctor_fix_installs_nextest_when_it_is_the_only_missing_tool() {
+    let r = Repo::new();
+    let p = pins(r.root());
+    let status = ToolStatus {
+        name: "cargo-nextest".into(),
+        ok: false,
+        detail: "not found".into(),
+        key: "cargo-nextest",
+    };
+    let plan = install_plan(Os::Macos, &[&status], None, &p, &|name| name == "cargo");
+    let argv: Vec<String> = [
+        "cargo",
+        "install",
+        "--locked",
+        "cargo-nextest",
+        "--version",
+        "0.9.152",
+    ]
+    .map(String::from)
+    .to_vec();
+    assert_eq!(plan.steps, vec![Step::Command(argv)], "{plan:?}");
+    assert!(plan.notes.is_empty(), "{plan:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_runs_the_shared_tool_install_through_the_cli() {
+    let r = Repo::new();
+    let (path, log) = stub_tools(&r, &["cargo", "brew", "pipx"]);
+    let out = fix_run(
+        &r,
+        "macos",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[],
+    );
+    let text = stdout_of(&out);
+    assert!(
+        stub_log(&log).contains("cargo install --locked cargo-nextest --version 0.9.152"),
+        "{text}\n{}",
+        stub_log(&log)
+    );
+    assert!(!text.contains("tools: all present"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_plans_a_local_pinned_prettier() {
+    let r = Repo::new();
+    let (path, log) = stub_tools(&r, &["npm", "brew", "pipx"]);
+    let out = fix_run(
+        &r,
+        "macos",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[],
+    );
+    let want = format!(
+        "npm install --prefix {} --no-save prettier@{}",
+        r.runtime().join("tools").display(),
+        harness_core::checks::pinned_prettier(r.root())
+    );
+    let logged = stub_log(&log);
+    assert!(logged.contains(&want), "{}\n{logged}", stdout_of(&out));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_leaves_a_wrong_version_prettier_alone() {
+    let r = Repo::new();
+    let (path, log) = stub_tools(&r, &["npm", "brew", "pipx"]);
+    let old = r.root().join("old-prettier");
+    write_exec(&old, "#!/bin/sh\necho 3.0.0\n");
+    let out = fix_run(
+        &r,
+        "macos",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[("HARNESS_PRETTIER", old.to_str().unwrap())],
+    );
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("prettier: HARNESS_PRETTIER points at version 3.0.0; not replaced"),
+        "{text}"
+    );
+    assert!(!stub_log(&log).contains("npm "), "{}", stub_log(&log));
+}
+
+#[test]
+fn nextest_default_matches_the_workflow_pin() {
+    let text = fs::read_to_string(sdk_root().join(".github/workflows/harness.yml")).unwrap();
+    let marker = "cargo install cargo-nextest --version ";
+    let versions: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split_once(marker))
+        .filter_map(|(_, rest)| rest.split_whitespace().next())
+        .collect();
+    assert!(!versions.is_empty(), "the workflow pins no cargo-nextest");
+    for version in versions {
+        assert_eq!(harness_core::tool_checks::NEXTEST_VERSION, version);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_windows_picks_winget_then_choco_then_scoop() {
+    let sets: [(&[&str], &str); 3] = [
+        (&["winget", "choco", "scoop"], "package manager: winget"),
+        (&["choco", "scoop"], "package manager: choco"),
+        (&["scoop"], "package manager: scoop"),
+    ];
+    for (stubs, expected) in sets {
+        let mut r = Repo::new();
+        pin_windows_tools(&mut r);
+        let (path, _log) = stub_tools(&r, stubs);
+        let out = fix_run(&r, "windows", &path, &["doctor", "--fix"], &[]);
+        let text = stdout_of(&out);
+        assert!(text.contains(expected), "{stubs:?}: {text}");
+        assert!(
+            !text.contains("No install recipe for this OS"),
+            "{stubs:?}: {text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_windows_uses_the_documented_package_ids() {
+    let run = |manager: &str| -> (String, String) {
+        let mut r = Repo::new();
+        pin_windows_tools(&mut r);
+        let (path, log) = stub_tools(&r, &[manager]);
+        let out = fix_run(
+            &r,
+            "windows",
+            &path,
+            &["doctor", "--fix", "--yes", "--allow-root"],
+            &[("HARNESS_FIX_ASSUME_ELEVATED", "1")],
+        );
+        (stdout_of(&out), stub_log(&log))
+    };
+    let (text, logged) = run("winget");
+    for want in [
+        "install --exact --id LLVM.LLVM --version 22.1.8 --accept-package-agreements --accept-source-agreements --silent",
+        "--id Kitware.CMake",
+        "--id Ninja-build.Ninja",
+        "--id jqlang.jq",
+    ] {
+        assert!(logged.contains(want), "{want}\n{text}\n{logged}");
+    }
+    let (text, logged) = run("choco");
+    for want in [
+        "install llvm -y --version=22.1.8",
+        "install cmake -y",
+        "install ninja -y",
+        "install jq -y",
+    ] {
+        assert!(logged.contains(want), "{want}\n{text}\n{logged}");
+    }
+    let (text, logged) = run("scoop");
+    for want in ["install cmake", "install ninja", "install jq"] {
+        assert!(logged.contains(want), "{want}\n{text}\n{logged}");
+    }
+    assert!(
+        text.contains(
+            "llvm: scoop cannot install major 22; install LLVM 22 with winget or Chocolatey"
+        ),
+        "{text}"
+    );
+    assert!(!logged.contains("llvm"), "{logged}");
+}
+
+#[test]
+fn fetch_step_refuses_a_sha256_mismatch() {
+    let right = "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e";
+    let wrong = "0000000000000000000000000000000000000000000000000000000000000000";
+    let pairs: Vec<&str> = (0..right.len())
+        .step_by(2)
+        .map(|i| &right[i..i + 2])
+        .collect();
+    let text = format!(
+        "SHA256 hash of file x:\n{}\nCertUtil: -hashfile command completed successfully.\n",
+        pairs.join(" ")
+    );
+    assert!(sha256_matches(&text, right), "{text}");
+    assert!(!sha256_matches(&text, wrong), "{text}");
+    assert!(!sha256_matches("no hash here", right));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_windows_without_a_manager_plans_the_ccache_fetch() {
+    let mut r = Repo::new();
+    pin_windows_tools(&mut r);
+    let (path, _log) = stub_tools(&r, &["curl.exe", "certutil", "tar"]);
+    let out = fix_run(&r, "windows", &path, &["doctor", "--tools", "--json"], &[]);
+    let value: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", stdout_of(&out)));
+    let steps = &value["proposed_install_steps"];
+    assert!(
+        steps.is_array(),
+        "proposed_install_steps is missing: {value}"
+    );
+    let fetches: Vec<&Value> = steps
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| step["kind"] == "fetch")
+        .collect();
+    let (arch, sha) = if std::env::consts::ARCH == "aarch64" {
+        ("aarch64", CCACHE_SHA_AARCH64)
+    } else {
+        ("x86_64", CCACHE_SHA_X86_64)
+    };
+    assert_eq!(fetches.len(), 1, "{value}");
+    assert_eq!(
+        fetches[0]["url"],
+        format!("{CCACHE_BASE_URL}ccache-4.14.4-windows-{arch}.zip")
+    );
+    assert_eq!(fetches[0]["sha256"], sha);
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_drops_commands_whose_launcher_is_absent() {
+    let r = Repo::new();
+    let (path, log) = stub_tools(&r, &["brew", "pipx"]);
+    let out = fix_run(
+        &r,
+        "macos",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[],
+    );
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("cargo-nextest: cargo not found; install Rust with rustup"),
+        "{text}"
+    );
+    assert!(
+        text.contains("prettier: npm not found; install Node.js"),
+        "{text}"
+    );
+    let logged = stub_log(&log);
+    assert!(!logged.contains("cargo"), "{logged}");
+    assert!(!logged.contains("npm"), "{logged}");
+    assert!(logged.contains("brew install"), "{text}\n{logged}");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_refuses_chocolatey_without_elevation() {
+    let mut r = Repo::new();
+    pin_windows_tools(&mut r);
+    let (path, log) = stub_tools(&r, &["choco"]);
+    let out = fix_run(
+        &r,
+        "windows",
+        &path,
+        &["doctor", "--fix", "--yes", "--allow-root"],
+        &[("HARNESS_FIX_ASSUME_ELEVATED", "0")],
+    );
+    let text = stdout_of(&out);
+    assert!(
+        text.contains("choco: re-run from an elevated shell"),
+        "{text}"
+    );
+    assert_eq!(stub_log(&log), "", "no choco command may run");
+    assert_eq!(out.status.code(), Some(1), "{text}");
+}
+
+#[test]
+fn elevation_is_read_from_the_mandatory_label_sid() {
+    let head = "\nGROUP INFORMATION\n-----------------\n\n\
+        Group Name                                 Type             SID\n\
+        ========================================== ================ ============\n\
+        Everyone                                   Well-known group S-1-1-0\n\
+        BUILTIN\\Users                              Alias            S-1-5-32-545\n\
+        NT AUTHORITY\\Authenticated Users           Well-known group S-1-5-11\n";
+    let medium =
+        format!("{head}Mandatory Label\\Medium Mandatory Level   Label            S-1-16-8192\n");
+    let high =
+        format!("{head}Mandatory Label\\High Mandatory Level   Label            S-1-16-12288\n");
+    assert_eq!(elevation_from_whoami(&medium), Elevation::NotElevated);
+    assert_eq!(elevation_from_whoami(&high), Elevation::Elevated);
+    assert_eq!(elevation_from_whoami(head), Elevation::Unknown);
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_paths_run_only_for_the_windows_host_value() {
+    for os in ["macos", "linux"] {
+        let r = Repo::new();
+        let (path, log) = stub_tools(&r, &["winget", "choco", "scoop", "brew", "pipx"]);
+        let out = fix_run(
+            &r,
+            os,
+            &path,
+            &["doctor", "--fix", "--yes", "--allow-root"],
+            &[],
+        );
+        let logged = stub_log(&log);
+        assert!(!logged.is_empty(), "{os}: {}", stdout_of(&out));
+        for line in logged.lines() {
+            for manager in ["winget", "choco", "scoop"] {
+                assert!(!line.starts_with(manager), "{os}: {line}");
+            }
+        }
+    }
+}
+
+fn test_pins() -> Pins {
+    Pins {
+        prettier: "3.6.2".into(),
+        nextest: "0.9.152".into(),
+        gersemi: Some("0.27.4".into()),
+        llvm_windows: Some("22.1.8".into()),
+        ccache: Some(CcachePin {
+            version: "4.14.4".into(),
+            sha256_x86_64: "a".repeat(64),
+            sha256_aarch64: "b".repeat(64),
+        }),
+        runtime: PathBuf::from("/r"),
+    }
+}
+
+#[test]
+fn allowlist_accepts_only_the_pinned_commands() {
+    let p = test_pins();
+    let command = |line: &str| Step::Command(line.split_whitespace().map(String::from).collect());
+    let url = format!("{CCACHE_BASE_URL}ccache-4.14.4-windows-x86_64.zip");
+    let dest = PathBuf::from("/base/pubnub-sdk-c/tools/ccache-4.14.4");
+    let fetch = |url: &str, sha: &str, dest: &Path| Step::Fetch {
+        url: url.into(),
+        sha256: sha.into(),
+        dest: dest.to_path_buf(),
+    };
+    let sha = "a".repeat(64);
+    // The prefix is built with the same join as the code, so it carries the platform separator.
+    let prefix = p.runtime.join("tools").to_string_lossy().into_owned();
+    let accepted = [
+        command("cargo install --locked cargo-nextest --version 0.9.152"),
+        command(&format!(
+            "npm install --prefix {prefix} --no-save prettier@3.6.2"
+        )),
+        command("winget install --exact --id LLVM.LLVM --version 22.1.8 --accept-package-agreements --accept-source-agreements --silent"),
+        fetch(&url, &sha, &dest),
+    ];
+    for step in &accepted {
+        assert!(allowed(step, None, &p), "{step:?}");
+    }
+    let refused = [
+        command("cargo install --locked cargo-nextest --version 0.9.151"),
+        command("cargo install cargo-nextest --version 0.9.152"),
+        command("cargo2 install --locked cargo-nextest --version 0.9.152"),
+        command(&format!(
+            "npm install --prefix {prefix} --no-save prettier@3.6.1"
+        )),
+        command(&format!("npm install --prefix {prefix} prettier@3.6.2")),
+        command("winget install --exact --id LLVM.LLVM --version 22.1.7 --accept-package-agreements --accept-source-agreements --silent"),
+        command("winget install --exact --id LLVM.Other --version 22.1.8 --accept-package-agreements --accept-source-agreements --silent"),
+        command("choco install llvm -y --version=22.1.7"),
+        fetch(
+            "https://example.invalid/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip",
+            &sha,
+            &dest,
+        ),
+        fetch(&url, &"c".repeat(64), &dest),
+        fetch(&url, &sha, Path::new("/tmp/x")),
+        command("powershell -Command x"),
+    ];
+    for step in &refused {
+        assert!(!allowed(step, None, &p), "{step:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_asks_before_installing_ccache() {
+    // Early-exit predicate: a complete host still proceeds when --fix --with-optional finds no
+    // ccache, and exits early in every other complete-host case.
+    let early = pubnub_checks::toolchain::exits_early;
+    assert!(early(0, false, true, false));
+    assert!(early(0, true, false, false));
+    assert!(!early(0, true, true, false));
+    assert!(early(0, true, true, true));
+    assert!(!early(1, true, true, false));
+    assert!(!early(1, false, false, true));
+    // A non-interactive run cannot answer the question, so only the `--yes` forms are reachable
+    // here: plain `--yes` skips the optional install, `--yes --with-optional` runs it.
+    let run = |extra: &[&str]| -> (String, String, Option<i32>) {
+        let r = Repo::new();
+        let (path, log) = stub_tools(&r, &["brew", "pipx"]);
+        let mut args = vec!["doctor", "--fix", "--yes", "--allow-root"];
+        args.extend(extra);
+        let out = fix_run(&r, "macos", &path, &args, &[]);
+        (stdout_of(&out), stub_log(&log), out.status.code())
+    };
+    let (text, logged, code) = run(&[]);
+    assert!(
+        text.contains("ccache: optional install skipped; pass --with-optional"),
+        "{text}"
+    );
+    assert!(!logged.contains("brew install ccache"), "{logged}");
+    assert!(!text.contains("[y/N]"), "{text}");
+    assert_eq!(code, Some(0), "{text}");
+    let (text, logged, code) = run(&["--with-optional"]);
+    assert!(logged.contains("brew install ccache"), "{text}\n{logged}");
+    assert!(!text.contains("[y/N]"), "{text}");
+    assert_eq!(code, Some(0), "{text}");
+
+    // The question itself, through the seam: the text, then the answer mapping.
+    let ask = |answer: &str| -> (Vec<u8>, bool) {
+        let mut out: Vec<u8> = Vec::new();
+        let yes = pubnub_checks::toolchain::ask_optional(
+            &mut out,
+            &mut std::io::Cursor::new(answer.as_bytes().to_vec()),
+        );
+        (out, yes)
+    };
+    let (out, yes) = ask("y\n");
+    let printed = String::from_utf8_lossy(&out).into_owned();
+    assert!(
+        printed.contains(pubnub_checks::toolchain::CCACHE_QUESTION),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("ccache can shorten compile time. Install it? [y/N]"),
+        "{printed}"
+    );
+    assert!(yes);
+    assert!(!ask("n\n").1);
+    assert!(!ask("").1);
+
+    // The full flow with both answers. Nextest runs each test in its own process, so the
+    // process-wide PATH and OS override do not leak into another test.
+    let flow = |answers: &str| -> (String, Result<i32, String>) {
+        let r = Repo::new();
+        let (path, log) = stub_tools(&r, &["brew", "pipx"]);
+        let host_path = std::env::var_os("PATH").unwrap();
+        std::env::set_var("PATH", &path);
+        std::env::set_var("HARNESS_FIX_OS", "macos");
+        // A host clang-tidy must not hide the llvm step; same isolation as `fix_run`.
+        std::env::set_var("HARNESS_CLANG_TIDY", "/nonexistent/clang-tidy");
+        let options = pubnub_checks::toolchain::Options {
+            yes: false,
+            allow_root: true,
+            with_optional: false,
+            fix: true,
+            ..Default::default()
+        };
+        let result = pubnub_checks::toolchain::run_with(
+            r.root(),
+            &options,
+            true,
+            &mut std::io::Cursor::new(answers.as_bytes().to_vec()),
+        )
+        .map_err(|e| e.to_string());
+        // The next flow builds a new repo with git; restore the host PATH first.
+        std::env::set_var("PATH", host_path);
+        (stub_log(&log), result)
+    };
+    let (logged, result) = flow("y\nn\n");
+    assert!(logged.contains("brew install llvm@22"), "{logged}");
+    assert!(!logged.contains("brew install ccache"), "{logged}");
+    assert_eq!(result, Ok(0), "{logged}");
+    let (logged, result) = flow("y\ny\n");
+    assert!(logged.contains("brew install ccache"), "{logged}");
+    assert_eq!(result, Ok(0), "{logged}");
+}
+
+#[test]
+fn configure_environment_exports_the_ccache_folder() {
+    let base = tempfile::tempdir().unwrap();
+    let cache_base = if cfg!(target_os = "macos") {
+        std::env::set_var("HOME", base.path());
+        base.path().join("Library/Caches")
+    } else if cfg!(windows) {
+        std::env::set_var("LOCALAPPDATA", base.path());
+        base.path().to_path_buf()
+    } else {
+        std::env::set_var("XDG_CACHE_HOME", base.path());
+        base.path().to_path_buf()
+    };
+    for key in [
+        "PUBNUB_CCACHE_DIR",
+        "PUBNUB_CCACHE",
+        "PUBNUB_FETCHCONTENT_CACHE",
+    ] {
+        std::env::remove_var(key);
+    }
+    let folder = cache_base.join("pubnub-sdk-c/tools/ccache-4.14.4");
+    fs::create_dir_all(&folder).unwrap();
+    let program = folder.join(if cfg!(windows) {
+        "ccache.exe"
+    } else {
+        "ccache"
+    });
+    fs::write(&program, "stub").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // nextest runs each test in its own process, so changing PATH here cannot leak. An empty
+    // directory keeps a host ccache off PATH; the folder is exported only when PATH has none.
+    let empty_path = tempfile::tempdir().unwrap();
+    std::env::set_var("PATH", empty_path.path());
+    let variables = pubnub_checks::toolchain::configure_environment().0;
+    assert_eq!(
+        variables.get("PUBNUB_CCACHE").map(String::as_str),
+        Some("1"),
+        "{variables:?}"
+    );
+    assert_eq!(
+        variables.get("PUBNUB_CCACHE_DIR").map(Path::new),
+        Some(folder.as_path()),
+        "{variables:?}"
+    );
+    // Converse: a ccache found on PATH wins, so the folder is not exported.
+    #[cfg(unix)]
+    {
+        let on_path = tempfile::tempdir().unwrap();
+        write_exec(&on_path.path().join("ccache"), "#!/bin/sh\nexit 0\n");
+        std::env::set_var("PATH", on_path.path());
+        let variables = pubnub_checks::toolchain::configure_environment().0;
+        assert_eq!(
+            variables.get("PUBNUB_CCACHE").map(String::as_str),
+            Some("1"),
+            "{variables:?}"
+        );
+        assert!(
+            !variables.contains_key("PUBNUB_CCACHE_DIR"),
+            "{variables:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_json_lists_typed_install_steps() {
+    for (os, stubs) in [("macos", ["brew", "pipx"]), ("windows", ["winget", "pipx"])] {
+        let mut r = Repo::new();
+        pin_windows_tools(&mut r);
+        let (path, _log) = stub_tools(&r, &stubs);
+        let out = fix_run(&r, os, &path, &["doctor", "--tools", "--json"], &[]);
+        let value: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", stdout_of(&out)));
+        let steps = value["proposed_install_steps"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{os}: proposed_install_steps is missing: {value}"));
+        assert!(!steps.is_empty(), "{os}: {value}");
+        let mut argvs = Vec::new();
+        for step in steps {
+            match step["kind"].as_str() {
+                Some("command") => {
+                    assert!(step["argv"].is_array(), "{os}: {step}");
+                    argvs.push(step["argv"].clone());
+                }
+                Some("fetch") => {
+                    for key in ["url", "sha256", "dest"] {
+                        assert!(step[key].is_string(), "{os}: {step}");
+                    }
+                }
+                other => panic!("{os}: unknown step kind {other:?}: {step}"),
+            }
+        }
+        assert!(!argvs.is_empty(), "{os}: {value}");
+        assert_eq!(value["proposed_install_argv"], json!(argvs), "{os}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_fix_macos_and_linux_plans_keep_their_commands() {
+    for (os, expected) in [
+        ("macos", "brew install llvm@22"),
+        ("linux", "apt --llvm 22 clang-tidy-22"),
+    ] {
+        let r = Repo::new();
+        let (path, log) = fix_env(&r, 0);
+        let out = fix_run(
+            &r,
+            os,
+            &path,
+            &["doctor", "--fix", "--yes", "--allow-root"],
+            &[],
+        );
+        let text = stdout_of(&out);
+        assert_eq!(out.status.code(), Some(0), "{os}: {text}");
+        assert!(
+            stub_log(&log).contains(expected),
+            "{os}: {}",
+            stub_log(&log)
+        );
+        assert!(!text.contains("[y/N]"), "{os}: {text}");
+    }
+    // The seam: with nothing missing, the plan holds no step and no note.
+    let r = Repo::new();
+    let p = pins(r.root());
+    let fmt = pubnub_checks::toolchain::format_major(r.root());
+    for os in [Os::Macos, Os::Linux] {
+        let plan = install_plan(os, &[], fmt, &p, &|_| true);
+        assert!(plan.steps.is_empty(), "{os:?}: {:?}", plan.steps);
+        assert!(plan.notes.is_empty(), "{os:?}: {:?}", plan.notes);
+    }
 }
 
 #[cfg(unix)]
@@ -12079,6 +13854,245 @@ fn a_missing_binary_denies_the_tools_of_cursor_in_the_answer_shape_of_cursor() {
     }
 }
 
+/// Run the launcher of a fixture with `args`, `HARNESS_CLIENT` set to `client` (or removed) and
+/// `input` on standard input.
+#[cfg(unix)]
+fn launcher_with_input(
+    f: &LauncherFixture,
+    args: &[&str],
+    client: Option<&str>,
+    input: &str,
+) -> Output {
+    use std::io::Write;
+    let mut command = bash_command();
+    command
+        .arg(&f.launcher)
+        .args(args)
+        .env_remove("HARNESS_BIN")
+        .env_remove("HARNESS_STALE_OK")
+        .env_remove("HARNESS_AUTO_BOOTSTRAP")
+        .env_remove("HARNESS_CONFIG")
+        .env_remove("HARNESS_STALE_BINARY")
+        .env_remove("HARNESS_CLIENT");
+    if let Some(client) = client {
+        command.env("HARNESS_CLIENT", client);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The stub binary may not read its input, so the write may meet a closed pipe.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(unix)]
+fn jq_available() -> bool {
+    Command::new("jq")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// A stub binary that prints the client it was started for and its arguments.
+#[cfg(unix)]
+const ECHO_BINARY: &str =
+    "#!/usr/bin/env bash\nprintf 'client=%s args=%s\\n' \"${HARNESS_CLIENT:-}\" \"$*\"\n";
+
+#[cfg(unix)]
+#[test]
+fn launcher_client_argument_selects_the_client_like_the_variable() {
+    if !jq_available() {
+        return;
+    }
+    let f = LauncherFixture::new();
+    write_exec(&f.binary, ECHO_BINARY);
+    for (name, word) in [
+        ("sessionStart", "session-start"),
+        ("beforeSubmitPrompt", "prompt-start"),
+        ("preToolUse", "pre-tool"),
+        ("postToolUse", "post-edit"),
+        ("stop", "stop"),
+        ("subagentStart", "subagent-start"),
+        ("subagentStop", "subagent-stop"),
+        ("sessionEnd", "session-end"),
+    ] {
+        let input = json!({"hook_event_name": name}).to_string();
+        let with_argument =
+            launcher_with_input(&f, &["--client", "cursor", "hook", "event"], None, &input);
+        let with_variable = launcher_with_input(&f, &["hook", "event"], Some("cursor"), &input);
+        let shown = String::from_utf8_lossy(&with_argument.stdout).into_owned();
+        assert!(
+            with_argument.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&with_argument.stderr)
+        );
+        assert!(
+            shown.starts_with("client=cursor args=--root "),
+            "{name}: {shown}"
+        );
+        assert!(
+            shown.ends_with(&format!(" hook {word}\n")),
+            "{name}: {shown}"
+        );
+        assert!(!shown.contains("--client"), "{name}: {shown}");
+        assert_eq!(with_argument.stdout, with_variable.stdout, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_client_argument_selects_codex_like_the_variable() {
+    let f = LauncherFixture::new();
+    write_exec(&f.binary, ECHO_BINARY);
+    for word in ["pre-tool", "session-start"] {
+        let with_argument =
+            launcher_with_input(&f, &["--client", "codex", "hook", word], None, "{}");
+        let with_variable = launcher_with_input(&f, &["hook", word], Some("codex"), "{}");
+        let shown = String::from_utf8_lossy(&with_argument.stdout).into_owned();
+        assert!(
+            with_argument.status.success(),
+            "{word}: {}",
+            String::from_utf8_lossy(&with_argument.stderr)
+        );
+        assert!(
+            shown.starts_with("client=codex args=--root "),
+            "{word}: {shown}"
+        );
+        assert!(
+            shown.ends_with(&format!(" hook {word}\n")),
+            "{word}: {shown}"
+        );
+        assert!(!shown.contains("--client"), "{word}: {shown}");
+        assert_eq!(with_argument.stdout, with_variable.stdout, "{word}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_binary_with_the_client_argument_denies_cursor_tools_as_before() {
+    if !jq_available() {
+        return;
+    }
+    let f = LauncherFixture::new();
+    fs::remove_file(&f.binary).unwrap();
+    let call = |command: &str| {
+        json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "Shell",
+            "tool_input": {"command": command},
+        })
+        .to_string()
+    };
+    for (command, denied) in [("ls", true), ("bash tools/harness.sh bootstrap", false)] {
+        let input = call(command);
+        let with_argument =
+            launcher_with_input(&f, &["--client", "cursor", "hook", "event"], None, &input);
+        let with_variable = launcher_with_input(&f, &["hook", "event"], Some("cursor"), &input);
+        let stdout = String::from_utf8_lossy(&with_argument.stdout).into_owned();
+        assert_eq!(
+            with_argument.status.code(),
+            Some(0),
+            "{command}: {}",
+            String::from_utf8_lossy(&with_argument.stderr)
+        );
+        assert_eq!(with_argument.stdout, with_variable.stdout, "{command}");
+        if denied {
+            let answer: Value = serde_json::from_str(stdout.trim()).unwrap();
+            assert_eq!(answer["permission"], "deny", "{command}: {stdout}");
+        } else {
+            assert!(stdout.is_empty(), "{command}: {stdout}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn launcher_client_argument_without_a_value_or_with_an_unknown_value_is_blocked() {
+    let f = LauncherFixture::new();
+    write_exec(&f.binary, ECHO_BINARY);
+    for (args, value) in [
+        (vec!["--client"], ""),
+        (vec!["--client", "other", "self-check"], "other"),
+        (vec!["--client=other", "self-check"], "other"),
+        (vec!["--client=", "self-check"], ""),
+    ] {
+        let o = launcher_with_input(&f, &args, None, "");
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&o.stderr),
+            format!("BLOCKED: unknown HARNESS_CLIENT {value}; use claude, codex, cursor or none\n"),
+            "{args:?}"
+        );
+        assert!(o.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn shipped_hooks_files_register_bash_with_the_client_argument() {
+    let root = sdk_root();
+    let cursor: Value =
+        serde_json::from_slice(&fs::read(root.join(".cursor/hooks.json")).unwrap()).unwrap();
+    let cursor_events = [
+        "sessionStart",
+        "beforeSubmitPrompt",
+        "preToolUse",
+        "postToolUse",
+        "postToolUseFailure",
+        "stop",
+        "subagentStart",
+        "subagentStop",
+        "sessionEnd",
+    ];
+    assert_eq!(
+        cursor["hooks"].as_object().unwrap().len(),
+        cursor_events.len()
+    );
+    for event in cursor_events {
+        let entries = cursor["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        assert_eq!(
+            entries[0]["command"], "bash \"tools/harness.sh\" --client cursor hook event",
+            "{event}"
+        );
+        let fail_closed = entries[0].get("failClosed").cloned();
+        let expected = (event == "preToolUse").then_some(json!(true));
+        assert_eq!(fail_closed, expected, "{event}");
+    }
+    let codex: Value =
+        serde_json::from_slice(&fs::read(root.join(".codex/hooks.json")).unwrap()).unwrap();
+    let codex_events = [
+        ("SessionStart", "session-start"),
+        ("UserPromptSubmit", "prompt-start"),
+        ("PreToolUse", "pre-tool"),
+        ("PostToolUse", "post-edit"),
+        ("PostModelRequest", "model-request"),
+        ("Stop", "stop"),
+        ("SubagentStart", "subagent-start"),
+        ("SubagentStop", "subagent-stop"),
+        ("SessionEnd", "session-end"),
+    ];
+    assert_eq!(
+        codex["hooks"].as_object().unwrap().len(),
+        codex_events.len()
+    );
+    for (event, word) in codex_events {
+        let entries = codex["hooks"][event].as_array().expect(event);
+        assert_eq!(entries.len(), 1, "{event}");
+        let hooks = entries[0]["hooks"].as_array().expect(event);
+        assert_eq!(hooks.len(), 1, "{event}");
+        assert_eq!(
+            hooks[0]["command"],
+            format!(
+                "bash \"$(git rev-parse --show-toplevel)/tools/harness.sh\" --client codex hook {word}"
+            ),
+            "{event}"
+        );
+    }
+}
+
 #[test]
 fn cursor_agent_files_are_generated_from_the_claude_agent_files() {
     let python = Command::new("python3").arg("--version").output();
@@ -12190,7 +14204,7 @@ fn cursor_hooks_file_is_the_shipped_template_with_the_launcher_path() {
     let root = sdk_root();
     let template =
         fs::read_to_string(root.join("tools/harness-cli/docs/cursor-hooks.example.json")).unwrap();
-    assert_eq!(template.matches("<launcher>").count(), 8, "{template}");
+    assert_eq!(template.matches("<launcher>").count(), 9, "{template}");
     let installed = fs::read_to_string(root.join(".cursor/hooks.json")).unwrap();
     assert_eq!(
         installed.replace("\r\n", "\n"),
@@ -12289,7 +14303,7 @@ fn cursor_self_check_reports_every_hook_of_the_repository_as_registered() {
         json!({"path": ".cursor/hooks.json", "exists": true, "valid": true})
     );
     let hooks = report["hooks"].as_object().unwrap();
-    assert_eq!(hooks.len(), 8, "{report}");
+    assert_eq!(hooks.len(), 9, "{report}");
     for (event, state) in hooks {
         assert_eq!(state["configured"], true, "{event}");
     }

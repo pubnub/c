@@ -2,9 +2,11 @@
 
 ## Setup
 
-For initial source-based installation, install `rustup` and jq (the Rust version is pinned:
-[Rust version](../../tools/harness/docs/maintenance.md#rust-version)), then run
-`bash tools/harness.sh bootstrap`. This is setup, not a step for every SDK task. Run
+For initial source-based installation, install jq, then run
+`bash tools/harness.sh bootstrap --install-rust` when Rust is missing (the engineer approves it; the
+Rust version is pinned: [Rust version](../../tools/harness/docs/maintenance.md#rust-version)), then
+`bash tools/harness.sh bootstrap`. The launcher names the next command for the real cause (owner:
+tools/harness-cli/docs/install.md § Guided setup). This is setup, not a step for every SDK task. Run
 `bash tools/harness.sh self-check` and `doctor --profile phase` to check policy, baseline, hook
 registration and tool prerequisites. A missing binary denies everything except reads and bootstrap.
 In Codex, trust the project and then its hooks (`/hooks`), again after every change of
@@ -202,6 +204,11 @@ blocked path and resume when it can be written through the approved workflow.
 On Claude Code the skills draft in the host's plan mode and the engineer reviews the document in the
 plan dialog. `task-approve` still records the approval, with the same digest check; the write-order
 rule still applies afterwards.
+
+On Claude Code, an edit that changes the front matter of a task document (the block from the first
+`---` to the closing `---`) gives the whole front-matter block, copied exactly, as the text to
+replace and as its replacement. The block stays under 3,000 characters. The client's own check
+refuses a shorter edit of the block, for example one changed line, and writes nothing.
 
 Use the shared templates as shipped and follow
 [Machine-read scope and proof](#machine-read-scope-and-proof). Copy the SR IDs and exact outcomes
@@ -614,23 +621,67 @@ Six states follow verification. Keep them apart.
 | Archived         | A history entry exists                       | CLI, on request |
 
 Order: final report, agreement, entry selection, permission, commit, `task-outcome`, `task-archive`.
-Agreement is not permission to commit. With no instruction to commit, stop after the report.
+The final report carries the task cost report (§ Task cost report). Agreement is not permission to
+commit. With no instruction to commit, stop after the report.
 
 - Commit declined: the task stays accepted and uncommitted. Archive only if asked.
 - Commit hook fails: report it. If the fix changes a file, the evidence is superseded: freeze,
   verify and review again.
 - Archive of an uncommitted change: say that it is uncommitted and ask before archiving.
 
+### Task cost report
+
+The final report of an implementation task and the outcome that is archived state the tokens of the
+task and an estimated cost. The numbers are a measurement, not billing and not verification evidence
+(owner: tools/harness-cli/docs/reference.md § Measurement). `task-outcome` and `task-archive` write
+the cost under `## Cost` themselves; the coordinator copies it into the final report and does not
+append it by hand.
+
+- **Tokens.** `bash tools/harness.sh task-stats --id TASK --json` holds `usage.totals`,
+  `usage.by_model`, `usage.by_model_client`, `usage.by_agent` and `usage.by_stage`. They are the
+  input, output, cache-write and cache-read tokens that the client's hooks recorded inside the
+  task's time window, so they include idle time and the work of other tasks in that window: name
+  `overlapping_tasks` when it is not empty. When `usage.available` is false, write
+  `Tokens: not recorded` and stop here.
+- **Prices.** The CLI reads them from the price page that the provider of the coding client
+  publishes, over HTTPS with `curl`, at the moment it writes the outcome: the Anthropic platform
+  page for Claude Code and the OpenAI platform page for Codex. Cursor has no price source. The
+  archive entry stores the rates, the page address, the time of the reading and a digest of the page
+  text, and `task-stats` of an archived task prints them. The CLI holds no price list, and no
+  repository file or environment variable names an address.
+- **When it cannot.** No network, no `curl`, an unreadable page, a model that the page does not list
+  or an invalid price gives `cost not computed` with a reason id for that model; the outcome and the
+  archive still succeed. Never invent a price: a hand-computed figure goes into the report as a hand
+  estimate with its source, and never into the outcome as if the CLI had read it.
+- **Estimate.** Cost is the sum over the four token kinds of tokens times price. A cache write whose
+  lifetime the client reported (Claude Code) is priced at the price of that lifetime and counts as
+  one number. The rest of the cache writes, from a client that reports no lifetime or from a record
+  made before the lifetime was stored, stay a range between the short and the long cache-write
+  price, and the total is a range only by that part. The section says how many cache-write tokens
+  were priced each way. A model with several rates on its page is priced at the standard,
+  short-context rate, and the section says so.
+- **Split.** The section has one line per model and, only when the task's tokens belong to one model
+  of one client, one line per agent and per stage; otherwise those rows read `not split`. The
+  harness records tool calls, skill loads and instruction files by name and size, never text, and
+  the outcome shows them under `Where tokens went`: output is split equally among the calls of a
+  request, new input by result size, cached input read again and output without a call stay in rows
+  of their own, and every row names its method. These numbers are an estimate. A client without the
+  data reads `not recorded`; write `not recorded` for the tokens per failure, which the harness does
+  not record, and never estimate them. `cost-report` sums supplied USD per strategy to compare
+  several tasks.
+
 ### Invalidation and worktrees
 
 - **Invalidation.** Changing source, contract, included policy, baseline or runner invalidates
   evidence. Replan, verify and review the final state.
-- **Active task.** `task-open` records the execution plan's accepted hash for this checkout. A
-  replacement at the same path requires a new `task-open`. While another unarchived task is active
-  in this checkout and its `task.json` still exists, `task-open` refuses ("task X is active in this
-  checkout"); archive it, use a separate worktree, or pass `--replace`. The Claude write gate scopes
-  protected edits to the single approved unarchived draft's Edit paths. Use separate Git worktrees
-  for concurrent ready tasks. An old activation does not open the write gate.
+- **Active task.** `task-open` records the execution plan's accepted hash for this checkout. A new
+  plan record for the open task requires a new `task-open` with the same `--input` and no
+  `--replace`. While another unarchived task is active in this checkout and its `task.json` still
+  exists, `task-open` refuses ("task X is active in this checkout"); archive it, use a separate
+  worktree, or pass `--replace` to switch to that other task. The hook refuses `--replace` for the
+  open task itself. The Claude write gate scopes protected edits to the single approved unarchived
+  draft's Edit paths. Use separate Git worktrees for concurrent ready tasks. An old activation does
+  not open the write gate.
 - **Locks.** Verification locks serialize builds per checkout, not across worktrees; do not
   configure worktrees to share external build/output directories.
 
@@ -704,16 +755,35 @@ command with its time and result, and `stats`, the wall time per stage computed 
 outcome lists the same numbers under `## Time`. Idle time is included, and nothing reads these
 numbers to allow or refuse anything. When the client's hooks recorded token usage and turn times
 inside the task's time window, `stats` and the outcome also hold the tokens per stage, agent and
-model and the agent-working time per stage. Repeating the same task ID and verified plan preserves
-the original entry. Explain the result, why decisions changed, affected users, and any remaining
-limits in plain language. Omit local run IDs and raw log paths from the handoff.
+model and the agent-working time per stage. A failed task command keeps a short reason (`refused`,
+`exit-1`, `exit-2` or `exit-other`) in its row. `stats` holds `episodes`, and the outcome lists them
+under `## Failures and resolutions`: one entry per run of failures of a task command up to its next
+success, one per deviation entry, one per failed verification run of a profile up to its next pass
+(`verify`), one per repair problem (`repair`), one per review revision up to the next approval of
+the scope (`review`), one per denied tool call up to the next call of that tool (`denial`) and one
+per failed tool call of a client that reports failures (`tool-error`), each with its id, state,
+tries and the tokens and agent time of its window. A `verify` episode needs a profile of the task (a
+profile that the task contract lists), and a tool error is listed only when repeated or still open;
+the single ones that the next call fixed are counted in one line (`routine_tool_errors`). The
+numbers of episodes may overlap and are not summed. Agent time counts only the sessions that ran the
+task's commands, and tool time is shown apart (it includes any wait for approval). Repeating the
+same task ID and verified plan preserves the original entry. Explain the result, why decisions
+changed, affected users, and any remaining limits in plain language. Omit local run IDs and raw log
+paths from the handoff.
 
-The coordinator writes `outcome.md` with two fixed sections:
+`task-outcome` writes `outcome.md` from the records, with `## Deviations` (one line per
+`deviations.md` entry: what changed, its class, status and verdict, or `None recorded.`),
+`## Repair history` (failed verification runs per profile and stage, failed task commands, and
+repair extensions), `## Failures and resolutions` (the episodes above) and `## Cost` (§ Task cost
+report), then `## Retrospective` (one block per failure episode, with its conclusion or
+`No conclusion recorded.`) and `## Policy changes` (one line per recorded change: class, changed
+file, replay; a weakening change is listed as pending the engineer), both rendered from the
+conclusions that `task-retro` stored (§ Retrospective and policy repair). The coordinator appends
+nothing by hand.
 
-- `## Deviations`: one line per `deviations.md` entry (what changed from the approved plan, why,
-  affected requirement IDs), or `None` when the file is absent.
-- `## Policy changes`: one line per retrospective change (class, changed file, replay), or `None`. A
-  weakening change waiting for the engineer is listed as pending.
+`task-archive --summary` stores that file as read, as the entry's `summary`, then writes
+`outcome.md` again from the records and stores it as `outcome`. The entry also holds the conclusions
+as `retro`: read them with `bash tools/harness.sh task-stats --id TASK --json`.
 
 In Git this history sits in `<git common dir>/harness-shared/history` and is readable from other
 linked worktrees. It has its own lifetime. Review receipt pruning does not prune it. Keep active
@@ -775,6 +845,29 @@ as superseded for acceptance. After the repair stabilizes, generate a fresh `tas
 intent, spec and plan remain valid while the repair stays inside their authority.
 
 ## Retrospective and policy repair
+
+First list every failure episode of the task. An episode starts at a failure and ends at the first
+success of the same step; without one it is open at archive. Find them in these sources:
+
+- `bash tools/harness.sh task-retro --id TASK --list --json`: the id, kind, event and state of each
+  episode, and whether it has a conclusion. The kinds are a failed task command, a deviation, a
+  failed verification run of a profile, a repair problem, a review revision, a denied tool call and
+  a failed tool call. `task-stats --id TASK --json` holds the same episodes with their reasons,
+  tries, and the tokens and agent seconds of their windows.
+- `## Repair history` of the outcome: read each failed stage with `explain RUN --stage ID --json`.
+- `attempts.md` (hypothesis, change, diagnosis) and `deviations.md` (reason, replacement).
+- A Stop block seen in the session; the harness stores no episode for it.
+
+Record one conclusion per episode with
+`bash tools/harness.sh task-retro --id TASK --episode ID --failed TEXT --should-have-been TEXT --category CATEGORY [--target "PATH § HEADING"]`,
+and for a policy change also `--change-class applied|weakening --change-file PATH --replay TEXT`.
+Each text is one sentence of at most 400 characters, with no raw log, personal data or secret:
+**What failed** (`--failed`: the step and its reason; the stored reason is only a short id),
+**Should have been** (`--should-have-been`: how the step should have gone) and **Improvement**
+(`--category` from the list below, and `--target`, the target `path § Heading`, or `none`). The
+harness adds the tries and the cost (the tokens and agent time of the episode's window) and renders
+the blocks under `## Retrospective` and `## Policy changes` in the outcome; a second call for the
+same episode replaces the first. An improvement is a proposal until the steps below apply it.
 
 After a task ends, classify each difficulty before proposing any change. Use the first category
 whose evidence matches:
