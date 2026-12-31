@@ -9969,9 +9969,13 @@ fn allowlist_accepts_only_the_pinned_commands() {
         dest: dest.to_path_buf(),
     };
     let sha = "a".repeat(64);
+    // The prefix is built with the same join as the code, so it carries the platform separator.
+    let prefix = p.runtime.join("tools").to_string_lossy().into_owned();
     let accepted = [
         command("cargo install --locked cargo-nextest --version 0.9.152"),
-        command("npm install --prefix /r/tools --no-save prettier@3.6.2"),
+        command(&format!(
+            "npm install --prefix {prefix} --no-save prettier@3.6.2"
+        )),
         command("winget install --exact --id LLVM.LLVM --version 22.1.8 --accept-package-agreements --accept-source-agreements --silent"),
         fetch(&url, &sha, &dest),
     ];
@@ -9982,8 +9986,10 @@ fn allowlist_accepts_only_the_pinned_commands() {
         command("cargo install --locked cargo-nextest --version 0.9.151"),
         command("cargo install cargo-nextest --version 0.9.152"),
         command("cargo2 install --locked cargo-nextest --version 0.9.152"),
-        command("npm install --prefix /r/tools --no-save prettier@3.6.1"),
-        command("npm install --prefix /r/tools prettier@3.6.2"),
+        command(&format!(
+            "npm install --prefix {prefix} --no-save prettier@3.6.1"
+        )),
+        command(&format!("npm install --prefix {prefix} prettier@3.6.2")),
         command("winget install --exact --id LLVM.LLVM --version 22.1.7 --accept-package-agreements --accept-source-agreements --silent"),
         command("winget install --exact --id LLVM.Other --version 22.1.8 --accept-package-agreements --accept-source-agreements --silent"),
         command("choco install llvm -y --version=22.1.7"),
