@@ -9507,10 +9507,13 @@ use pubnub_checks::toolchain::{
     Pins, Step, ToolStatus,
 };
 
+#[cfg(unix)]
 const CCACHE_SHA_X86_64: &str = "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e";
+#[cfg(unix)]
 const CCACHE_SHA_AARCH64: &str = "e69a95ddc9772eb14dda60fd1e0cbb7b4b16f8a92f130654139f7f3edebc2b15";
 const CCACHE_BASE_URL: &str = "https://github.com/ccache/ccache/releases/download/v4.14.4/";
 
+#[cfg(unix)]
 fn stdout_of(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
