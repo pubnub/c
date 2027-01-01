@@ -2400,33 +2400,19 @@ void pubnub_subscription_set_destroy(pubnub_subscription_set_t set)
         pn_ctx_unlock(platform, lock);
         pn_context_wake_bg_thread(ctx);
 
-        if (need_presence_left) {
 #if PUBNUB_CFG_NO_HEAP
-            if (truncated) {
-                PUBNUB_LOG_TEXT(
-                    pn_context_logger(ctx),
-                    PUBNUB_LOG_LEVEL_WARNING,
-                    "Presence leave list truncated; some channels "
-                    "may show stale occupancy until heartbeat timeout");
-            }
-#else
-            if (NULL != removed_ch && NULL != alloc) {
-                PN_FREE(alloc, removed_ch);
-            }
-            if (NULL != removed_gr && NULL != alloc) {
-                PN_FREE(alloc, removed_gr);
-            }
-#endif
+        if (truncated) {
+            PUBNUB_LOG_TEXT(pn_context_logger(ctx),
+                            PUBNUB_LOG_LEVEL_WARNING,
+                            "Presence leave list truncated; some channels "
+                            "may show stale occupancy until heartbeat timeout");
         }
-#if !PUBNUB_CFG_NO_HEAP
-        else {
-            /* No presence left needed — still free heap strings. */
-            if (NULL != removed_ch && NULL != alloc) {
-                PN_FREE(alloc, removed_ch);
-            }
-            if (NULL != removed_gr && NULL != alloc) {
-                PN_FREE(alloc, removed_gr);
-            }
+#else
+        if (NULL != removed_ch && NULL != alloc) {
+            PN_FREE(alloc, removed_ch);
+        }
+        if (NULL != removed_gr && NULL != alloc) {
+            PN_FREE(alloc, removed_gr);
         }
 #endif
     } else {
