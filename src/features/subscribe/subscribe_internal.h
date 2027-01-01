@@ -143,10 +143,15 @@ typedef struct pn_subscribe_ee_transition_result {
  * stale events superseded by a later mutation. For ORIGIN_CHANGED it
  * carries the dispatch sequence number of the request that failed, so the
  * EE can discard the event once a newer request has been issued.
+ *
+ * @c request_unsent marks a HANDSHAKE_FAILURE / RECEIVE_FAILURE whose
+ * request never went out. Its @c generation is the sequence number of the
+ * last request that did, and it is discarded in the same way.
  */
 typedef struct pn_subscribe_ee_event {
     pn_subscribe_ee_event_type_t type;
     uint8_t                      subscriptions_empty;
+    uint8_t                      request_unsent;
     pubnub_res_t                 failure_reason;
     uint16_t                     http_status_code;
     uint32_t                     generation;

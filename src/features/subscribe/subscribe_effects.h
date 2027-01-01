@@ -55,8 +55,10 @@ void pn_subscribe_execute_effects(pn_subscribe_manager_t* mgr,
  * @brief Process one tick of the subscribe event engine.
  *
  * Drains the event queue, feeds each event through the state machine,
- * executes resulting effects, and fires expired timers. Called from
- * pubnub_process() when the subscribe feature is active.
+ * executes resulting effects, and fires expired timers. Stops early after
+ * reporting a request that was never sent; the rest of the queue waits for
+ * the next tick. Called from pubnub_process() when the subscribe feature is
+ * active.
  *
  * @param mgr Subscribe manager (non-NULL).
  */
