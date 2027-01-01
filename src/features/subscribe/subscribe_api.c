@@ -30,6 +30,14 @@
 #include <stddef.h>
 #include <string.h>
 
+/* Whether the presence engine can take an event, with the context lock held.
+ * A macro, because the event types exist only in builds with presence. */
+#if PUBNUB_ENABLE_PRESENCE
+#define PN_PRESENCE_ACCEPTS(ctx, type) pn_presence_api_accepts(ctx, type)
+#else
+#define PN_PRESENCE_ACCEPTS(ctx, type) 1
+#endif
+
 typedef enum pn_sub_limit {
     PN_SUB_LIMIT_ENTITIES,
     PN_SUB_LIMIT_SUBSCRIPTIONS,
@@ -93,36 +101,99 @@ static void pn_log_capacity_limit(pubnub_context_t* ctx, pn_sub_limit_t limit)
 }
 
 /**
+ * @brief Check that both event engines can take another subscription.
+ *
+ * A call that adds subscriptions asks this before it changes anything, so
+ * that one that is refused leaves no trace. Calls that remove subscriptions
+ * need not ask: what they queue always fits. The answer does not depend on
+ * whether the new subscriptions are of a kind that presence announces.
+ *
+ * Caller must hold the context lock.
+ */
+static int pn_can_add_subscriptions_locked(const pn_subscribe_manager_t* mgr)
+{
+    pn_subscribe_ee_event_t event;
+
+    memset(&event, 0, sizeof(event));
+    event.type = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
+    return pn_subscribe_event_queue_accepts_change(&mgr->event_queue, &event)
+        && PN_PRESENCE_ACCEPTS(mgr->ctx, PN_PRES_EVENT_JOINED);
+}
+
+/**
+ * @brief Whether a subscribed set gains a channel, or its -pnpres, with a
+ *        new member.
+ *
+ * Caller must hold the context lock.
+ */
+static int pn_member_adds_channel_locked(const pn_subscribe_manager_t* mgr,
+                                         uint16_t                 set_index,
+                                         const pn_subscription_t* sub)
+{
+    if (0 == pn_subscription_set_member_entry_count(mgr, set_index, sub->entry_index)) {
+        return 1;
+    }
+    return sub->with_presence
+        && 0
+               == pn_subscription_set_member_entry_presence_count(
+                   mgr, set_index, sub->entry_index);
+}
+
+/**
+ * @brief Refuse a call for which the event queues have no place.
+ *
+ * Makes sure that the background thread runs, where there is one: before the
+ * first subscribe nothing else has started it, and the queues would stay full
+ * however often the app makes the call again.
+ *
+ * Caller must not hold the context lock.
+ */
+static pubnub_res_t pn_refuse_full_queue(pubnub_context_t* ctx)
+{
+    (void)pn_context_start_bg_thread(ctx);
+    pn_context_wake_bg_thread(ctx);
+    return PUBNUB_ERR_QUEUE_FULL;
+}
+
+/**
+ * @brief Tell the subscribe event engine that the subscriptions changed.
+ *
+ * Caller must hold the context lock.
+ */
+static void pn_queue_change_locked(pn_subscribe_manager_t* mgr,
+                                   uint8_t                 subscriptions_empty)
+{
+    pn_subscribe_ee_event_t event;
+
+    memset(&event, 0, sizeof(event));
+    event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
+    event.subscriptions_empty = subscriptions_empty;
+    (void)pn_subscribe_event_queue_put_change(&mgr->event_queue, &event);
+}
+
+/**
  * @brief Notify presence that the active channel set has changed
  *        (channels added).
  *
  * Delegates to the presence API layer which handles lazy-allocation
  * of the presence manager and observer registration.
+ *
+ * Caller must hold the context lock.
  */
-static void pn_notify_presence_joined(pubnub_context_t*       ctx,
-                                      pn_subscribe_manager_t* mgr)
+static void pn_notify_presence_joined_locked(pubnub_context_t*       ctx,
+                                             pn_subscribe_manager_t* mgr)
 {
 #if PUBNUB_ENABLE_PRESENCE
-    if (NULL == ctx || NULL == mgr) {
-        return;
-    }
-
     pubnub_allocator_provider_t* alloc = pn_context_allocator(ctx);
+    char*                        ch_str;
+    char*                        gr_str;
+
     if (NULL == alloc) {
         return;
     }
 
-    pubnub_platform_provider_t* platform = pn_context_platform(ctx);
-    pubnub_lock_t*              lock     = pn_context_mutex_mem(ctx);
-    char*                       ch_str   = NULL;
-    char*                       gr_str   = NULL;
-
-    /* Two-pass measure-then-write over entries[] — must be atomic
-     * w.r.t. concurrent subscription mutations (use-after-free). */
-    pn_ctx_lock(platform, lock);
     ch_str = pn_subscribe_build_heartbeat_channel_string_alloc(mgr, alloc);
     gr_str = pn_subscribe_build_heartbeat_group_string_alloc(mgr, alloc);
-    pn_ctx_unlock(platform, lock);
 
     if (NULL == ch_str && NULL == gr_str) {
         return;
@@ -144,53 +215,38 @@ static void pn_notify_presence_joined(pubnub_context_t*       ctx,
 
 /**
  * @brief Notify presence that channels were removed.
+ *
+ * Caller must hold the context lock.
  */
-static void pn_notify_presence_left(pubnub_context_t*       ctx,
-                                    pn_subscribe_manager_t* mgr,
-                                    const char*             removed_channels,
-                                    const char*             removed_groups,
-                                    uint8_t                 subscriptions_empty)
+static void pn_notify_presence_left_locked(pubnub_context_t*       ctx,
+                                           pn_subscribe_manager_t* mgr,
+                                           const char* removed_channels,
+                                           const char* removed_groups,
+                                           uint8_t     subscriptions_empty)
 {
 #if PUBNUB_ENABLE_PRESENCE
-    if (NULL == ctx || NULL == mgr) {
+    pubnub_allocator_provider_t* alloc  = pn_context_allocator(ctx);
+    char*                        ch_str = NULL;
+    char*                        gr_str = NULL;
+
+    if (!subscriptions_empty && NULL != alloc) {
+        ch_str = pn_subscribe_build_heartbeat_channel_string_alloc(mgr, alloc);
+        gr_str = pn_subscribe_build_heartbeat_group_string_alloc(mgr, alloc);
+    }
+
+    if (NULL == ch_str && NULL == gr_str) {
+        pn_presence_api_left_all(ctx);
         return;
     }
 
-    if (subscriptions_empty) {
-        pn_presence_api_left_all(ctx);
-    } else {
-        pubnub_allocator_provider_t* alloc = pn_context_allocator(ctx);
-        if (NULL == alloc) {
-            pn_presence_api_left_all(ctx);
-            return;
-        }
+    pn_presence_api_left(
+        ctx, ch_str, gr_str, removed_channels, removed_groups, subscriptions_empty);
 
-        pubnub_platform_provider_t* platform = pn_context_platform(ctx);
-        pubnub_lock_t*              lock     = pn_context_mutex_mem(ctx);
-        char*                       ch_str   = NULL;
-        char*                       gr_str   = NULL;
-
-        /* Two-pass measure-then-write over entries[] — must be atomic
-         * w.r.t. concurrent subscription mutations (use-after-free). */
-        pn_ctx_lock(platform, lock);
-        ch_str = pn_subscribe_build_heartbeat_channel_string_alloc(mgr, alloc);
-        gr_str = pn_subscribe_build_heartbeat_group_string_alloc(mgr, alloc);
-        pn_ctx_unlock(platform, lock);
-
-        if (NULL == ch_str && NULL == gr_str) {
-            pn_presence_api_left_all(ctx);
-            return;
-        }
-
-        pn_presence_api_left(
-            ctx, ch_str, gr_str, removed_channels, removed_groups, subscriptions_empty);
-
-        if (NULL != ch_str) {
-            PN_FREE(alloc, ch_str);
-        }
-        if (NULL != gr_str) {
-            PN_FREE(alloc, gr_str);
-        }
+    if (NULL != ch_str) {
+        PN_FREE(alloc, ch_str);
+    }
+    if (NULL != gr_str) {
+        PN_FREE(alloc, gr_str);
     }
 #else
     (void)ctx;
@@ -203,8 +259,10 @@ static void pn_notify_presence_left(pubnub_context_t*       ctx,
 
 /**
  * @brief Notify presence of disconnect.
+ *
+ * Caller must hold the context lock.
  */
-static void pn_notify_presence_disconnect(pubnub_context_t* ctx)
+static void pn_notify_presence_disconnect_locked(pubnub_context_t* ctx)
 {
 #if PUBNUB_ENABLE_PRESENCE
     pn_presence_api_disconnect(ctx);
@@ -215,8 +273,10 @@ static void pn_notify_presence_disconnect(pubnub_context_t* ctx)
 
 /**
  * @brief Notify presence of reconnect.
+ *
+ * Caller must hold the context lock.
  */
-static void pn_notify_presence_reconnect(pubnub_context_t* ctx)
+static void pn_notify_presence_reconnect_locked(pubnub_context_t* ctx)
 {
 #if PUBNUB_ENABLE_PRESENCE
     pn_presence_api_reconnect(ctx);
@@ -870,13 +930,7 @@ void pubnub_subscription_destroy(pubnub_subscription_t sub)
             subscriptions_empty = (uint8_t)pn_subscribe_subscriptions_empty(mgr);
 
             /* Enqueue SUBSCRIPTION_CHANGED to reflect the removal. */
-            pn_subscribe_ee_event_t event;
-            memset(&event, 0, sizeof(event));
-            event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-            event.subscriptions_empty = subscriptions_empty;
-            mgr->subscription_generation++;
-            event.generation = mgr->subscription_generation;
-            pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+            pn_queue_change_locked(mgr, subscriptions_empty);
 
             need_presence_left = 1;
         }
@@ -899,10 +953,14 @@ void pubnub_subscription_destroy(pubnub_subscription_t sub)
         }
     }
 
+    if (need_presence_left) {
+        pn_notify_presence_left_locked(
+            ctx, mgr, removed_ch, removed_gr, subscriptions_empty);
+    }
+
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
 
-    /* Presence notification outside the lock (may do I/O). */
     if (need_presence_left) {
 #if PUBNUB_CFG_NO_HEAP
         if (truncated) {
@@ -912,9 +970,7 @@ void pubnub_subscription_destroy(pubnub_subscription_t sub)
                             "may show stale occupancy until heartbeat "
                             "timeout");
         }
-#endif
-        pn_notify_presence_left(ctx, mgr, removed_ch, removed_gr, subscriptions_empty);
-#if !PUBNUB_CFG_NO_HEAP
+#else
         if (NULL != removed_ch && NULL != alloc) {
             PN_FREE(alloc, removed_ch);
         }
@@ -928,7 +984,6 @@ void pubnub_subscription_destroy(pubnub_subscription_t sub)
 pubnub_res_t pubnub_subscription_subscribe(pubnub_subscription_t sub)
 {
     pn_subscribe_manager_t* mgr;
-    pn_subscribe_ee_event_t event;
     pubnub_context_t*       ctx;
 
     if (NULL == sub) {
@@ -956,26 +1011,23 @@ pubnub_res_t pubnub_subscription_subscribe(pubnub_subscription_t sub)
         return PUBNUB_OK; /* Already active — no-op. */
     }
 
+    if (!pn_can_add_subscriptions_locked(mgr)) {
+        pn_ctx_unlock(platform, lock);
+        return pn_refuse_full_queue(ctx);
+    }
+
     sub->subscribed = 1;
     mgr->entries[sub->entry_index].active_count++;
     if (sub->with_presence) {
         (void)pn_subscription_entry_presence_adjust(mgr, sub->entry_index, 1);
     }
 
-    /* Feed SUBSCRIPTION_CHANGED into the event engine. */
-    memset(&event, 0, sizeof(event));
-    event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-    event.subscriptions_empty = 0; /* We just subscribed something. */
-    mgr->subscription_generation++;
-    event.generation = mgr->subscription_generation;
-    pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+    pn_queue_change_locked(mgr, 0);
+    pn_notify_presence_joined_locked(ctx, mgr);
 
     pn_ctx_unlock(platform, lock);
     (void)pn_context_start_bg_thread(ctx);
     pn_context_wake_bg_thread(ctx);
-
-    /* Bridge to presence EE — channels were added (outside lock). */
-    pn_notify_presence_joined(ctx, mgr);
 
     return PUBNUB_OK;
 }
@@ -983,7 +1035,6 @@ pubnub_res_t pubnub_subscription_subscribe(pubnub_subscription_t sub)
 pubnub_res_t pubnub_subscription_unsubscribe(pubnub_subscription_t sub)
 {
     pn_subscribe_manager_t* mgr;
-    pn_subscribe_ee_event_t event;
     pubnub_context_t*       ctx;
     uint8_t                 empty;
 
@@ -1051,17 +1102,12 @@ pubnub_res_t pubnub_subscription_unsubscribe(pubnub_subscription_t sub)
 
     empty = (uint8_t)pn_subscribe_subscriptions_empty(mgr);
 
-    memset(&event, 0, sizeof(event));
-    event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-    event.subscriptions_empty = empty;
-    mgr->subscription_generation++;
-    event.generation = mgr->subscription_generation;
-    pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+    pn_queue_change_locked(mgr, empty);
+    pn_notify_presence_left_locked(ctx, mgr, removed_ch, removed_gr, empty);
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
 
-    /* Bridge to presence EE — channels were removed (outside lock). */
 #if PUBNUB_CFG_NO_HEAP
     if (truncated) {
         PUBNUB_LOG_TEXT(pn_context_logger(ctx),
@@ -1070,9 +1116,7 @@ pubnub_res_t pubnub_subscription_unsubscribe(pubnub_subscription_t sub)
                         "may show stale occupancy until heartbeat "
                         "timeout");
     }
-#endif
-    pn_notify_presence_left(ctx, mgr, removed_ch, removed_gr, empty);
-#if !PUBNUB_CFG_NO_HEAP
+#else
     if (NULL != removed_ch && NULL != alloc) {
         PN_FREE(alloc, removed_ch);
     }
@@ -1357,7 +1401,16 @@ pubnub_res_t pubnub_subscription_set_add_subscription(pubnub_subscription_set_t 
             pn_subscription_set_member_entry_count(mgr, set->set_index, entry_idx);
         uint16_t prior_presence = pn_subscription_set_member_entry_presence_count(
             mgr, set->set_index, entry_idx);
-        int added = pn_subscription_set_add_member(mgr, set->set_index, sub);
+        int added;
+
+        if (set->subscribed
+            && pn_member_adds_channel_locked(mgr, set->set_index, sub)
+            && !pn_can_add_subscriptions_locked(mgr)) {
+            pn_ctx_unlock(platform, lock);
+            return PUBNUB_ERR_QUEUE_FULL;
+        }
+
+        added = pn_subscription_set_add_member(mgr, set->set_index, sub);
         if (0 == added) {
             /* Same handle already a member — no-op. */
             pn_ctx_unlock(platform, lock);
@@ -1396,22 +1449,15 @@ pubnub_res_t pubnub_subscription_set_add_subscription(pubnub_subscription_set_t 
     }
 
     if (need_activate || presence_flip) {
-        pn_subscribe_ee_event_t event;
-        memset(&event, 0, sizeof(event));
-        event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-        event.subscriptions_empty = 0;
-        mgr->subscription_generation++;
-        event.generation = mgr->subscription_generation;
-        pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+        pn_queue_change_locked(mgr, 0);
+    }
+
+    if (need_activate) {
+        pn_notify_presence_joined_locked(ctx, mgr);
     }
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
-
-    /* Presence notification outside the lock (may do I/O). */
-    if (need_activate) {
-        pn_notify_presence_joined(ctx, mgr);
-    }
 
     return PUBNUB_OK;
 }
@@ -1420,23 +1466,28 @@ pubnub_res_t pubnub_subscription_set_add_subscription(pubnub_subscription_set_t 
  * @brief All-or-nothing capacity/reference pre-check for a set merge.
  *
  * Verifies before any mutation that every new source handle has ref-count
- * headroom and the member count stays within the per-set cap. Caller must
- * hold the context lock.
+ * headroom, the member count stays within the per-set cap and the event
+ * engines can take the change that the merge makes. Caller must hold the
+ * context lock.
  *
- * @param mgr Manager (non-NULL).
- * @param ts  Target set data (non-NULL).
- * @param os  Source set data (non-NULL).
+ * @param mgr    Manager (non-NULL).
+ * @param target Target set handle (non-NULL).
+ * @param os     Source set data (non-NULL).
  * @param out_member_limit Set to 1 when the failure is the per-set member cap
  *        (left untouched otherwise; non-NULL, caller zero-initializes).
  * @return PUBNUB_OK when the whole merge fits, PUBNUB_ERR_LIMIT_REACHED
- *         for the member cap, PUBNUB_ERR_QUEUE_FULL for reference saturation.
+ *         for the member cap, PUBNUB_ERR_QUEUE_FULL for reference saturation
+ *         or a full event queue.
  */
 static pubnub_res_t pn_set_merge_precheck_locked(const pn_subscribe_manager_t* mgr,
-                                                 const pn_subscription_set_data_t* ts,
+                                                 pubnub_subscription_set_t target,
                                                  const pn_subscription_set_data_t* os,
                                                  uint8_t* out_member_limit)
 {
-    uint16_t new_members = 0;
+    const pn_subscription_set_data_t* ts = &mgr->sets[target->set_index];
+
+    uint16_t new_members  = 0;
+    uint8_t  needs_change = 0;
     uint16_t i;
 
     for (i = 0; i < os->count; ++i) {
@@ -1469,11 +1520,18 @@ static pubnub_res_t pn_set_merge_precheck_locked(const pn_subscribe_manager_t* m
             return PUBNUB_ERR_QUEUE_FULL;
         }
         new_members++;
+
+        needs_change |=
+            (uint8_t)pn_member_adds_channel_locked(mgr, target->set_index, sub);
     }
 
     if ((uint32_t)ts->count + new_members > PUBNUB_CFG_MAX_SUBSCRIPTIONS_PER_SET) {
         *out_member_limit = 1;
         return PUBNUB_ERR_LIMIT_REACHED;
+    }
+
+    if (target->subscribed && needs_change && !pn_can_add_subscriptions_locked(mgr)) {
+        return PUBNUB_ERR_QUEUE_FULL;
     }
 
     return PUBNUB_OK;
@@ -1627,7 +1685,7 @@ pubnub_subscription_set_add_subscription_set(pubnub_subscription_set_t target,
 
     /* All-or-nothing pre-check: verify the merge fits before mutating so the
      * member copy cannot fail midway; on failure the target is left untouched. */
-    res = pn_set_merge_precheck_locked(mgr, ts, os, &member_limit);
+    res = pn_set_merge_precheck_locked(mgr, target, os, &member_limit);
     if (PUBNUB_OK != res) {
         pn_ctx_unlock(platform, lock);
         if (member_limit) {
@@ -1645,23 +1703,17 @@ pubnub_subscription_set_add_subscription_set(pubnub_subscription_set_t target,
     /* Emit one SUBSCRIPTION_CHANGED if any entry was activated or had its
      * -pnpres membership changed. */
     if (need_activate || presence_flip) {
-        pn_subscribe_ee_event_t event;
-        memset(&event, 0, sizeof(event));
-        event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-        event.subscriptions_empty = 0;
-        mgr->subscription_generation++;
-        event.generation = mgr->subscription_generation;
-        pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+        pn_queue_change_locked(mgr, 0);
+    }
+
+    /* A presence-only flip changes only the -pnpres channel, so it drives no
+     * join. */
+    if (need_activate) {
+        pn_notify_presence_joined_locked(ctx, mgr);
     }
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
-
-    /* Presence notification outside the lock (may do I/O). A presence-only
-     * flip changes only the -pnpres channel, so it drives no join. */
-    if (need_activate) {
-        pn_notify_presence_joined(ctx, mgr);
-    }
 
     return PUBNUB_OK;
 }
@@ -1803,20 +1855,19 @@ pubnub_res_t pubnub_subscription_set_remove_subscription(pubnub_subscription_set
     if (need_presence_left || presence_flip) {
         subscriptions_empty = (uint8_t)pn_subscribe_subscriptions_empty(mgr);
 
-        pn_subscribe_ee_event_t event;
-        memset(&event, 0, sizeof(event));
-        event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-        event.subscriptions_empty = subscriptions_empty;
-        mgr->subscription_generation++;
-        event.generation = mgr->subscription_generation;
-        pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+        pn_queue_change_locked(mgr, subscriptions_empty);
+    }
+
+    /* A presence-only flip changes only the -pnpres channel, so it drives no
+     * leave. */
+    if (need_presence_left) {
+        pn_notify_presence_left_locked(
+            ctx, mgr, removed_ch, removed_gr, subscriptions_empty);
     }
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
 
-    /* Presence notification outside the lock (may do I/O). A presence-only
-     * flip changes only the -pnpres channel, so it drives no leave. */
     if (need_presence_left) {
 #if PUBNUB_CFG_NO_HEAP
         if (truncated) {
@@ -1826,9 +1877,7 @@ pubnub_res_t pubnub_subscription_set_remove_subscription(pubnub_subscription_set
                             "may show stale occupancy until heartbeat "
                             "timeout");
         }
-#endif
-        pn_notify_presence_left(ctx, mgr, removed_ch, removed_gr, subscriptions_empty);
-#if !PUBNUB_CFG_NO_HEAP
+#else
         if (NULL != removed_ch && NULL != alloc) {
             PN_FREE(alloc, removed_ch);
         }
@@ -1966,35 +2015,33 @@ pubnub_subscription_set_remove_subscription_set(pubnub_subscription_set_t target
     if (need_presence_left || presence_flip) {
         subscriptions_empty = (uint8_t)pn_subscribe_subscriptions_empty(mgr);
 
-        pn_subscribe_ee_event_t event;
-        memset(&event, 0, sizeof(event));
-        event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-        event.subscriptions_empty = subscriptions_empty;
-        mgr->subscription_generation++;
-        event.generation = mgr->subscription_generation;
-        pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+        pn_queue_change_locked(mgr, subscriptions_empty);
     }
 
 #if !PUBNUB_CFG_NO_HEAP
     /* Build heap strings while entries are still valid: every handle here is
      * a member of other, so the entry stays occupied (active_count 0). */
-    char* heap_ch = NULL;
-    char* heap_gr = NULL;
+    char* removed_ch = NULL;
+    char* removed_gr = NULL;
     if (need_presence_left && NULL != alloc && removed_count > 0) {
-        heap_ch = pn_build_removed_string_alloc(
+        removed_ch = pn_build_removed_string_alloc(
             mgr->entries, removed_indices, removed_count, PN_ENTITY_CHANNEL, alloc);
-        heap_gr = pn_build_removed_string_alloc(mgr->entries,
-                                                removed_indices,
-                                                removed_count,
-                                                PN_ENTITY_CHANNEL_GROUP,
-                                                alloc);
+        removed_gr = pn_build_removed_string_alloc(mgr->entries,
+                                                   removed_indices,
+                                                   removed_count,
+                                                   PN_ENTITY_CHANNEL_GROUP,
+                                                   alloc);
     }
 #endif
+
+    if (need_presence_left) {
+        pn_notify_presence_left_locked(
+            ctx, mgr, removed_ch, removed_gr, subscriptions_empty);
+    }
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
 
-    /* Presence notification outside the lock (may do I/O). */
     if (need_presence_left) {
 #if PUBNUB_CFG_NO_HEAP
         if (truncated) {
@@ -2004,14 +2051,12 @@ pubnub_subscription_set_remove_subscription_set(pubnub_subscription_set_t target
                             "may show stale occupancy until heartbeat "
                             "timeout");
         }
-        pn_notify_presence_left(ctx, mgr, removed_ch, removed_gr, subscriptions_empty);
 #else
-        pn_notify_presence_left(ctx, mgr, heap_ch, heap_gr, subscriptions_empty);
-        if (NULL != heap_ch) {
-            PN_FREE(alloc, heap_ch);
+        if (NULL != removed_ch) {
+            PN_FREE(alloc, removed_ch);
         }
-        if (NULL != heap_gr) {
-            PN_FREE(alloc, heap_gr);
+        if (NULL != removed_gr) {
+            PN_FREE(alloc, removed_gr);
         }
 #endif
     }
@@ -2022,7 +2067,6 @@ pubnub_subscription_set_remove_subscription_set(pubnub_subscription_set_t target
 pubnub_res_t pubnub_subscription_set_subscribe(pubnub_subscription_set_t set)
 {
     pn_subscribe_manager_t* mgr;
-    pn_subscribe_ee_event_t event;
 
     if (NULL == set) {
         return PUBNUB_ERR_INVALID_ARGUMENT;
@@ -2051,6 +2095,11 @@ pubnub_res_t pubnub_subscription_set_subscribe(pubnub_subscription_set_t set)
     if (set->subscribed) {
         pn_ctx_unlock(platform, lock);
         return PUBNUB_OK; /* Already active — no-op. */
+    }
+
+    if (!pn_can_add_subscriptions_locked(mgr)) {
+        pn_ctx_unlock(platform, lock);
+        return pn_refuse_full_queue(ctx);
     }
 
     set->subscribed                      = 1;
@@ -2098,20 +2147,12 @@ pubnub_res_t pubnub_subscription_set_subscribe(pubnub_subscription_set_t set)
         }
     }
 
-    /* Feed SUBSCRIPTION_CHANGED into the event engine. */
-    memset(&event, 0, sizeof(event));
-    event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-    event.subscriptions_empty = 0;
-    mgr->subscription_generation++;
-    event.generation = mgr->subscription_generation;
-    pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+    pn_queue_change_locked(mgr, 0);
+    pn_notify_presence_joined_locked(ctx, mgr);
 
     pn_ctx_unlock(platform, lock);
     (void)pn_context_start_bg_thread(ctx);
     pn_context_wake_bg_thread(ctx);
-
-    /* Bridge to presence EE (outside lock). */
-    pn_notify_presence_joined(ctx, mgr);
 
     return PUBNUB_OK;
 }
@@ -2119,7 +2160,6 @@ pubnub_res_t pubnub_subscription_set_subscribe(pubnub_subscription_set_t set)
 pubnub_res_t pubnub_subscription_set_unsubscribe(pubnub_subscription_set_t set)
 {
     pn_subscribe_manager_t* mgr;
-    pn_subscribe_ee_event_t event;
     uint8_t                 empty;
 
     if (NULL == set) {
@@ -2214,30 +2254,25 @@ pubnub_res_t pubnub_subscription_set_unsubscribe(pubnub_subscription_set_t set)
 #if !PUBNUB_CFG_NO_HEAP
     /* Build heap strings over the distinct entries (still valid — no
      * handle unref here). */
-    pubnub_allocator_provider_t* alloc   = pn_context_allocator(ctx);
-    char*                        heap_ch = NULL;
-    char*                        heap_gr = NULL;
+    pubnub_allocator_provider_t* alloc      = pn_context_allocator(ctx);
+    char*                        removed_ch = NULL;
+    char*                        removed_gr = NULL;
     if (NULL != alloc) {
-        heap_ch = pn_build_removed_string_alloc(
+        removed_ch = pn_build_removed_string_alloc(
             mgr->entries, distinct, dn, PN_ENTITY_CHANNEL, alloc);
-        heap_gr = pn_build_removed_string_alloc(
+        removed_gr = pn_build_removed_string_alloc(
             mgr->entries, distinct, dn, PN_ENTITY_CHANNEL_GROUP, alloc);
     }
 #endif
 
     empty = (uint8_t)pn_subscribe_subscriptions_empty(mgr);
 
-    memset(&event, 0, sizeof(event));
-    event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-    event.subscriptions_empty = empty;
-    mgr->subscription_generation++;
-    event.generation = mgr->subscription_generation;
-    pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+    pn_queue_change_locked(mgr, empty);
+    pn_notify_presence_left_locked(ctx, mgr, removed_ch, removed_gr, empty);
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
 
-    /* Bridge to presence EE (outside lock). */
 #if PUBNUB_CFG_NO_HEAP
     if (truncated) {
         PUBNUB_LOG_TEXT(pn_context_logger(ctx),
@@ -2246,14 +2281,12 @@ pubnub_res_t pubnub_subscription_set_unsubscribe(pubnub_subscription_set_t set)
                         "may show stale occupancy until heartbeat "
                         "timeout");
     }
-    pn_notify_presence_left(ctx, mgr, removed_ch, removed_gr, empty);
 #else
-    pn_notify_presence_left(ctx, mgr, heap_ch, heap_gr, empty);
-    if (NULL != heap_ch && NULL != alloc) {
-        PN_FREE(alloc, heap_ch);
+    if (NULL != removed_ch && NULL != alloc) {
+        PN_FREE(alloc, removed_ch);
     }
-    if (NULL != heap_gr && NULL != alloc) {
-        PN_FREE(alloc, heap_gr);
+    if (NULL != removed_gr && NULL != alloc) {
+        PN_FREE(alloc, removed_gr);
     }
 #endif
 
@@ -2334,26 +2367,20 @@ void pubnub_subscription_set_destroy(pubnub_subscription_set_t set)
 
 #if !PUBNUB_CFG_NO_HEAP
         /* Build heap strings while entries valid (before set_destroy). */
-        pubnub_allocator_provider_t* alloc   = pn_context_allocator(ctx);
-        char*                        heap_ch = NULL;
-        char*                        heap_gr = NULL;
+        pubnub_allocator_provider_t* alloc      = pn_context_allocator(ctx);
+        char*                        removed_ch = NULL;
+        char*                        removed_gr = NULL;
         if (had_active && NULL != alloc) {
-            heap_ch = pn_build_removed_string_alloc(
+            removed_ch = pn_build_removed_string_alloc(
                 mgr->entries, distinct, dn, PN_ENTITY_CHANNEL, alloc);
-            heap_gr = pn_build_removed_string_alloc(
+            removed_gr = pn_build_removed_string_alloc(
                 mgr->entries, distinct, dn, PN_ENTITY_CHANNEL_GROUP, alloc);
         }
 #endif
 
         if (had_active) {
             subscriptions_empty = (uint8_t)pn_subscribe_subscriptions_empty(mgr);
-            pn_subscribe_ee_event_t event;
-            memset(&event, 0, sizeof(event));
-            event.type                = PN_SUB_EVENT_SUBSCRIPTION_CHANGED;
-            event.subscriptions_empty = subscriptions_empty;
-            mgr->subscription_generation++;
-            event.generation = mgr->subscription_generation;
-            pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+            pn_queue_change_locked(mgr, subscriptions_empty);
             need_presence_left = 1;
         }
 
@@ -2365,10 +2392,14 @@ void pubnub_subscription_set_destroy(pubnub_subscription_set_t set)
         pn_untrack_subscription_set_locked(mgr, set);
         pn_subscription_set_destroy(mgr, set->set_index);
 
+        if (need_presence_left) {
+            pn_notify_presence_left_locked(
+                ctx, mgr, removed_ch, removed_gr, subscriptions_empty);
+        }
+
         pn_ctx_unlock(platform, lock);
         pn_context_wake_bg_thread(ctx);
 
-        /* Presence notification outside the lock (may do I/O). */
         if (need_presence_left) {
 #if PUBNUB_CFG_NO_HEAP
             if (truncated) {
@@ -2378,26 +2409,23 @@ void pubnub_subscription_set_destroy(pubnub_subscription_set_t set)
                     "Presence leave list truncated; some channels "
                     "may show stale occupancy until heartbeat timeout");
             }
-            pn_notify_presence_left(
-                ctx, mgr, removed_ch, removed_gr, subscriptions_empty);
 #else
-            pn_notify_presence_left(ctx, mgr, heap_ch, heap_gr, subscriptions_empty);
-            if (NULL != heap_ch && NULL != alloc) {
-                PN_FREE(alloc, heap_ch);
+            if (NULL != removed_ch && NULL != alloc) {
+                PN_FREE(alloc, removed_ch);
             }
-            if (NULL != heap_gr && NULL != alloc) {
-                PN_FREE(alloc, heap_gr);
+            if (NULL != removed_gr && NULL != alloc) {
+                PN_FREE(alloc, removed_gr);
             }
 #endif
         }
 #if !PUBNUB_CFG_NO_HEAP
         else {
             /* No presence left needed — still free heap strings. */
-            if (NULL != heap_ch && NULL != alloc) {
-                PN_FREE(alloc, heap_ch);
+            if (NULL != removed_ch && NULL != alloc) {
+                PN_FREE(alloc, removed_ch);
             }
-            if (NULL != heap_gr && NULL != alloc) {
-                PN_FREE(alloc, heap_gr);
+            if (NULL != removed_gr && NULL != alloc) {
+                PN_FREE(alloc, removed_gr);
             }
         }
 #endif
@@ -2511,13 +2539,15 @@ pubnub_res_t pubnub_subscribe_disconnect(pubnub_context_t* ctx)
 
     memset(&event, 0, sizeof(event));
     event.type = PN_SUB_EVENT_DISCONNECT;
-    pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+    if (!PN_PRESENCE_ACCEPTS(ctx, PN_PRES_EVENT_DISCONNECT)
+        || !pn_subscribe_event_queue_push(&mgr->event_queue, &event)) {
+        pn_ctx_unlock(platform, lock);
+        return pn_refuse_full_queue(ctx);
+    }
+    pn_notify_presence_disconnect_locked(ctx);
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
-
-    /* Bridge to presence EE (outside lock). */
-    pn_notify_presence_disconnect(ctx);
 
     return PUBNUB_OK;
 }
@@ -2544,13 +2574,15 @@ pubnub_res_t pubnub_subscribe_reconnect(pubnub_context_t* ctx)
 
     memset(&event, 0, sizeof(event));
     event.type = PN_SUB_EVENT_RECONNECT;
-    pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+    if (!PN_PRESENCE_ACCEPTS(ctx, PN_PRES_EVENT_RECONNECT)
+        || !pn_subscribe_event_queue_push(&mgr->event_queue, &event)) {
+        pn_ctx_unlock(platform, lock);
+        return pn_refuse_full_queue(ctx);
+    }
+    pn_notify_presence_reconnect_locked(ctx);
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
-
-    /* Bridge to presence EE (outside lock). */
-    pn_notify_presence_reconnect(ctx);
 
     return PUBNUB_OK;
 }
@@ -2576,6 +2608,15 @@ pubnub_res_t pubnub_subscribe_restore(pubnub_context_t*  ctx,
         return PUBNUB_ERR_NOT_INITIALIZED;
     }
 
+    memset(&event, 0, sizeof(event));
+    event.type                = PN_SUB_EVENT_SUBSCRIPTION_RESTORED;
+    event.subscriptions_empty = (uint8_t)pn_subscribe_subscriptions_empty(mgr);
+    if (!PN_PRESENCE_ACCEPTS(ctx, PN_PRES_EVENT_RECONNECT)
+        || !pn_subscribe_event_queue_accepts_change(&mgr->event_queue, &event)) {
+        pn_ctx_unlock(platform, lock);
+        return pn_refuse_full_queue(ctx);
+    }
+
     if (NULL != timetoken.ptr && 0 < timetoken.len) {
         size_t len = timetoken.len;
         if (len >= sizeof(mgr->cursor.timetoken)) {
@@ -2589,18 +2630,11 @@ pubnub_res_t pubnub_subscribe_restore(pubnub_context_t*  ctx,
         mgr->restore_cursor_valid = 1;
     }
 
-    memset(&event, 0, sizeof(event));
-    event.type                = PN_SUB_EVENT_SUBSCRIPTION_RESTORED;
-    event.subscriptions_empty = (uint8_t)pn_subscribe_subscriptions_empty(mgr);
-    mgr->subscription_generation++;
-    event.generation = mgr->subscription_generation;
-    pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+    (void)pn_subscribe_event_queue_put_change(&mgr->event_queue, &event);
+    pn_notify_presence_reconnect_locked(ctx);
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
-
-    /* Bridge to presence EE (outside lock). */
-    pn_notify_presence_reconnect(ctx);
 
     return PUBNUB_OK;
 }
@@ -2628,15 +2662,15 @@ pubnub_res_t pubnub_subscribe_unsubscribe_all(pubnub_context_t* ctx)
     memset(&event, 0, sizeof(event));
     event.type                = PN_SUB_EVENT_UNSUBSCRIBE_ALL;
     event.subscriptions_empty = 1;
-    pn_subscribe_event_queue_push(&mgr->event_queue, &event);
+    if (!pn_subscribe_event_queue_push(&mgr->event_queue, &event)) {
+        pn_ctx_unlock(platform, lock);
+        return pn_refuse_full_queue(ctx);
+    }
+    /* NULL for the removed strings: presence knows the full leave set. */
+    pn_notify_presence_left_locked(ctx, mgr, NULL, NULL, 1);
 
     pn_ctx_unlock(platform, lock);
     pn_context_wake_bg_thread(ctx);
-
-    /* Bridge to presence EE — all channels removed (outside lock).
-     * Pass NULL for removed strings — pn_presence_left_all handles
-     * the full leave set internally. */
-    pn_notify_presence_left(ctx, mgr, NULL, NULL, 1);
 
     return PUBNUB_OK;
 }

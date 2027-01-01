@@ -27,3 +27,49 @@
 #undef PN_EEQ_POP
 #undef PN_EEQ_HAS_EVENTS
 #undef PN_EEQ_CLEAR
+
+static int pn_is_subscription_change(const pn_subscribe_ee_event_t* event)
+{
+    return PN_SUB_EVENT_SUBSCRIPTION_CHANGED == event->type
+        || PN_SUB_EVENT_SUBSCRIPTION_RESTORED == event->type;
+}
+
+int pn_subscribe_event_queue_accepts_change(const pn_subscribe_event_queue_t* q,
+                                            const pn_subscribe_ee_event_t* event)
+{
+    unsigned i;
+
+    if (q->count < PUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE) {
+        return 1;
+    }
+    for (i = 0; i < q->count; ++i) {
+        const pn_subscribe_ee_event_t* waiting = pn_eeq_at(q, i);
+        if (pn_is_subscription_change(waiting)
+            && (!waiting->subscriptions_empty || event->subscriptions_empty)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int pn_subscribe_event_queue_put_change(pn_subscribe_event_queue_t*    q,
+                                        const pn_subscribe_ee_event_t* event)
+{
+    int      empty_waits = 0;
+    unsigned i           = 0;
+
+    while (i < q->count) {
+        const pn_subscribe_ee_event_t* waiting = pn_eeq_at(q, i);
+        if (pn_is_subscription_change(waiting) && !waiting->subscriptions_empty) {
+            pn_eeq_remove(q, i);
+            continue;
+        }
+        empty_waits |= pn_is_subscription_change(waiting);
+        ++i;
+    }
+
+    if (empty_waits && event->subscriptions_empty) {
+        return 1;
+    }
+    return pn_eeq_append(q, event);
+}

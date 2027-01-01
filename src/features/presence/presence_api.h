@@ -11,6 +11,7 @@
     "translation unit has no meaning without the presence feature."
 #endif
 
+#include "presence_internal.h"
 #include "presence_manager.h"
 #include "pubnub/types_fwd.h"
 
@@ -21,6 +22,21 @@
 extern "C" {
 // clang-format on
 #endif
+
+/* The caller of every function below holds the context lock, so that a change
+ * of the subscriptions reaches both event engines at once or neither. None of
+ * them wakes the background thread: do that after releasing the lock. */
+
+/**
+ * @brief Query whether presence can take one more event of a type.
+ *
+ * @param ctx  Context (may be NULL).
+ * @param type JOINED, DISCONNECT or RECONNECT. LEFT and LEFT_ALL always fit.
+ * @retval 1 The matching notification below will be queued, or does nothing
+ *           because the presence manager has not been created yet.
+ * @retval 0 The queue of the presence engine is full.
+ */
+int pn_presence_api_accepts(pubnub_context_t* ctx, pn_presence_ee_event_type_t type);
 
 /**
  * @brief Notify presence that channels were joined.

@@ -1130,17 +1130,6 @@ void pn_subscribe_tick(pn_subscribe_manager_t* mgr)
             break;
         }
 
-        /* Discard stale SUBSCRIPTION_CHANGED/RESTORED events — only the
-         * latest mutation matters. Exception: subscriptions_empty must
-         * always reach UNSUBSCRIBED so a later subscribe re-handshakes. */
-        if ((PN_SUB_EVENT_SUBSCRIPTION_CHANGED == event.type
-             || PN_SUB_EVENT_SUBSCRIPTION_RESTORED == event.type)
-            && !event.subscriptions_empty
-            && (int32_t)(event.generation - mgr->subscription_generation) < 0) {
-            pn_ctx_unlock(platform, lock);
-            continue;
-        }
-
         /* An origin-change notice is void once a newer request exists: that
          * request was built against the current origin. */
         if (PN_SUB_EVENT_ORIGIN_CHANGED == event.type

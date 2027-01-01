@@ -54,6 +54,26 @@ target_include_directories(
     PRIVATE "${CMAKE_SOURCE_DIR}/src"
 )
 
+pubnub_add_unit_test(
+    test_feature_subscribe_quick_changes_units
+    SOURCES subscribe_quick_changes_units.c
+    LIBS pubnub
+)
+target_include_directories(
+    test_feature_subscribe_quick_changes_units
+    PRIVATE "${CMAKE_SOURCE_DIR}/src"
+)
+
+if(PUBNUB_CFG_THREAD_SAFETY)
+    find_package(Threads REQUIRED)
+    pubnub_add_unit_test(
+        test_feature_subscribe_thread_units
+        SOURCES subscribe_thread_units.c
+        LIBS pubnub Threads::Threads
+    )
+    target_include_directories(test_feature_subscribe_thread_units PRIVATE "${CMAKE_SOURCE_DIR}/src")
+endif()
+
 if(PUBNUB_ENABLE_RETRY AND NOT PUBNUB_CFG_NO_HEAP)
     pubnub_add_unit_test(
         test_feature_subscribe_origin_change_units

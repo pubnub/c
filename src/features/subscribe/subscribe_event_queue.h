@@ -26,14 +26,14 @@ extern "C" {
 /**
  * @brief Maximum events queued between ticks of the event engine.
  *
- * Defaults to 8 which covers the common case of a handshake success
- * followed by a burst of receives before the loop drains. Override
- * via -DPUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE=N.
+ * Defaults to 8. Subscription changes take at most two places however many
+ * are made, because a newer one replaces one that still waits. Override
+ * via -DPUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE=N, with N at most 254.
  */
 #ifndef PUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE
 #define PUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE 8
 #endif
-PUBNUB_STATIC_ASSERT(PUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE <= 255,
+PUBNUB_STATIC_ASSERT(PUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE <= 254,
                      "subscribe event queue capacity exceeds uint8_t range");
 
 /**
@@ -47,8 +47,9 @@ PUBNUB_STATIC_ASSERT(PUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE <= 255,
  * per-context mutex when accessing it.
  */
 typedef struct pn_subscribe_event_queue {
-    /** Ring buffer storage (inline, no heap). */
-    pn_subscribe_ee_event_t events[PUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE];
+    /** Ring buffer storage (inline, no heap). The slot beyond the configured
+     *  size is kept for a subscription change that must not be refused. */
+    pn_subscribe_ee_event_t events[PUBNUB_CFG_SUBSCRIBE_EVENT_QUEUE_SIZE + 1];
     /** Read index (next event to dequeue). */
     uint8_t head;
     /** Write index (next free slot). */
@@ -73,6 +74,42 @@ void pn_subscribe_event_queue_init(pn_subscribe_event_queue_t* q);
  */
 int pn_subscribe_event_queue_push(pn_subscribe_event_queue_t*    q,
                                   const pn_subscribe_ee_event_t* event);
+
+/**
+ * @brief Query whether an API call may queue a subscription change.
+ *
+ * A call that can be refused asks this before it changes anything.
+ *
+ * @param q     Queue (non-NULL).
+ * @param event SUBSCRIPTION_CHANGED or SUBSCRIPTION_RESTORED event.
+ * @retval 1 A place is free, or @p event needs none because of a change that
+ *           still waits.
+ * @retval 0 The queue is full.
+ */
+int pn_subscribe_event_queue_accepts_change(const pn_subscribe_event_queue_t* q,
+                                            const pn_subscribe_ee_event_t* event);
+
+/**
+ * @brief Queue a subscription change in place of those that still wait.
+ *
+ * Requests are built from the current subscriptions, so only the newest
+ * change matters, and it goes to the end of the queue. A waiting change that
+ * left no subscription stays, because the engine has to pass through
+ * UNSUBSCRIBED for a later subscribe to make a new handshake. Nothing but a
+ * later subscribe moves the engine on from there, so a second change of that
+ * kind adds nothing.
+ *
+ * A change that removes subscriptions always fits. Subscriptions are active
+ * only after a change that added them, and when that one still waits, this one
+ * replaces it. Otherwise this is the only change that needs the slot beyond
+ * the configured size.
+ *
+ * @param q     Queue (non-NULL).
+ * @param event SUBSCRIPTION_CHANGED or SUBSCRIPTION_RESTORED event (copied).
+ * @return 1 on success, 0 when the queue is full (event dropped).
+ */
+int pn_subscribe_event_queue_put_change(pn_subscribe_event_queue_t*    q,
+                                        const pn_subscribe_ee_event_t* event);
 
 /**
  * @brief Pop the oldest event from the ring buffer.

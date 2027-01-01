@@ -375,13 +375,6 @@ typedef struct pn_subscribe_manager {
     /** Number of entries in tracked_sets[] that are non-NULL. */
     uint16_t tracked_set_count;
 
-    /** Monotonically increasing generation counter. Incremented on
-     *  every subscription set mutation (subscribe/unsubscribe/restore).
-     *  Carried in SUBSCRIPTION_CHANGED / SUBSCRIPTION_RESTORED events
-     *  so the EE loop can discard stale events superseded by a later
-     *  mutation before the queue was drained. */
-    uint32_t subscription_generation;
-
     /** Owning context (borrowed, for provider access). */
     pubnub_context_t* ctx;
 } pn_subscribe_manager_t;

@@ -16,6 +16,8 @@
 
 #include <cmocka.h>
 
+#include "core/core_internal.h"
+#include "core/pn_lock.h"
 #include "features/presence/presence_api.h"
 #include "providers/provider_internal.h"
 #include "pubnub/client.h"
@@ -61,13 +63,25 @@ static pubnub_transport_provider_t s_transport = {
 static pubnub_context_t* s_ctx;
 static pn_test_atomic_t  s_stop;
 
+static void lock_ctx(void)
+{
+    pn_ctx_lock(pn_context_platform(s_ctx), pn_context_mutex_mem(s_ctx));
+}
+
+static void unlock_ctx(void)
+{
+    pn_ctx_unlock(pn_context_platform(s_ctx), pn_context_mutex_mem(s_ctx));
+}
+
 static void joiner_thread(void* arg)
 {
     int i;
 
     (void)arg;
     for (i = 0; i < PRESENCE_RACE_ITERATIONS; i++) {
+        lock_ctx();
         pn_presence_api_joined(s_ctx, "ch", NULL);
+        unlock_ctx();
     }
     pn_test_atomic_store(&s_stop, 1);
 }
@@ -88,10 +102,12 @@ static void test_lookup_races_first_join_cleanly(void** state)
 
     assert_int_equal(0, pn_test_thread_create(&th, joiner_thread, NULL));
     while (0 == pn_test_atomic_load(&s_stop)) {
+        lock_ctx();
         pn_presence_api_disconnect(s_ctx);
         pn_presence_api_reconnect(s_ctx);
         pn_presence_api_left(s_ctx, NULL, NULL, "ch", NULL, 0);
         pn_presence_api_left_all(s_ctx);
+        unlock_ctx();
     }
     assert_int_equal(0, pn_test_thread_join(&th));
 

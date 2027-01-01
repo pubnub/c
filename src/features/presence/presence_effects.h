@@ -26,8 +26,10 @@ extern "C" {
  *
  * Called from the presence API layer when the active channel set
  * changes (subscription activated). Copies the full current
- * channel/group strings into the manager and drives the EE with a
- * JOINED event.
+ * channel/group strings into the manager and queues a JOINED event.
+ *
+ * The caller holds the context lock, and wakes the background thread after
+ * releasing it.
  *
  * @param mgr      Presence manager (non-NULL).
  * @param channels Comma-separated channel names (full current set).
@@ -40,9 +42,12 @@ void pn_presence_joined(pn_presence_manager_t* mgr,
 /**
  * @brief Notify presence that channels were removed (partial leave).
  *
- * Fires a LEFT event into the presence EE. Stores the removed channels
- * in leave_channels for the leave request, and updates the current
- * channel set to the remaining channels for future heartbeats.
+ * Queues a LEFT event. Stores the removed channels in leave_channels for
+ * the leave request, and updates the current channel set to the remaining
+ * channels for future heartbeats.
+ *
+ * The caller holds the context lock, and wakes the background thread after
+ * releasing it.
  *
  * @param mgr                Presence manager (non-NULL).
  * @param remaining_channels Comma-separated channels still active.
@@ -61,7 +66,10 @@ void pn_presence_left(pn_presence_manager_t* mgr,
 /**
  * @brief Notify presence that all channels were removed at once.
  *
- * Fires LEFT_ALL into the presence EE.
+ * Queues a LEFT_ALL event.
+ *
+ * The caller holds the context lock, and wakes the background thread after
+ * releasing it.
  *
  * @param mgr Presence manager (non-NULL).
  */
@@ -70,12 +78,18 @@ void pn_presence_left_all(pn_presence_manager_t* mgr);
 /**
  * @brief Notify presence of an explicit disconnect.
  *
+ * The caller holds the context lock, and wakes the background thread after
+ * releasing it.
+ *
  * @param mgr Presence manager (non-NULL).
  */
 void pn_presence_disconnect(pn_presence_manager_t* mgr);
 
 /**
  * @brief Notify presence of a reconnect from stopped/failed state.
+ *
+ * The caller holds the context lock, and wakes the background thread after
+ * releasing it.
  *
  * @param mgr Presence manager (non-NULL).
  */
