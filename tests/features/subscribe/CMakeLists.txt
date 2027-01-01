@@ -71,7 +71,10 @@ if(PUBNUB_CFG_THREAD_SAFETY)
         SOURCES subscribe_thread_units.c
         LIBS pubnub Threads::Threads
     )
-    target_include_directories(test_feature_subscribe_thread_units PRIVATE "${CMAKE_SOURCE_DIR}/src")
+    target_include_directories(
+        test_feature_subscribe_thread_units
+        PRIVATE "${CMAKE_SOURCE_DIR}/src"
+    )
 endif()
 
 if(PUBNUB_ENABLE_RETRY AND NOT PUBNUB_CFG_NO_HEAP)
