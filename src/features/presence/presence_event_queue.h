@@ -29,12 +29,12 @@ extern "C" {
  * Defaults to 8: 5 main-thread API entry points (joined, left, left_all,
  * disconnect, reconnect) + 1 heartbeat completion + 1 timer event + 1
  * headroom. Override via -DPUBNUB_CFG_PRESENCE_EVENT_QUEUE_SIZE=N.
- * Must not exceed 255 (queue indices are uint8_t).
+ * Must not exceed 254 (queue indices are uint8_t).
  */
 #ifndef PUBNUB_CFG_PRESENCE_EVENT_QUEUE_SIZE
 #define PUBNUB_CFG_PRESENCE_EVENT_QUEUE_SIZE 8
 #endif
-PUBNUB_STATIC_ASSERT(PUBNUB_CFG_PRESENCE_EVENT_QUEUE_SIZE <= 255,
+PUBNUB_STATIC_ASSERT(PUBNUB_CFG_PRESENCE_EVENT_QUEUE_SIZE <= 254,
                      "presence event queue capacity exceeds uint8_t range");
 
 /**
@@ -48,8 +48,9 @@ PUBNUB_STATIC_ASSERT(PUBNUB_CFG_PRESENCE_EVENT_QUEUE_SIZE <= 255,
  * per-context mutex when accessing it.
  */
 typedef struct pn_presence_event_queue {
-    /** Ring buffer storage (inline, no heap). */
-    pn_presence_ee_event_t events[PUBNUB_CFG_PRESENCE_EVENT_QUEUE_SIZE];
+    /** Ring buffer storage (inline, no heap). The slot beyond the configured
+     *  size is kept for a LEFT or LEFT_ALL that must not be refused. */
+    pn_presence_ee_event_t events[PUBNUB_CFG_PRESENCE_EVENT_QUEUE_SIZE + 1];
     /** Read index (next event to dequeue). */
     uint8_t head;
     /** Write index (next free slot). */
@@ -74,6 +75,46 @@ void pn_presence_event_queue_init(pn_presence_event_queue_t* q);
  */
 int pn_presence_event_queue_push(pn_presence_event_queue_t*    q,
                                  const pn_presence_ee_event_t* event);
+
+/**
+ * @brief Query whether an API call may queue an event.
+ *
+ * A call that can be refused asks this before it changes anything. LEFT and
+ * LEFT_ALL need not ask.
+ *
+ * @param q    Queue (non-NULL).
+ * @param type JOINED, DISCONNECT or RECONNECT.
+ * @retval 1 A place is free, or the event would replace one that still waits.
+ * @retval 0 The queue is full.
+ */
+int pn_presence_event_queue_accepts(const pn_presence_event_queue_t* q,
+                                    pn_presence_ee_event_type_t      type);
+
+/**
+ * @brief Queue a JOINED, LEFT or LEFT_ALL in place of those that still wait.
+ *
+ * Heartbeats and leaves are built from the channels that the manager holds
+ * when they are sent, so one event of a kind does the work of several:
+ *
+ * - LEFT_ALL ends at no heartbeats whatever came before it, and replaces
+ *   every JOINED, LEFT and LEFT_ALL.
+ * - JOINED and LEFT each replace one of the same type, and go to the end, so
+ *   that a channel that was left and joined again is announced after its
+ *   leave. They look no further back than the last event of another type,
+ *   because what a DISCONNECT or a heartbeat result does depends on what came
+ *   before it.
+ *
+ * LEFT and LEFT_ALL always fit: one of them uses the slot beyond the
+ * configured size, and the next one replaces it. Only a LEFT that finds a
+ * LEFT_ALL there is dropped, and it would do nothing, because the engine is
+ * inactive by then.
+ *
+ * @param q     Queue (non-NULL).
+ * @param event JOINED, LEFT or LEFT_ALL event (copied).
+ * @return 1 on success, 0 when the queue is full (event dropped).
+ */
+int pn_presence_event_queue_put_change(pn_presence_event_queue_t*    q,
+                                       const pn_presence_ee_event_t* event);
 
 /**
  * @brief Pop the oldest event from the ring buffer.

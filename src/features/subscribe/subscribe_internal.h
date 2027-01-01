@@ -137,12 +137,9 @@ typedef struct pn_subscribe_ee_transition_result {
  * empty after the change). @c failure_reason and @c http_status_code
  * are populated for HANDSHAKE_FAILURE / RECEIVE_FAILURE events.
  *
- * @c generation is meaningful for SUBSCRIPTION_CHANGED and
- * SUBSCRIPTION_RESTORED events: it carries the subscription mutation
- * counter at the time the event was enqueued so the EE can discard
- * stale events superseded by a later mutation. For ORIGIN_CHANGED it
- * carries the dispatch sequence number of the request that failed, so the
- * EE can discard the event once a newer request has been issued.
+ * @c generation is meaningful for ORIGIN_CHANGED events: it carries the
+ * dispatch sequence number of the request that failed, so the EE can discard
+ * the event once a newer request has been issued.
  */
 typedef struct pn_subscribe_ee_event {
     pn_subscribe_ee_event_type_t type;

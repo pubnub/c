@@ -666,8 +666,6 @@ void pn_presence_joined(pn_presence_manager_t* mgr,
                         const char*            channels,
                         const char*            groups)
 {
-    pubnub_platform_provider_t*  platform;
-    pubnub_lock_t*               lock;
     pubnub_allocator_provider_t* alloc;
     pn_presence_ee_event_t       event;
 
@@ -682,24 +680,16 @@ void pn_presence_joined(pn_presence_manager_t* mgr,
      * start_wait_timer, which returns early for a zero interval); when
      * heartbeat_interval > 0 the initial heartbeat is followed by a
      * recurring timer at that interval. */
-    platform = pn_context_platform(mgr->ctx);
-    lock     = pn_context_mutex_mem(mgr->ctx);
-    alloc    = pn_context_allocator(mgr->ctx);
+    alloc = pn_context_allocator(mgr->ctx);
 
     memset(&event, 0, sizeof(event));
     event.type = PN_PRES_EVENT_JOINED;
 
-    /* Replace channel/group strings and enqueue event under lock.
-     * The bg thread tick will dequeue and call drive_ee. */
-    pn_ctx_lock(platform, lock);
     pn_strfree(mgr->channels, alloc);
     mgr->channels = dup_nonempty(channels, alloc);
     pn_strfree(mgr->groups, alloc);
     mgr->groups = dup_nonempty(groups, alloc);
-    pn_presence_event_queue_push(&mgr->event_queue, &event);
-    pn_ctx_unlock(platform, lock);
-
-    pn_context_wake_bg_thread(mgr->ctx);
+    (void)pn_presence_event_queue_put_change(&mgr->event_queue, &event);
 }
 
 void pn_presence_left(pn_presence_manager_t* mgr,
@@ -709,8 +699,6 @@ void pn_presence_left(pn_presence_manager_t* mgr,
                       const char*            removed_groups,
                       uint8_t                subscriptions_empty)
 {
-    pubnub_platform_provider_t*  platform;
-    pubnub_lock_t*               lock;
     pubnub_allocator_provider_t* alloc;
     pn_presence_ee_event_t       event;
 
@@ -718,17 +706,12 @@ void pn_presence_left(pn_presence_manager_t* mgr,
         return;
     }
 
-    platform = pn_context_platform(mgr->ctx);
-    lock     = pn_context_mutex_mem(mgr->ctx);
-    alloc    = pn_context_allocator(mgr->ctx);
+    alloc = pn_context_allocator(mgr->ctx);
 
     memset(&event, 0, sizeof(event));
     event.type                = PN_PRES_EVENT_LEFT;
     event.subscriptions_empty = subscriptions_empty;
 
-    /* Update channel strings and enqueue event under lock.
-     * The bg thread tick will dequeue and call drive_ee. */
-    pn_ctx_lock(platform, lock);
     pn_strfree(mgr->leave_channels, alloc);
     mgr->leave_channels = dup_nonempty(removed_channels, alloc);
     pn_strfree(mgr->leave_groups, alloc);
@@ -737,16 +720,11 @@ void pn_presence_left(pn_presence_manager_t* mgr,
     mgr->channels = dup_nonempty(remaining_channels, alloc);
     pn_strfree(mgr->groups, alloc);
     mgr->groups = dup_nonempty(remaining_groups, alloc);
-    pn_presence_event_queue_push(&mgr->event_queue, &event);
-    pn_ctx_unlock(platform, lock);
-
-    pn_context_wake_bg_thread(mgr->ctx);
+    (void)pn_presence_event_queue_put_change(&mgr->event_queue, &event);
 }
 
 void pn_presence_left_all(pn_presence_manager_t* mgr)
 {
-    pubnub_platform_provider_t*  platform;
-    pubnub_lock_t*               lock;
     pubnub_allocator_provider_t* alloc;
     pn_presence_ee_event_t       event;
 
@@ -754,72 +732,45 @@ void pn_presence_left_all(pn_presence_manager_t* mgr)
         return;
     }
 
-    platform = pn_context_platform(mgr->ctx);
-    lock     = pn_context_mutex_mem(mgr->ctx);
-    alloc    = pn_context_allocator(mgr->ctx);
+    alloc = pn_context_allocator(mgr->ctx);
 
     memset(&event, 0, sizeof(event));
     event.type = PN_PRES_EVENT_LEFT_ALL;
 
-    /* Swap active->leave pointers and enqueue event under lock.
-     * The bg thread tick will dequeue and call drive_ee. */
-    pn_ctx_lock(platform, lock);
+    /* Swap active->leave pointers. */
     pn_strfree(mgr->leave_channels, alloc);
     mgr->leave_channels = mgr->channels;
     mgr->channels       = NULL;
     pn_strfree(mgr->leave_groups, alloc);
     mgr->leave_groups = mgr->groups;
     mgr->groups       = NULL;
-    pn_presence_event_queue_push(&mgr->event_queue, &event);
-    pn_ctx_unlock(platform, lock);
-
-    pn_context_wake_bg_thread(mgr->ctx);
+    (void)pn_presence_event_queue_put_change(&mgr->event_queue, &event);
 }
 
 void pn_presence_disconnect(pn_presence_manager_t* mgr)
 {
-    pubnub_platform_provider_t* platform;
-    pubnub_lock_t*              lock;
-    pn_presence_ee_event_t      event;
+    pn_presence_ee_event_t event;
 
     if (NULL == mgr) {
         return;
     }
 
-    platform = pn_context_platform(mgr->ctx);
-    lock     = pn_context_mutex_mem(mgr->ctx);
-
     memset(&event, 0, sizeof(event));
     event.type = PN_PRES_EVENT_DISCONNECT;
-
-    pn_ctx_lock(platform, lock);
-    pn_presence_event_queue_push(&mgr->event_queue, &event);
-    pn_ctx_unlock(platform, lock);
-
-    pn_context_wake_bg_thread(mgr->ctx);
+    (void)pn_presence_event_queue_push(&mgr->event_queue, &event);
 }
 
 void pn_presence_reconnect(pn_presence_manager_t* mgr)
 {
-    pubnub_platform_provider_t* platform;
-    pubnub_lock_t*              lock;
-    pn_presence_ee_event_t      event;
+    pn_presence_ee_event_t event;
 
     if (NULL == mgr) {
         return;
     }
 
-    platform = pn_context_platform(mgr->ctx);
-    lock     = pn_context_mutex_mem(mgr->ctx);
-
     memset(&event, 0, sizeof(event));
     event.type = PN_PRES_EVENT_RECONNECT;
-
-    pn_ctx_lock(platform, lock);
-    pn_presence_event_queue_push(&mgr->event_queue, &event);
-    pn_ctx_unlock(platform, lock);
-
-    pn_context_wake_bg_thread(mgr->ctx);
+    (void)pn_presence_event_queue_push(&mgr->event_queue, &event);
 }
 
 /**

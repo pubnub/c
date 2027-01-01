@@ -70,7 +70,8 @@ typedef enum pubnub_res {
     /** Buffer too small for the requested operation. */
     PUBNUB_ERR_BUFFER_TOO_SMALL = 33,
 
-    /** Maximum in-flight or pending request limit reached. */
+    /** Maximum in-flight or pending request limit reached, or too many
+     *  subscribe calls wait to be carried out. */
     PUBNUB_ERR_QUEUE_FULL = 34,
 
     /** A compile-time capacity limit (a @c PUBNUB_CFG_MAX_* value) was

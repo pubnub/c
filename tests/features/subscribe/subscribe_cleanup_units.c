@@ -656,7 +656,7 @@ static void merge_does_not_fit_leaves_target_untouched_unsubscribed(void** state
     uint16_t os_count_before = os->count;
     uint16_t ta_ref_before   = ta->ref_count;
     uint16_t ob_ref_before   = ob->ref_count;
-    uint8_t  queue_before    = mgr->event_queue.count;
+    pn_subscribe_event_queue_clear(&mgr->event_queue);
 
     char wire_before[256] = {0};
     pn_subscribe_build_channel_string(mgr, wire_before, sizeof(wire_before));
@@ -671,7 +671,7 @@ static void merge_does_not_fit_leaves_target_untouched_unsubscribed(void** state
     assert_int_equal(ts_count_before, ts->count);
     assert_memory_equal(ts_slots_before, ts->member_slots, sizeof(ts_slots_before));
     assert_int_equal(ta_ref_before, ta->ref_count);
-    assert_int_equal(queue_before, mgr->event_queue.count);
+    assert_int_equal(0, mgr->event_queue.count);
 
     char wire_after[256] = {0};
     pn_subscribe_build_channel_string(mgr, wire_after, sizeof(wire_after));
@@ -721,7 +721,7 @@ static void merge_does_not_fit_leaves_target_untouched_subscribed(void** state)
 
     uint16_t ts_count_before  = ts->count;
     uint16_t ta_active_before = mgr->entries[ta->entry_index].active_count;
-    uint8_t  queue_before     = mgr->event_queue.count;
+    pn_subscribe_event_queue_clear(&mgr->event_queue);
 
     uint16_t ob_ref_real = ob->ref_count;
     ob->ref_count        = UINT16_MAX;
@@ -731,7 +731,7 @@ static void merge_does_not_fit_leaves_target_untouched_subscribed(void** state)
 
     assert_int_equal(ts_count_before, ts->count);
     assert_int_equal(ta_active_before, mgr->entries[ta->entry_index].active_count);
-    assert_int_equal(queue_before, mgr->event_queue.count);
+    assert_int_equal(0, mgr->event_queue.count);
 
     ob->ref_count = ob_ref_real;
 
@@ -941,14 +941,14 @@ static void merge_capacity_overflow_leaves_target_untouched(void** state)
     uint16_t ts_count_before = ts->count;
     uint16_t slots_before[PUBNUB_CFG_MAX_SUBSCRIPTIONS_PER_SET];
     memcpy(slots_before, ts->member_slots, sizeof(slots_before));
-    uint8_t queue_before = mgr->event_queue.count;
+    pn_subscribe_event_queue_clear(&mgr->event_queue);
 
     assert_int_equal(PUBNUB_ERR_LIMIT_REACHED,
                      pubnub_subscription_set_add_subscription_set(target, other));
 
     assert_int_equal(ts_count_before, ts->count);
     assert_memory_equal(slots_before, ts->member_slots, sizeof(slots_before));
-    assert_int_equal(queue_before, mgr->event_queue.count);
+    assert_int_equal(0, mgr->event_queue.count);
 
     pubnub_subscription_set_destroy(target);
     pubnub_subscription_set_destroy(other);
@@ -1664,7 +1664,6 @@ static void merge_null_arguments_returns_invalid_and_leaves_target_untouched(voi
     uint16_t                    ts_count_before;
     uint16_t                    os_count_before;
     uint16_t                    st_active_before;
-    uint8_t                     queue_before;
 
     assert_non_null(ctx);
 
@@ -1689,7 +1688,7 @@ static void merge_null_arguments_returns_invalid_and_leaves_target_untouched(voi
     ts_count_before  = ts->count;
     os_count_before  = os->count;
     st_active_before = mgr->entries[st->entry_index].active_count;
-    queue_before     = mgr->event_queue.count;
+    pn_subscribe_event_queue_clear(&mgr->event_queue);
 
     assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
                      pubnub_subscription_set_add_subscription_set(NULL, other));
@@ -1700,7 +1699,7 @@ static void merge_null_arguments_returns_invalid_and_leaves_target_untouched(voi
     assert_int_equal(os_count_before, os->count);
     assert_int_equal(1, target->subscribed);
     assert_int_equal(st_active_before, mgr->entries[st->entry_index].active_count);
-    assert_int_equal(queue_before, mgr->event_queue.count);
+    assert_int_equal(0, mgr->event_queue.count);
 
     pubnub_subscription_set_destroy(target);
     pubnub_subscription_set_destroy(other);
@@ -1728,8 +1727,6 @@ static void merge_self_is_noop_no_event(void** state)
     uint16_t                    ts_count_before;
     uint16_t                    sa_ref_before;
     uint16_t                    sa_active_before;
-    uint8_t                     queue_before;
-    uint32_t                    gen_before;
 
     assert_non_null(ctx);
 
@@ -1753,8 +1750,7 @@ static void merge_self_is_noop_no_event(void** state)
     ts_count_before  = ts->count;
     sa_ref_before    = sa->ref_count;
     sa_active_before = mgr->entries[sa->entry_index].active_count;
-    queue_before     = mgr->event_queue.count;
-    gen_before       = mgr->subscription_generation;
+    pn_subscribe_event_queue_clear(&mgr->event_queue);
 
     assert_int_equal(
         PUBNUB_OK, pubnub_subscription_set_add_subscription_set(target, target));
@@ -1763,8 +1759,7 @@ static void merge_self_is_noop_no_event(void** state)
     assert_int_equal(ts_count_before, ts->count);
     assert_int_equal(sa_ref_before, sa->ref_count);
     assert_int_equal(sa_active_before, mgr->entries[sa->entry_index].active_count);
-    assert_int_equal(queue_before, mgr->event_queue.count);
-    assert_int_equal(gen_before, mgr->subscription_generation);
+    assert_int_equal(0, mgr->event_queue.count);
 
     pubnub_subscription_set_destroy(target);
     pubnub_subscription_destroy(sa);
@@ -1796,8 +1791,6 @@ static void merge_across_contexts_returns_invalid_and_leaves_target_untouched(vo
     uint16_t                    os_count_before;
     uint16_t                    sa_ref_before;
     uint16_t                    sb_ref_before;
-    uint8_t                     queue_a_before;
-    uint8_t                     queue_b_before;
 
     assert_non_null(ctx_a);
 
@@ -1832,8 +1825,8 @@ static void merge_across_contexts_returns_invalid_and_leaves_target_untouched(vo
     os_count_before = os->count;
     sa_ref_before   = sa->ref_count;
     sb_ref_before   = sb->ref_count;
-    queue_a_before  = mgr_a->event_queue.count;
-    queue_b_before  = mgr_b->event_queue.count;
+    pn_subscribe_event_queue_clear(&mgr_a->event_queue);
+    pn_subscribe_event_queue_clear(&mgr_b->event_queue);
 
     assert_int_equal(PUBNUB_ERR_INVALID_ARGUMENT,
                      pubnub_subscription_set_add_subscription_set(target, other));
@@ -1844,8 +1837,8 @@ static void merge_across_contexts_returns_invalid_and_leaves_target_untouched(vo
     assert_int_equal(os_count_before, os->count);
     assert_int_equal(sa_ref_before, sa->ref_count);
     assert_int_equal(sb_ref_before, sb->ref_count);
-    assert_int_equal(queue_a_before, mgr_a->event_queue.count);
-    assert_int_equal(queue_b_before, mgr_b->event_queue.count);
+    assert_int_equal(0, mgr_a->event_queue.count);
+    assert_int_equal(0, mgr_b->event_queue.count);
 
     pubnub_subscription_set_destroy(target);
     pubnub_subscription_destroy(sa);
@@ -1881,13 +1874,10 @@ static void merge_presence_member_into_subscribed_target_queues_change(void** st
     pn_subscription_entry_t*    entry;
     pn_subscription_set_data_t* ts;
     uint16_t                    active_before;
-    uint8_t                     queue_before;
-    uint32_t                    gen_before;
 #if PUBNUB_ENABLE_PRESENCE
     pn_presence_manager_t* pm_before;
     pn_presence_manager_t* pm_after;
     pn_presence_ee_state_t pm_state_before   = (pn_presence_ee_state_t)0;
-    uint8_t                pm_queue_before   = 0;
     char                   pm_ch_before[128] = {0};
     char                   pm_gr_before[128] = {0};
     int                    pm_has_ch         = 0;
@@ -1920,17 +1910,16 @@ static void merge_presence_member_into_subscribed_target_queues_change(void** st
     assert_int_equal(0, entry->presence_contributors);
 
     active_before = entry->active_count;
-    queue_before  = mgr->event_queue.count;
-    gen_before    = mgr->subscription_generation;
+    pn_subscribe_event_queue_clear(&mgr->event_queue);
 
 #if PUBNUB_ENABLE_PRESENCE
     pm_before = (pn_presence_manager_t*)pn_context_feature_state(
         ctx, PUBNUB_FEATURE_PRESENCE);
     if (NULL != pm_before) {
         pm_state_before = pm_before->ee_state;
-        pm_queue_before = pm_before->event_queue.count;
-        pm_has_ch       = (NULL != pm_before->channels);
-        pm_has_gr       = (NULL != pm_before->groups);
+        pn_presence_event_queue_clear(&pm_before->event_queue);
+        pm_has_ch = (NULL != pm_before->channels);
+        pm_has_gr = (NULL != pm_before->groups);
         if (pm_has_ch) {
             assert_true(strlen(pm_before->channels) < sizeof(pm_ch_before));
             strcpy(pm_ch_before, pm_before->channels);
@@ -1951,7 +1940,7 @@ static void merge_presence_member_into_subscribed_target_queues_change(void** st
     assert_ptr_equal(pm_before, pm_after);
     if (NULL != pm_after) {
         assert_int_equal(pm_state_before, pm_after->ee_state);
-        assert_int_equal(pm_queue_before, pm_after->event_queue.count);
+        assert_int_equal(0, pm_after->event_queue.count);
         assert_int_equal(pm_has_ch, NULL != pm_after->channels);
         assert_int_equal(pm_has_gr, NULL != pm_after->groups);
         if (pm_has_ch) {
@@ -1967,8 +1956,7 @@ static void merge_presence_member_into_subscribed_target_queues_change(void** st
     assert_int_equal(1, entry->with_presence);
     assert_int_equal(1, entry->presence_contributors);
     assert_int_equal(active_before, entry->active_count);
-    assert_int_equal(queue_before + 1, mgr->event_queue.count);
-    assert_int_equal(gen_before + 1, mgr->subscription_generation);
+    assert_int_equal(1, mgr->event_queue.count);
 
     pubnub_subscription_set_destroy(target);
     pubnub_subscription_set_destroy(other);

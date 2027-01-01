@@ -251,6 +251,9 @@ PUBNUB_API void pubnub_subscription_destroy(pubnub_subscription_t sub);
  * @param sub Subscription handle (@b required).
  * @retval PUBNUB_OK on success;
  * @retval PUBNUB_ERR_INVALID_ARGUMENT if sub is NULL;
+ * @retval PUBNUB_ERR_QUEUE_FULL if too many calls wait to be carried out.
+ *         Nothing has changed: let @c pubnub_process or the background
+ *         thread run, and make the same call again;
  * @retval PUBNUB_ERR_NOT_INITIALIZED if subscribe feature is not
  *         registered.
  */
@@ -391,8 +394,11 @@ pubnub_subscription_set_create(pubnub_context_t* ctx);
  * @retval PUBNUB_ERR_LIMIT_REACHED if the set already holds
  *         @c PUBNUB_CFG_MAX_SUBSCRIPTIONS_PER_SET members. Rebuild the SDK
  *         with a larger value; retrying at run time cannot succeed;
- * @retval PUBNUB_ERR_QUEUE_FULL for any other add failure, such as the
- *         handle having reached its maximum reference count;
+ * @retval PUBNUB_ERR_QUEUE_FULL if the set is subscribed and too many calls
+ *         wait to be carried out. Nothing has changed: let
+ *         @c pubnub_process or the background thread run, and make the same
+ *         call again. Also for any other add failure, such as the handle
+ *         having reached its maximum reference count;
  * @retval PUBNUB_ERR_OUT_OF_MEMORY if the subscribe state cannot be
  *         allocated.
  *
@@ -416,8 +422,11 @@ pubnub_subscription_set_add_subscription(pubnub_subscription_set_t set,
  *         @c PUBNUB_CFG_MAX_SUBSCRIPTIONS_PER_SET members. Rebuild the SDK
  *         with a larger value; retrying at run time cannot succeed;
  *         @p target is left unchanged (no partial merge);
- * @retval PUBNUB_ERR_QUEUE_FULL if the merge would saturate a handle's
- *         reference count; @p target is left unchanged (no partial merge);
+ * @retval PUBNUB_ERR_QUEUE_FULL if @p target is subscribed and too many
+ *         calls wait to be carried out: let @c pubnub_process or the
+ *         background thread run, and make the same call again. Also if the
+ *         merge would saturate a handle's reference count. In both cases
+ *         @p target is left unchanged (no partial merge);
  * @retval PUBNUB_ERR_NOT_INITIALIZED if subscribe is not registered.
  *
  * @note Members merged into an already-subscribed set begin receiving
@@ -474,6 +483,9 @@ pubnub_subscription_set_remove_subscription_set(pubnub_subscription_set_t target
  * @param set Set handle (@b required, carries context from creation).
  * @retval PUBNUB_OK on success;
  * @retval PUBNUB_ERR_INVALID_ARGUMENT if set is invalid;
+ * @retval PUBNUB_ERR_QUEUE_FULL if too many calls wait to be carried out.
+ *         Nothing has changed: let @c pubnub_process or the background
+ *         thread run, and make the same call again;
  * @retval PUBNUB_ERR_NOT_INITIALIZED if subscribe is not registered.
  */
 PUBNUB_API pubnub_res_t pubnub_subscription_set_subscribe(pubnub_subscription_set_t set);
@@ -564,6 +576,9 @@ pubnub_subscription_set_remove_listener(pubnub_subscription_set_t set,
  * @param ctx Initialized context (@b required, @b borrowed).
  * @retval PUBNUB_OK on success;
  * @retval PUBNUB_ERR_INVALID_ARGUMENT if ctx is NULL;
+ * @retval PUBNUB_ERR_QUEUE_FULL if too many calls wait to be carried out.
+ *         Nothing has changed: let @c pubnub_process or the background
+ *         thread run, and make the same call again;
  * @retval PUBNUB_ERR_NOT_INITIALIZED if subscribe is not active.
  */
 PUBNUB_API pubnub_res_t pubnub_subscribe_disconnect(pubnub_context_t* ctx);
@@ -574,6 +589,9 @@ PUBNUB_API pubnub_res_t pubnub_subscribe_disconnect(pubnub_context_t* ctx);
  * @param ctx Initialized context (@b required, @b borrowed).
  * @retval PUBNUB_OK on success;
  * @retval PUBNUB_ERR_INVALID_ARGUMENT if ctx is NULL;
+ * @retval PUBNUB_ERR_QUEUE_FULL if too many calls wait to be carried out.
+ *         Nothing has changed: let @c pubnub_process or the background
+ *         thread run, and make the same call again;
  * @retval PUBNUB_ERR_NOT_INITIALIZED if subscribe is not active.
  */
 PUBNUB_API pubnub_res_t pubnub_subscribe_reconnect(pubnub_context_t* ctx);
@@ -608,6 +626,9 @@ PUBNUB_API pubnub_res_t pubnub_subscribe_reconnect(pubnub_context_t* ctx);
  *                  afterwards.
  * @retval PUBNUB_OK on success;
  * @retval PUBNUB_ERR_INVALID_ARGUMENT if @p ctx is NULL;
+ * @retval PUBNUB_ERR_QUEUE_FULL if too many calls wait to be carried out.
+ *         Nothing has changed: let @c pubnub_process or the background
+ *         thread run, and make the same call again;
  * @retval PUBNUB_ERR_NOT_INITIALIZED if subscribe is not active.
  *
  * @see pubnub_subscribe_reconnect
@@ -620,7 +641,10 @@ PUBNUB_API pubnub_res_t pubnub_subscribe_restore(pubnub_context_t*  ctx,
  *
  * @param ctx Initialized context (@b required, @b borrowed).
  * @retval PUBNUB_OK on success;
- * @retval PUBNUB_ERR_INVALID_ARGUMENT if ctx is @c NULL.
+ * @retval PUBNUB_ERR_INVALID_ARGUMENT if ctx is @c NULL;
+ * @retval PUBNUB_ERR_QUEUE_FULL if too many calls wait to be carried out.
+ *         Nothing has changed: let @c pubnub_process or the background
+ *         thread run, and make the same call again.
  */
 PUBNUB_API pubnub_res_t pubnub_subscribe_unsubscribe_all(pubnub_context_t* ctx);
 

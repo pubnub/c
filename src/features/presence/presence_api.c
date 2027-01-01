@@ -9,7 +9,6 @@
 #endif
 
 #include "core/core_internal.h"
-#include "core/pn_lock.h"
 #include "core/protocol_common/pn_buf_serialize.h"
 #include "core/protocol_common/pn_url_encode.h"
 #include "presence_effects.h"
@@ -217,25 +216,24 @@ static pn_presence_manager_t* pn_ensure_presence_manager(pubnub_context_t* ctx)
 }
 
 /**
- * @brief Look up the presence manager under the context lock.
+ * @brief Look up the presence manager.
  *
- * The manager is created and registered lazily by a user thread, so the
- * registry read must be ordered against that write. Manager entry points
- * take the lock themselves, hence the lookup is released before they run.
+ * @pre Caller MUST hold the context lock: a user thread creates and
+ *      registers the manager lazily.
  *
  * @return Registered manager, or NULL when presence was never joined.
  */
 static pn_presence_manager_t* pn_presence_manager_get(pubnub_context_t* ctx)
 {
-    pubnub_platform_provider_t* platform = pn_context_platform(ctx);
-    pubnub_lock_t*              lock     = pn_context_mutex_mem(ctx);
-    pn_presence_manager_t*      mgr;
-
-    pn_ctx_lock(platform, lock);
-    mgr = (pn_presence_manager_t*)pn_context_feature_state(
+    return (pn_presence_manager_t*)pn_context_feature_state(
         ctx, PUBNUB_FEATURE_PRESENCE);
-    pn_ctx_unlock(platform, lock);
-    return mgr;
+}
+
+int pn_presence_api_accepts(pubnub_context_t* ctx, pn_presence_ee_event_type_t type)
+{
+    pn_presence_manager_t* mgr = (NULL != ctx) ? pn_presence_manager_get(ctx) : NULL;
+
+    return NULL == mgr || pn_presence_event_queue_accepts(&mgr->event_queue, type);
 }
 
 void pn_presence_api_joined(pubnub_context_t* ctx,
@@ -246,17 +244,7 @@ void pn_presence_api_joined(pubnub_context_t* ctx,
         return;
     }
 
-    pubnub_platform_provider_t* platform = pn_context_platform(ctx);
-    pubnub_lock_t*              lock     = pn_context_mutex_mem(ctx);
-
-    pn_ctx_lock(platform, lock);
-    pn_presence_manager_t* mgr = pn_ensure_presence_manager(ctx);
-    pn_ctx_unlock(platform, lock);
-    if (NULL == mgr) {
-        return;
-    }
-
-    pn_presence_joined(mgr, channels, groups);
+    pn_presence_joined(pn_ensure_presence_manager(ctx), channels, groups);
 }
 
 void pn_presence_api_left(pubnub_context_t* ctx,
@@ -270,15 +258,10 @@ void pn_presence_api_left(pubnub_context_t* ctx,
         return;
     }
 
-    pn_presence_manager_t* mgr = pn_presence_manager_get(ctx);
-    if (NULL == mgr) {
-        return;
-    }
-
     if (subscriptions_empty) {
-        pn_presence_left_all(mgr);
+        pn_presence_left_all(pn_presence_manager_get(ctx));
     } else {
-        pn_presence_left(mgr,
+        pn_presence_left(pn_presence_manager_get(ctx),
                          remaining_channels,
                          remaining_groups,
                          removed_channels,
@@ -289,44 +272,23 @@ void pn_presence_api_left(pubnub_context_t* ctx,
 
 void pn_presence_api_left_all(pubnub_context_t* ctx)
 {
-    if (NULL == ctx) {
-        return;
+    if (NULL != ctx) {
+        pn_presence_left_all(pn_presence_manager_get(ctx));
     }
-
-    pn_presence_manager_t* mgr = pn_presence_manager_get(ctx);
-    if (NULL == mgr) {
-        return;
-    }
-
-    pn_presence_left_all(mgr);
 }
 
 void pn_presence_api_disconnect(pubnub_context_t* ctx)
 {
-    if (NULL == ctx) {
-        return;
+    if (NULL != ctx) {
+        pn_presence_disconnect(pn_presence_manager_get(ctx));
     }
-
-    pn_presence_manager_t* mgr = pn_presence_manager_get(ctx);
-    if (NULL == mgr) {
-        return;
-    }
-
-    pn_presence_disconnect(mgr);
 }
 
 void pn_presence_api_reconnect(pubnub_context_t* ctx)
 {
-    if (NULL == ctx) {
-        return;
+    if (NULL != ctx) {
+        pn_presence_reconnect(pn_presence_manager_get(ctx));
     }
-
-    pn_presence_manager_t* mgr = pn_presence_manager_get(ctx);
-    if (NULL == mgr) {
-        return;
-    }
-
-    pn_presence_reconnect(mgr);
 }
 
 pubnub_future_t pubnub_here_now(pubnub_context_t*             ctx,
