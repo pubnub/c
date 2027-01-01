@@ -11,6 +11,7 @@
 #include "core/core_internal.h"
 #include "core/pn_lock.h"
 #include "core/protocol_common/pn_buf_serialize.h"
+#include "core/protocol_common/pn_channel_dispatch_state.h"
 #include "core/protocol_common/pn_url_encode.h"
 #include "presence_effects.h"
 #include "presence_manager.h"
@@ -565,7 +566,7 @@ pubnub_future_t pubnub_set_state(pubnub_context_t*              ctx,
     {
         const pn_presence_set_state_wire_inputs_t wire_inputs = {
             .subscribe_key  = prep.cfg->subscribe_key,
-            .channels       = has_channels ? opts->channels : ",",
+            .channels       = has_channels ? opts->channels : PN_NO_CHANNELS,
             .channel_groups = opts->channel_groups,
             .uuid           = user_id,
             .state          = encoded_state,
@@ -659,7 +660,7 @@ pubnub_future_t pubnub_get_state(pubnub_context_t*              ctx,
     {
         const pn_presence_get_state_wire_inputs_t wire_inputs = {
             .subscribe_key  = prep.cfg->subscribe_key,
-            .channels       = has_channels ? opts->channels : ",",
+            .channels       = has_channels ? opts->channels : PN_NO_CHANNELS,
             .channel_groups = opts->channel_groups,
             .uuid           = uuid,
             .timeout_ms     = opts->timeout_ms,

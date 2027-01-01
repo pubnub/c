@@ -815,8 +815,10 @@ char* pn_subscribe_build_channel_group_string_alloc(const pn_subscribe_manager_t
  *
  * @param mgr   Manager (non-NULL).
  * @param alloc Allocator for the output string (borrowed).
- * @return NUL-terminated, allocator-owned string on success. NULL on
- *         allocation failure or when no channels are active.
+ * @return NUL-terminated, allocator-owned string on success:
+ *         PN_NO_CHANNELS when only channel groups are active. NULL on
+ *         allocation failure or when nothing is active, so that a failure
+ *         is never taken for "groups only".
  */
 char* pn_subscribe_build_heartbeat_channel_string_alloc(
     const pn_subscribe_manager_t* mgr,

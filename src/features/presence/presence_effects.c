@@ -50,6 +50,19 @@ static char* dup_nonempty(const char* src, pubnub_allocator_provider_t* alloc)
 }
 
 /**
+ * @brief Whether a request for these lists must not be sent, because there is
+ *        nothing to name or memory ran out while the names were copied.
+ *
+ * A list of groups alone comes with PN_NO_CHANNELS. So channels that are NULL,
+ * or PN_NO_CHANNELS without groups, never stand for a complete request.
+ */
+static int must_not_send(const char* channels, const char* groups)
+{
+    return NULL == channels
+        || (NULL == groups && 0 == strcmp(PN_NO_CHANNELS, channels));
+}
+
+/**
  * @brief Cancel the in-flight or pending heartbeat request if one exists.
  *
  * Handles two cases based on whether the slot_id is in the real pool
@@ -258,7 +271,8 @@ static void dispatch_heartbeat(pn_presence_manager_t* mgr)
     raw_groups   = pn_strdup(mgr->groups, alloc);
     pn_ctx_unlock(platform, lock);
 
-    if (NULL == raw_channels) {
+    if (must_not_send(raw_channels, raw_groups)) {
+        pn_strfree(raw_channels, alloc);
         pn_strfree(raw_groups, alloc);
         return;
     }
@@ -406,7 +420,8 @@ static void dispatch_leave(pn_presence_manager_t* mgr, uint8_t leave_all)
     raw_groups   = pn_strdup(mgr->leave_groups, alloc);
     pn_ctx_unlock(platform, lock);
 
-    if (NULL == raw_channels) {
+    if (must_not_send(raw_channels, raw_groups)) {
+        pn_strfree(raw_channels, alloc);
         pn_strfree(raw_groups, alloc);
         return;
     }
