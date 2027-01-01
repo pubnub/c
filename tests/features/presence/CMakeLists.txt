@@ -69,6 +69,12 @@ pubnub_add_unit_test(
 target_include_directories(test_feature_presence_dispatch_units PRIVATE "${CMAKE_SOURCE_DIR}/src")
 
 pubnub_add_unit_test(
+    test_feature_presence_channel_group_units
+    SOURCES presence_channel_group_units.c
+    LIBS pubnub
+)
+
+pubnub_add_unit_test(
     test_feature_presence_cleanup_units
     SOURCES presence_cleanup_units.c
     LIBS pubnub

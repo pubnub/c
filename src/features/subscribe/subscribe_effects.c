@@ -14,6 +14,8 @@
 
 #include "core/core_internal.h"
 #include "core/pn_lock.h"
+#include "core/pn_string.h"
+#include "core/protocol_common/pn_channel_dispatch_state.h"
 #include "core/protocol_common/pn_url_encode.h"
 #include "core/runtime/pending_queue_internal.h"
 #include "core/runtime/pipeline_internal.h"
@@ -153,8 +155,8 @@ static pubnub_res_t build_wire_inputs(pn_subscribe_manager_t*         mgr,
         return PUBNUB_ERR_INVALID_ARGUMENT;
     }
 
-    /* Encode channels. If raw_channels is NULL (only groups), use
-     * "," placeholder per PubNub protocol. */
+    /* Encode channels. If raw_channels is NULL (only groups), use the
+     * placeholder per PubNub protocol. */
     if (NULL != raw_channels) {
         encoded_channels = pn_url_encode_alloc_n((const uint8_t*)raw_channels,
                                                  strlen(raw_channels),
@@ -168,16 +170,13 @@ static pubnub_res_t build_wire_inputs(pn_subscribe_manager_t*         mgr,
             return PUBNUB_ERR_OUT_OF_MEMORY;
         }
     } else {
-        /* Allocate a "," placeholder. */
-        encoded_channels = (char*)PN_ALLOC(alloc, 2, 1);
+        encoded_channels = pn_strdup(PN_NO_CHANNELS, alloc);
         if (NULL == encoded_channels) {
             if (NULL != raw_groups) {
                 PN_FREE(alloc, raw_groups);
             }
             return PUBNUB_ERR_OUT_OF_MEMORY;
         }
-        encoded_channels[0] = ',';
-        encoded_channels[1] = '\0';
     }
 
     /* Encode channel-groups (if present). */

@@ -29,7 +29,8 @@ extern "C" {
  * JOINED event with the full current channel/group set.
  *
  * @param ctx      Context (may be NULL — no-op).
- * @param channels Comma-separated channel names (full current set).
+ * @param channels Comma-separated channel names (full current set), or
+ *                 PN_NO_CHANNELS when there are only groups.
  * @param groups   Comma-separated groups (full current set, or NULL).
  */
 void pn_presence_api_joined(pubnub_context_t* ctx,
@@ -44,9 +45,11 @@ void pn_presence_api_joined(pubnub_context_t* ctx,
  * been created yet.
  *
  * @param ctx                Context (may be NULL — no-op).
- * @param remaining_channels Comma-separated channels still active.
+ * @param remaining_channels Comma-separated channels still active, or
+ *                           PN_NO_CHANNELS when only groups are.
  * @param remaining_groups   Comma-separated groups still active (or NULL).
- * @param removed_channels   Comma-separated channels being left.
+ * @param removed_channels   Comma-separated channels being left, or
+ *                           PN_NO_CHANNELS when only groups are.
  * @param removed_groups     Comma-separated groups being left (or NULL).
  * @param subscriptions_empty     1 if the subscription set is now empty.
  */

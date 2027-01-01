@@ -18,6 +18,7 @@
 #include "core/pn_feature_registry.h"
 #include "core/pn_lock.h"
 #include "core/pn_string.h"
+#include "core/protocol_common/pn_channel_dispatch_state.h"
 #include "core/runtime/pipeline_internal.h"
 #include "core/runtime/request_internal.h"
 #include "core/runtime/request_pool_internal.h"
@@ -1560,6 +1561,11 @@ char* pn_subscribe_build_heartbeat_channel_string_alloc(
     const pn_subscribe_manager_t* mgr,
     pubnub_allocator_provider_t*  alloc)
 {
+    if (NULL != mgr
+        && 0 == pn_emit_entity_tokens(mgr, pn_entity_in_path, 0, 1, NULL, 0)
+        && 0 < pn_emit_entity_tokens(mgr, pn_entity_is_channel_group, 0, 1, NULL, 0)) {
+        return pn_strdup(PN_NO_CHANNELS, alloc);
+    }
     return pn_build_entity_string_alloc(mgr, alloc, pn_entity_in_path, 0, 1);
 }
 

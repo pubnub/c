@@ -15,6 +15,8 @@
 #include "core/core_internal.h"
 #include "core/pn_feature_registry.h"
 #include "core/pn_lock.h"
+#include "core/pn_string.h"
+#include "core/protocol_common/pn_channel_dispatch_state.h"
 
 #include "pubnub/capabilities.h"
 #include "pubnub/client.h"
@@ -262,7 +264,8 @@ static int pn_removed_buf_append(char*       buf,
  * heartbeat/leave lists.
  *
  * @param entry      Deactivated subscription entry (borrowed, non-NULL).
- * @param removed_ch Channel removal buffer.
+ * @param removed_ch Channel removal buffer. Gets PN_NO_CHANNELS when only
+ *                   groups were removed.
  * @param ch_size    Channel buffer capacity.
  * @param ch_pos     In/out write offset into @p removed_ch.
  * @param removed_gr Group removal buffer.
@@ -284,6 +287,10 @@ static int pn_record_removed_entry(pn_subscription_entry_t* entry,
         return 0;
     }
     if (PN_ENTITY_CHANNEL_GROUP == entry->entity_type) {
+        if (0 == *ch_pos) {
+            /* The first channel, if one follows, overwrites this. */
+            (void)pn_strlcpy(removed_ch, PN_NO_CHANNELS, ch_size);
+        }
         return pn_removed_buf_append(
             removed_gr, gr_size, gr_pos, entry->name, entry->name_len);
     }
@@ -305,7 +312,8 @@ static int pn_record_removed_entry(pn_subscription_entry_t* entry,
  * @param index_count Number of elements in indices[].
  * @param filter_type Entity type to include (others skipped).
  * @param alloc       Allocator for the result string.
- * @return Heap-allocated NUL-terminated string, or NULL if empty or
+ * @return Heap-allocated NUL-terminated string: PN_NO_CHANNELS when channels
+ *         are asked for and only groups were removed. NULL if empty or
  *         allocation failed. Caller must free via alloc->free().
  */
 static char* pn_build_removed_string_alloc(const pn_subscription_entry_t* entries,
@@ -319,8 +327,9 @@ static char* pn_build_removed_string_alloc(const pn_subscription_entry_t* entrie
     }
 
     /* Pass 1: measure total length. */
-    size_t   total  = 0;
-    uint16_t ncomma = 0;
+    size_t   total          = 0;
+    uint16_t ncomma         = 0;
+    uint8_t  groups_removed = 0;
     uint16_t i;
     for (i = 0; i < index_count; ++i) {
         uint16_t idx = indices[i];
@@ -330,20 +339,22 @@ static char* pn_build_removed_string_alloc(const pn_subscription_entry_t* entrie
         if (!entries[idx].occupied) {
             continue;
         }
-        if (entries[idx].entity_type != filter_type) {
-            continue;
-        }
         if (pn_pnpres_has_suffix(entries[idx].name, entries[idx].name_len)) {
             continue;
         }
-        if (0 == entries[idx].active_count) {
+        if (0 != entries[idx].active_count) {
+            continue;
+        }
+        if (entries[idx].entity_type == filter_type) {
             total += entries[idx].name_len;
             ncomma++;
+        } else if (PN_ENTITY_CHANNEL_GROUP == entries[idx].entity_type) {
+            groups_removed = 1;
         }
     }
 
     if (0 == ncomma) {
-        return NULL;
+        return groups_removed ? pn_strdup(PN_NO_CHANNELS, alloc) : NULL;
     }
 
     /* commas between entries + NUL */
@@ -418,7 +429,8 @@ static char* pn_build_single_removed_alloc(const char* name,
  *        buffer based on entity type (no-heap path).
  *
  * @param entry      Deactivated subscription entry.
- * @param removed_ch Channel removal buffer.
+ * @param removed_ch Channel removal buffer. Gets PN_NO_CHANNELS when only
+ *                   groups were removed.
  * @param ch_size    Channel buffer capacity.
  * @param removed_gr Group removal buffer.
  * @param gr_size    Group buffer capacity.
@@ -438,6 +450,9 @@ static int pn_capture_removed_single(const pn_subscription_entry_t* entry,
     if (pn_pnpres_has_suffix(entry->name, entry->name_len)) {
         return 0;
     }
+    if (is_group) {
+        (void)pn_strlcpy(removed_ch, PN_NO_CHANNELS, ch_size);
+    }
     if (entry->name_len < capacity) {
         memcpy(dst, entry->name, entry->name_len);
         dst[entry->name_len] = '\0';
@@ -452,7 +467,8 @@ static int pn_capture_removed_single(const pn_subscription_entry_t* entry,
  *
  * @param entry      Deactivated subscription entry.
  * @param alloc      Allocator (non-NULL).
- * @param out_ch     Receives allocated string when entry is a channel.
+ * @param out_ch     Receives allocated string: the name when entry is a
+ *                   channel, PN_NO_CHANNELS when it is a group.
  * @param out_gr     Receives allocated string when entry is a group.
  */
 static void pn_alloc_removed_single(const pn_subscription_entry_t* entry,
@@ -465,6 +481,7 @@ static void pn_alloc_removed_single(const pn_subscription_entry_t* entry,
         return;
     }
     if (PN_ENTITY_CHANNEL_GROUP == entry->entity_type) {
+        *out_ch = pn_strdup(PN_NO_CHANNELS, alloc);
         *out_gr =
             pn_build_single_removed_alloc(entry->name, entry->name_len, alloc);
     } else {

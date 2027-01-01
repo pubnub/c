@@ -68,8 +68,8 @@ typedef struct pn_presence_manager {
     uint16_t active_slot_generation;
 
     /** Currently tracked channels (comma-separated, allocator-owned).
-     *  NULL when no channels are active. Overwritten on JOINED,
-     *  modified on LEFT. */
+     *  PN_NO_CHANNELS when only groups are active, NULL when nothing is.
+     *  Overwritten on JOINED, modified on LEFT. */
     char* channels;
 
     /** Currently tracked channel groups (comma-separated, allocator-owned).
@@ -78,7 +78,8 @@ typedef struct pn_presence_manager {
 
     /** Channels to leave (comma-separated, allocator-owned).
      *  Populated before firing LEFT/LEFT_ALL event; consumed by
-     *  dispatch_leave. NULL when empty. */
+     *  dispatch_leave. PN_NO_CHANNELS when only groups are being left,
+     *  NULL when empty. */
     char* leave_channels;
 
     /** Channel groups to leave (allocator-owned). Same lifecycle

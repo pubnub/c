@@ -14,6 +14,11 @@ extern "C" {
 // clang-format on
 #endif
 
+/** Stands in the URL path for the channel list of a request that names
+ *  channel groups only. Lists that the SDK passes on use it too, so that NULL
+ *  is left for "nothing", or for memory that ran out. */
+#define PN_NO_CHANNELS ","
+
 /**
  * @brief Heap-owned encoded channel/group strings for a dispatch request.
  *
