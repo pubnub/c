@@ -54,6 +54,16 @@ target_include_directories(
     PRIVATE "${CMAKE_SOURCE_DIR}/src"
 )
 
+pubnub_add_unit_test(
+    test_feature_subscribe_unsent_request_units
+    SOURCES subscribe_unsent_request_units.c
+    LIBS pubnub
+)
+target_include_directories(
+    test_feature_subscribe_unsent_request_units
+    PRIVATE "${CMAKE_SOURCE_DIR}/src"
+)
+
 if(PUBNUB_ENABLE_RETRY AND NOT PUBNUB_CFG_NO_HEAP)
     pubnub_add_unit_test(
         test_feature_subscribe_origin_change_units

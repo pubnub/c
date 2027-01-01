@@ -330,10 +330,11 @@ typedef struct pn_subscribe_manager {
      *  under the context lock at dispatch. */
     uint16_t dispatch_origin_generation;
 
-    /** Counts successful handshake/receive dispatches. An origin-change
-     *  notice carries the value of the request that failed, so the engine
-     *  can drop it once any newer request has been issued. Written under
-     *  the context lock. */
+    /** Counts successful handshake/receive dispatches. Two events carry it, so
+     *  that the engine can drop them once a newer request has been issued: an
+     *  origin-change notice, with the value of the request that failed, and
+     *  the failure of an unsent request, with the value of the last one that
+     *  was sent. Written under the context lock. */
     uint32_t dispatch_sequence;
 
     /** 1 = context is being destroyed; callbacks must no-op. */
@@ -839,6 +840,30 @@ char* pn_subscribe_build_heartbeat_channel_string_alloc(
 char* pn_subscribe_build_heartbeat_group_string_alloc(
     const pn_subscribe_manager_t* mgr,
     pubnub_allocator_provider_t*  alloc);
+
+/**
+ * @brief Query whether a subscribe request has channels to name.
+ *
+ * Tells the two reasons apart for which
+ * pn_subscribe_build_channel_string_alloc() returns NULL.
+ *
+ * @param mgr Manager (NULL counts as having none).
+ * @retval 0        No channel is active.
+ * @retval non-zero At least one channel is active.
+ */
+int pn_subscribe_has_channels(const pn_subscribe_manager_t* mgr);
+
+/**
+ * @brief Query whether a subscribe request has channel groups to name.
+ *
+ * Same as pn_subscribe_has_channels(), for
+ * pn_subscribe_build_channel_group_string_alloc().
+ *
+ * @param mgr Manager (NULL counts as having none).
+ * @retval 0        No channel group is active.
+ * @retval non-zero At least one channel group is active.
+ */
+int pn_subscribe_has_channel_groups(const pn_subscribe_manager_t* mgr);
 
 /**
  * @brief Query whether the subscription registry is empty.

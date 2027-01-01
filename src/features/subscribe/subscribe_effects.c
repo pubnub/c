@@ -148,6 +148,19 @@ static pubnub_res_t build_wire_inputs(pn_subscribe_manager_t*         mgr,
     /* Build raw channel-group string (unencoded, may be NULL). */
     raw_groups = pn_subscribe_build_channel_group_string_alloc(mgr, alloc);
 
+    /* A string is NULL when it has nothing to name or its allocation failed.
+     * After a failure, the request must not go out without those names. */
+    if ((NULL == raw_channels && pn_subscribe_has_channels(mgr))
+        || (NULL == raw_groups && pn_subscribe_has_channel_groups(mgr))) {
+        if (NULL != raw_channels) {
+            PN_FREE(alloc, raw_channels);
+        }
+        if (NULL != raw_groups) {
+            PN_FREE(alloc, raw_groups);
+        }
+        return PUBNUB_ERR_OUT_OF_MEMORY;
+    }
+
     /* If no channels AND no groups, nothing to subscribe to. */
     if (NULL == raw_channels && NULL == raw_groups) {
         return PUBNUB_ERR_INVALID_ARGUMENT;
@@ -396,19 +409,29 @@ static void pn_subscribe_on_complete(pn_request_t* request,
 }
 
 /**
- * @brief Push a handshake or receive failure event.
+ * @brief Push a failure event for a request that was not sent.
  *
  * @param mgr          Manager (non-NULL).
  * @param is_handshake Non-zero to push a handshake failure, zero for a
  *                     receive failure.
+ * @param reason       Why the request could not be sent.
  */
-static void push_dispatch_failure_event(pn_subscribe_manager_t* mgr, int is_handshake)
+static void push_dispatch_failure_event(pn_subscribe_manager_t* mgr,
+                                        int                     is_handshake,
+                                        pubnub_res_t            reason)
 {
-    pn_subscribe_ee_event_t evt;
+    pubnub_platform_provider_t* platform = pn_context_platform(mgr->ctx);
+    pubnub_lock_t*              lock     = pn_context_mutex_mem(mgr->ctx);
+    pn_subscribe_ee_event_t     evt      = {0};
 
-    memset(&evt, 0, sizeof(evt));
-    evt.type = is_handshake ? PN_SUB_EVENT_HANDSHAKE_FAILURE
-                            : PN_SUB_EVENT_RECEIVE_FAILURE;
+    evt.type           = is_handshake ? PN_SUB_EVENT_HANDSHAKE_FAILURE
+                                      : PN_SUB_EVENT_RECEIVE_FAILURE;
+    evt.request_unsent = 1;
+    evt.failure_reason = reason;
+
+    pn_ctx_lock(platform, lock);
+    evt.generation = mgr->dispatch_sequence;
+    pn_ctx_unlock(platform, lock);
     pn_subscribe_push_event_or_report(mgr, &evt);
 }
 
@@ -462,8 +485,8 @@ static void release_previous_slot(pn_subscribe_manager_t* mgr, pn_request_pool_t
  *
  * Called from effect execution (outside the context lock). Uses
  * pn_dispatch_or_enqueue so pool exhaustion enqueues rather than
- * triggering an immediate EE failure. Only synthesizes a failure
- * event when both pool and pending queue are full.
+ * triggering an immediate EE failure. Synthesizes a failure event when
+ * the request cannot be built, or both pool and pending queue are full.
  *
  * @param mgr          Manager (non-NULL).
  * @param is_handshake 1 for handshake (tt=0), 0 for receive with cursor.
@@ -515,6 +538,7 @@ static void dispatch_subscribe_request(pn_subscribe_manager_t* mgr, int is_hands
     /* Acquire a prep-pool entry for the subscribe HTTP request. */
     entry = pn_prep_acquire(mgr->ctx);
     if (NULL == entry) {
+        rc = PUBNUB_ERR_QUEUE_FULL;
         goto reap;
     }
 
@@ -563,8 +587,8 @@ static void dispatch_subscribe_request(pn_subscribe_manager_t* mgr, int is_hands
 
     if (PUBNUB_IN_PROGRESS != future.status) {
         /* Both pool and pending queue are full or context not
-         * initialized — push a failure event. */
-        push_dispatch_failure_event(mgr, is_handshake);
+         * initialized. */
+        rc = future.status;
         goto reap;
     }
 
@@ -582,6 +606,9 @@ reap:
     if (NULL != dispatch_state) {
         pn_channel_dispatch_state_cleanup(dispatch_state,
                                           pn_context_allocator(mgr->ctx));
+    }
+    if (PUBNUB_OK != rc) {
+        push_dispatch_failure_event(mgr, is_handshake, rc);
     }
 }
 
@@ -1142,8 +1169,9 @@ void pn_subscribe_tick(pn_subscribe_manager_t* mgr)
         }
 
         /* An origin-change notice is void once a newer request exists: that
-         * request was built against the current origin. */
-        if (PN_SUB_EVENT_ORIGIN_CHANGED == event.type
+         * request was built against the current origin. So is the failure of
+         * a request that was never sent: the newer one replaces it. */
+        if ((PN_SUB_EVENT_ORIGIN_CHANGED == event.type || event.request_unsent)
             && event.generation != mgr->dispatch_sequence) {
             pn_ctx_unlock(platform, lock);
             continue;
@@ -1198,6 +1226,12 @@ void pn_subscribe_tick(pn_subscribe_manager_t* mgr)
          * callbacks which must not be called under lock. */
         if (result.effect_count > 0) {
             pn_subscribe_execute_effects(mgr, &result);
+
+            /* A listener that reconnects at once would fail again at once.
+             * Leave that attempt to the next tick, so that this one ends. */
+            if (event.request_unsent) {
+                break;
+            }
         }
     }
 }

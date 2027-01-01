@@ -371,6 +371,15 @@ typedef struct pubnub_config {
      * messages matching the expression are delivered. See PubNub docs
      * for expression syntax.
      *
+     * Percent-encoded, the expression must fit in
+     * @c PUBNUB_CFG_HTTP_SCRATCH_SIZE bytes together with the other request
+     * parameters. One that is too long makes subscribing fail: status
+     * listeners get @c PUBNUB_SUBSCRIBE_STATUS_CONNECTION_ERROR, or
+     * @c PUBNUB_SUBSCRIBE_STATUS_DISCONNECTED_UNEXPECTEDLY if you were
+     * connected. The reason is @c PUBNUB_ERR_BUFFER_TOO_SMALL, or
+     * @c PUBNUB_ERR_TRANSPORT when only the parameters that the SDK adds
+     * last do not fit.
+     *
      * @note Immutable after init.
      */
     const char* filter_expression;

@@ -1570,6 +1570,18 @@ char* pn_subscribe_build_heartbeat_group_string_alloc(
     return pn_build_entity_string_alloc(mgr, alloc, pn_entity_is_channel_group, 0, 1);
 }
 
+int pn_subscribe_has_channels(const pn_subscribe_manager_t* mgr)
+{
+    return NULL != mgr
+        && 0 != pn_emit_entity_tokens(mgr, pn_entity_in_path, 1, 0, NULL, 0);
+}
+
+int pn_subscribe_has_channel_groups(const pn_subscribe_manager_t* mgr)
+{
+    return NULL != mgr
+        && 0 != pn_emit_entity_tokens(mgr, pn_entity_is_channel_group, 1, 0, NULL, 0);
+}
+
 int pn_subscribe_subscriptions_empty(const pn_subscribe_manager_t* mgr)
 {
     uint16_t i;

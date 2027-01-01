@@ -52,9 +52,11 @@ typedef enum pubnub_subscribe_status {
     PUBNUB_SUBSCRIBE_STATUS_CONNECTED = 0,
     /** User-initiated graceful disconnect. */
     PUBNUB_SUBSCRIBE_STATUS_DISCONNECTED = 1,
-    /** Connection lost without user intent (network drop, timeout). */
+    /** Connection lost without user intent (network drop, timeout), or the
+     *  next request could not be sent (see the event's @c reason). */
     PUBNUB_SUBSCRIBE_STATUS_DISCONNECTED_UNEXPECTEDLY = 2,
-    /** Handshake attempt failed (network/server/timeout). */
+    /** Handshake attempt failed (network/server/timeout), or could not be
+     *  sent (see the event's @c reason). */
     PUBNUB_SUBSCRIBE_STATUS_CONNECTION_ERROR = 3,
     /** Channel set changed while actively receiving. */
     PUBNUB_SUBSCRIBE_STATUS_SUBSCRIPTION_CHANGED = 4
